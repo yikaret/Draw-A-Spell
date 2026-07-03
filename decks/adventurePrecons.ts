@@ -6,15 +6,9 @@ export type AdventureCardSpec = {
   count?: number;
 };
 
-export type AdventurePreconName =
-  | 'Ranger'
-  | 'Defender'
-  | 'Rogue'
-  | 'Arcanist'
-  | 'Cleric'
-  | 'Pyro';
-
 export type AdventurePreconList = {
+  avatarName?: string;
+  description?: string;
   known: AdventureCardSpec[];
   equipped: AdventureCardSpec[];
 };
@@ -24,8 +18,9 @@ const exc = (name: string, count = 1): AdventureCardSpec => ({ name, rarity: 'Ex
 const elite = (name: string, count = 1): AdventureCardSpec => ({ name, rarity: 'Elite', count });
 const unique = (name: string, count = 1): AdventureCardSpec => ({ name, rarity: 'Unique', count });
 
-export const ADVENTURE_PRECONS: Record<AdventurePreconName, AdventurePreconList> = {
+export const ADVENTURE_PRECONS = {
   Ranger: {
+    description: 'Mobile skirmisher with blink, tempo, and beast pressure.',
     known: [
       ord('Snow Leopard'),
       ord('Cloud Spirit'),
@@ -41,6 +36,7 @@ export const ADVENTURE_PRECONS: Record<AdventurePreconName, AdventurePreconList>
     equipped: [exc('Headless Haunt'), ord('Lightning Bolt'), ord('Blink')],
   },
   Defender: {
+    description: 'Board-control bruiser with durable minions and siege tools.',
     known: [
       ord('Land Surveyor'),
       ord('Belmotte Longbowmen'),
@@ -56,6 +52,7 @@ export const ADVENTURE_PRECONS: Record<AdventurePreconName, AdventurePreconList>
     equipped: [ord('Overpower'), ord('Belmotte Longbowmen'), ord('Bury')],
   },
   Rogue: {
+    description: 'Ambush-focused loadout with stealth, burst, and evasive threats.',
     known: [
       ord('Midnight Rogue'),
       ord('Snow Leopard'),
@@ -71,6 +68,7 @@ export const ADVENTURE_PRECONS: Record<AdventurePreconName, AdventurePreconList>
     equipped: [exc('Chain Lightning'), ord('Blink'), ord('Midnight Rogue')],
   },
   Arcanist: {
+    description: 'Spell-forward loadout built around tempo and high-end wizard payoffs.',
     known: [
       ord('Apprentice Wizard'),
       ord('Cloud Spirit'),
@@ -86,6 +84,7 @@ export const ADVENTURE_PRECONS: Record<AdventurePreconName, AdventurePreconList>
     equipped: [ord('Lightning Bolt'), ord('Apprentice Wizard'), exc('Lucky Charm')],
   },
   Cleric: {
+    description: 'Defensive support package with healing, water tempo, and attrition.',
     known: [
       ord('Swan Maidens'),
       ord('Coral-reef Kelpie'),
@@ -101,6 +100,7 @@ export const ADVENTURE_PRECONS: Record<AdventurePreconName, AdventurePreconList>
     equipped: [exc('Dodge Roll'), exc('Wayfaring Pilgrim'), ord('Swan Maidens')],
   },
   Pyro: {
+    description: 'Direct-damage loadout with explosive fire pressure.',
     known: [
       ord('Firebolts'),
       ord('Heat Ray'),
@@ -115,4 +115,6 @@ export const ADVENTURE_PRECONS: Record<AdventurePreconName, AdventurePreconList>
     ],
     equipped: [exc('Blaze'), ord('Firebolts'), ord('Minor Explosion')],
   },
-};
+} satisfies Record<string, AdventurePreconList>;
+
+export type AdventurePreconName = keyof typeof ADVENTURE_PRECONS;

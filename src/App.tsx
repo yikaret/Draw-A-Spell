@@ -5,6 +5,7 @@ import { installGeneratedSpells } from './abilities/spells.impl.generated'
 import { provideAvatarHostHelpers } from './abilities/impl.generated'
 import { PRECONS, PRECON_COLLECTIONS, parseLine, PreconName } from "../decks/decks";
 import { ADVENTURE_PRECONS, type AdventurePreconName, type AdventureCardSpec } from "../decks/adventurePrecons";
+import { ADVENTURE_SCENARIO_PRESETS, type AdventureScenarioPreset } from "../decks/adventureScenarios";
 import { createCPU, type CPUHandle } from './ai/aiRuntime'
 import { createSimpleRulesAdapter } from './ai/simpleRulesAdapter'
 import type {
@@ -100,6 +101,7 @@ const RUBBLE_CARD_NAME = 'Rubble';
 const DEFAULT_RUBBLE_IMAGE = '/assets/Images/bet-rubble-bt-s.png';
 type UiLayoutMode = 'landscape' | 'portrait';
 type PortraitBoardViewMode = 'full' | 'focus3x3';
+type AdventureViewportMode = 'full' | '9x9' | '7x7' | '5x5' | '3x3';
 type PortraitDrawerTabId =
   | 'chat'
   | 'log'
@@ -110,6 +112,31 @@ type PortraitDrawerTabId =
   | 'settings';
 const UI_LAYOUT_MODE_STORAGE_KEY = 'sorcery.ui.layoutMode';
 const SOUND_ENABLED_STORAGE_KEY = 'sorcery.sound.enabled';
+const ADVENTURE_VIEW_MODE_OPTIONS: Array<{
+  mode: AdventureViewportMode;
+  label: string;
+  tiles: number | null;
+}> = [
+  { mode: 'full', label: 'Full', tiles: null },
+  { mode: '9x9', label: '9x9', tiles: 9 },
+  { mode: '7x7', label: '7x7', tiles: 7 },
+  { mode: '5x5', label: '5x5', tiles: 5 },
+  { mode: '3x3', label: '3x3', tiles: 3 },
+];
+
+function adventureViewportTilesForMode(mode: AdventureViewportMode): number | null {
+  return ADVENTURE_VIEW_MODE_OPTIONS.find((entry) => entry.mode === mode)?.tiles ?? null;
+}
+
+function cycleAdventureViewportMode(
+  current: AdventureViewportMode,
+  direction: 1 | -1,
+): AdventureViewportMode {
+  const modes = ADVENTURE_VIEW_MODE_OPTIONS.map((entry) => entry.mode);
+  const index = Math.max(0, modes.indexOf(current));
+  const nextIndex = Math.min(modes.length - 1, Math.max(0, index + direction));
+  return modes[nextIndex] ?? current;
+}
 
 function readStoredLayoutMode(): UiLayoutMode {
   if (typeof window === 'undefined') return 'landscape';
@@ -184,6 +211,8 @@ type HoverCtx = {
    move: (x: number, y: number) => void
    hide: () => void
  }
+
+const HoverPreviewBlockContext = React.createContext(false)
 
 type UiSfxKind =
   | 'ui_hover'
@@ -408,6 +437,7 @@ type AdventureCardStub = {
   name: string;
   kind?: string;
   rarity?: AdvRarity;
+  region?: Region;
   faceDown?: boolean;
   alignment?: Alignment;
   finalEncounter?: boolean;
@@ -415,8 +445,101 @@ type AdventureCardStub = {
   resolved?: boolean;
 };
 
-type AdventureTile = { cards: AdventureCardStub[]; fog?: boolean; entered?: boolean; starting?: boolean };
-type AdventureScenario = { label: string; size: { w: number; h: number }; tiles: Record<string, AdventureTile> };
+type AdventureTile = { cards: AdventureCardStub[]; fog?: boolean; entered?: boolean; revealed?: boolean; starting?: boolean };
+type AdventureAchievementReward = {
+  id: string;
+  label: string;
+  description?: string;
+  maxDays?: number | null;
+  seasonalEventId?: string | null;
+  rewardCode?: string | null;
+};
+const ADVENTURE_PLAYER_COUNT_OPTIONS = [1, 2, 3, 4] as const;
+type AdventureSeatPid = typeof ADVENTURE_PLAYER_COUNT_OPTIONS[number];
+type AdventureScenarioCampaign = {
+  maxDays?: number | null;
+  maxDaysByPartySize?: Partial<Record<AdventureSeatPid, number>>;
+  alternateWinLabel?: string | null;
+  seasonalEventId?: string | null;
+  achievements?: AdventureAchievementReward[];
+};
+type AdventureCampaignResult = {
+  outcome: 'victory' | 'defeat';
+  reason: 'avatar-defeated' | 'alternate-win' | 'day-limit';
+  day: number;
+  maxDays: number | null;
+  unlockedAchievementIds: string[];
+  rewardCodes: string[];
+  seasonalEventId?: string | null;
+};
+type AdventureCampaignRuntime = {
+  day: number;
+  maxDays: number | null;
+  alternateWinLabel?: string | null;
+  seasonalEventId?: string | null;
+  achievements: AdventureAchievementReward[];
+  result?: AdventureCampaignResult | null;
+};
+type AdventureDayStatus = {
+  day: number;
+  maxDays: number | null;
+  remainingAfterToday: number | null;
+  finalDay: boolean;
+  trackerLabel: string;
+  trackerDetail: string;
+  popupTitle: string;
+  popupMessage: string;
+};
+type AdventureQuickActionType = 'claim' | 'learn' | 'draw' | 'search';
+type AdventureQuickActionUsage = {
+  turnNumber: number;
+  action: AdventureQuickActionType;
+};
+type AdventureScenario = {
+  presetId?: string | null;
+  label: string;
+  size: { w: number; h: number };
+  tiles: Record<string, AdventureTile>;
+  respawnTiles?: Partial<Record<PlayerId, { x: number; y: number }>>;
+  campaign?: AdventureScenarioCampaign;
+};
+type AdventurePartySeatRuntime = {
+  seatId: AdventureSeatPid;
+  avatar: Avatar;
+  decks: Decks;
+  handAtlas: Card[];
+  handSpells: Card[];
+  mana: number;
+  cemetery: Card[];
+  banished: Card[];
+  protectedDD: boolean;
+  mulliganUsed: boolean;
+  mulliganAllowed: boolean;
+  spellsCastThisTurn: Elem[];
+  unitsDiedThisTurn: Extract<Card, { kind: 'Unit' }>[];
+  deadFirePower: number;
+  fireballMode: boolean;
+  waveshaperFlood: { x: number; y: number } | null;
+  firstTurnSiteLock: boolean;
+  manaTally: { spent: number; bonus: number };
+  tempThreshold: Threshold;
+  elemBonus: Partial<Record<'A' | 'E' | 'F' | 'W' | Elem, number>>;
+  manaCap: number | null;
+  spellDiscount: number;
+  lifeLostTurn: number;
+  lastAllyDeathTurn: number;
+  lastAllyDeathInfo: LastAllyDeathInfo | null;
+};
+type AdventureSeatStartSetup = {
+  seatId: AdventureSeatPid;
+  avatar: Extract<Card, { kind: 'Avatar' }>;
+  known: Card[];
+  equipped: Card[];
+};
+type AdventurePartyRuntime = {
+  activeSeatId: AdventureSeatPid;
+  seats: AdventurePartySeatRuntime[];
+};
 type AdventureRuntime = {
   enabled: boolean;
   coopPlayers: number;
@@ -424,11 +547,60 @@ type AdventureRuntime = {
   scenario: AdventureScenario | null;
   inventory: Record<PlayerId, AdventureCardStub[]>;
   claimedSites: Record<string, PlayerId | null>;
+  seatClaims?: Record<string, AdventureSeatPid | null>;
   villain?: PlayerId;
+  campaign?: AdventureCampaignRuntime;
+  quickActions?: Record<string, AdventureQuickActionUsage>;
+  party?: AdventurePartyRuntime;
+  story?: AdventureStoryRuntime;
+};
+type AdventureScriptedPathStep = { x: number; y: number; region?: Region };
+type AdventureScriptedWaveState = {
+  active: boolean;
+  unitIds: string[];
+  spawnedDay: number | null;
+  spawnedCount: number;
+  defeatedCount: number;
+  lastDefeatedBySeat: AdventureSeatPid | null;
+  completedDay: number | null;
+  rewardSeatId: AdventureSeatPid | null;
+  rewardClaimed: boolean;
+};
+type AdventureBluecapState = {
+  unitId: string | null;
+  spawnedDay: number | null;
+  arrivedDay: number | null;
+  inventory: string[];
+};
+type AdventurePirateShipState = {
+  unitId: string | null;
+  spawnedDay: number | null;
+  routeIndex: number;
+};
+type AdventureSandWormState = {
+  active: boolean;
+  startDay: number | null;
+  turnsRemaining: number;
+  surfacedUnitIds: string[];
+};
+type HuntVoidLordStoryRuntime = {
+  pirateShip: AdventurePirateShipState;
+  sandWorms: AdventureSandWormState;
+  skeletonWave: AdventureScriptedWaveState;
+  bluecapKnockers: AdventureBluecapState;
+  templarsFriendly: boolean;
+  chapterIntroShown: boolean;
+};
+type AdventureStoryRuntime = {
+  huntVoidLord?: HuntVoidLordStoryRuntime;
 };
 const HOSTILE_VILLAIN_PID = 2 as PlayerId;
 
 function advKey(x:number,y:number){ return `${x},${y}`; }
+function insideAdventureScenario(sc: AdventureScenario | null | undefined, x: number, y: number): boolean {
+  if (!sc) return false;
+  return x >= 0 && y >= 0 && x < sc.size.w && y < sc.size.h;
+}
 function adjacentsOf(x:number,y:number, w:number,h:number){
   return [{x,y},{x:x-1,y},{x:x+1,y},{x,y:y-1},{x,y:y+1}]
     .filter(p=>p.x>=0&&p.y>=0&&p.x<w&&p.y<h);
@@ -441,6 +613,1157 @@ const adventureTileFrom = (g: Game, x: number, y: number): AdventureTile | null 
   return adv.scenario.tiles[key] ?? null;
 };
 
+const adventureFriendlyControllerIds = (g: Game, adv?: AdventureRuntime | null): PlayerId[] => {
+  const villain = ((adv?.villain as PlayerId | undefined) ?? HOSTILE_VILLAIN_PID) as PlayerId;
+  return ([1, 2] as PlayerId[]).filter((pid) => pid !== villain);
+};
+
+const adventureTileHasTraversableSite = (tile: AdventureTile | null | undefined): boolean => {
+  if (!tile) return false;
+  return tile.cards.some((stub) => {
+    if (adventureStubIsSite(stub)) return true;
+    return /^Rubble$/i.test(stub.name ?? '');
+  });
+};
+
+const adventureVisibleTileKeys = (g: Game): Set<string> => {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  const visible = new Set<string>();
+  if (!adv?.enabled || !adv.scenario) return visible;
+  const friendlyPids = new Set<PlayerId>(adventureFriendlyControllerIds(g, adv));
+  for (const row of g.board) {
+    for (const cell of row) {
+      for (const unit of cell.units) {
+        const owner = (unit as any).player as PlayerId | undefined;
+        if (owner == null || !friendlyPids.has(owner)) continue;
+        if (!adventureUnitRevealsFog(g, unit)) continue;
+        const ux = Number((unit as any).x);
+        const uy = Number((unit as any).y);
+        if (!Number.isFinite(ux) || !Number.isFinite(uy) || !inside(g, ux, uy)) continue;
+        visible.add(advKey(ux, uy));
+        for (const [nx, ny] of nearbyCoords8(g, ux, uy)) {
+          visible.add(advKey(nx, ny));
+        }
+      }
+    }
+  }
+  return visible;
+};
+
+const adventureTileIsFogged = (g: Game, x: number, y: number): boolean => {
+  const tile = adventureTileFrom(g, x, y);
+  return !!tile?.fog;
+};
+
+const isAdventureEnemyController = (g: Game, pid: PlayerId): boolean => {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  if (!adv?.enabled) return false;
+  return (adv.villain as PlayerId | undefined) === pid || pid === HOSTILE_VILLAIN_PID;
+};
+
+const tileCoordsFromNumber = (width: number, tileNumber: number): { x: number; y: number } | null => {
+  const safeWidth = Math.max(1, Math.floor(Number(width) || 0));
+  const idx = Math.floor(Number(tileNumber) || 0) - 1;
+  if (idx < 0) return null;
+  return { x: idx % safeWidth, y: Math.floor(idx / safeWidth) };
+};
+
+const adventureScenarioPresetId = (g: Game, adv?: AdventureRuntime | null): string | null => {
+  const runtime = adv ?? (((g as any)._adventure as AdventureRuntime | undefined) ?? null);
+  if (typeof runtime?.scenario?.presetId === 'string' && runtime.scenario.presetId.trim()) {
+    return runtime.scenario.presetId.trim();
+  }
+  const label = String(runtime?.scenario?.label ?? '').trim().toLowerCase();
+  if (label === 'hunt for the void lord - spellslinger') {
+    return 'hunt-void-lord-spellslinger';
+  }
+  return null;
+};
+
+const buildHuntVoidLordStoryRuntime = (): HuntVoidLordStoryRuntime => ({
+  pirateShip: {
+    unitId: null,
+    spawnedDay: null,
+    routeIndex: 0,
+  },
+  sandWorms: {
+    active: false,
+    startDay: null,
+    turnsRemaining: 0,
+    surfacedUnitIds: [],
+  },
+  skeletonWave: {
+    active: false,
+    unitIds: [],
+    spawnedDay: null,
+    spawnedCount: 0,
+    defeatedCount: 0,
+    lastDefeatedBySeat: null,
+    completedDay: null,
+    rewardSeatId: null,
+    rewardClaimed: false,
+  },
+  bluecapKnockers: {
+    unitId: null,
+    spawnedDay: null,
+    arrivedDay: null,
+    inventory: [],
+  },
+  templarsFriendly: false,
+  chapterIntroShown: false,
+});
+
+const ensureAdventureStoryRuntime = (adv: AdventureRuntime): AdventureStoryRuntime => {
+  adv.story ??= {};
+  return adv.story;
+};
+
+const ensureHuntVoidLordStoryRuntime = (adv: AdventureRuntime): HuntVoidLordStoryRuntime | null => {
+  if (adv.scenario?.presetId !== 'hunt-void-lord-spellslinger') return null;
+  const story = ensureAdventureStoryRuntime(adv);
+  story.huntVoidLord ??= buildHuntVoidLordStoryRuntime();
+  return story.huntVoidLord;
+};
+
+const adventureCoordKey = (x: number, y: number): string => `${x},${y}`;
+
+const adventureAllowedTileKeySetForUnit = (u: Unit): Set<string> | null => {
+  const raw = (u as any)._adventureAllowedTileKeys as string[] | Set<string> | undefined;
+  if (!raw) return null;
+  if (raw instanceof Set) return raw;
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  return new Set(raw.map((value) => String(value)));
+};
+
+const adventureNpcDisposition = (u: Unit): Alignment | null => {
+  const raw = (u as any)._adventureNpcDisposition;
+  return raw === 'friendly' || raw === 'neutral' || raw === 'hostile' ? raw : null;
+};
+
+const adventureUnitRevealsFog = (g: Game, u: Unit): boolean => {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  if (!adv?.enabled) return true;
+  const owner = (u as any).player as PlayerId | undefined;
+  if (owner == null) return false;
+  if ((u as any)._adventureNpc) return false;
+  if ((u as any)._adventureHostile) return false;
+  if (isAdventureEnemyController(g, owner)) return false;
+  return true;
+};
+
+const adventureUnitCountsAsEnemyFor = (g: Game, actingPid: PlayerId, u: Unit): boolean => {
+  const npcDisposition = adventureNpcDisposition(u);
+  if (npcDisposition === 'neutral') return false;
+  if (npcDisposition === 'friendly') {
+    return isAdventureEnemyController(g, actingPid);
+  }
+  return u.player !== actingPid;
+};
+
+const adventureSeatIdForSourcePlayer = (
+  g: Game,
+  pid: PlayerId | null | undefined,
+): AdventureSeatPid | null => {
+  if (pid == null || isAdventureEnemyController(g, pid)) return null;
+  if (pid === 1) return normalizeAdventureSeatId(activeAdventureSeatId(g));
+  return normalizeAdventureSeatId(pid as AdventureSeatPid);
+};
+
+const ensureAdventureSiteMaterialized = (g: Game, x: number, y: number): Site | null => {
+  if (!inside(g, x, y)) return null;
+  const cell = cellOf(g, x, y);
+  if (cell.site) return cell.site;
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  const tile = adv?.scenario?.tiles?.[advKey(x, y)];
+  const siteStub = tile?.cards?.find((stub) => adventureStubIsSite(stub) && stub.faceDown !== true);
+  if (!tile || !siteStub) return null;
+  placeAdventureSiteFromStub(g, 1 as PlayerId, x, y, siteStub);
+  return cell.site ?? null;
+};
+
+const adventureSpawnScenarioUnit = (
+  g: Game,
+  opts: {
+    name: string;
+    x: number;
+    y: number;
+    region?: Region;
+    owner: PlayerId;
+    alignment?: Alignment;
+    scenarioTag?: string;
+    allowedTileKeys?: string[] | null;
+    summonedThisTurn?: boolean;
+  },
+): Token | null => {
+  const template = getCardTemplateByName(opts.name);
+  if (!template || template.kind !== 'Unit') return null;
+  ensureAdventureSiteMaterialized(g, opts.x, opts.y);
+  const region = (opts.region ?? 'surface') as Region;
+  const token: Token = {
+    id: uid(),
+    kind: 'Token',
+    name: template.name,
+    element: template.element,
+    player: opts.owner,
+    x: opts.x,
+    y: opts.y,
+    region,
+    tapped: false,
+    power: template.power,
+    atk: template.atk,
+    def: template.def,
+    airborne: template.airborne,
+    burrowing: template.burrowing,
+    submerge: template.submerge,
+    voidwalk: template.voidwalk,
+    movementPlus: template.movementPlus,
+    immobile: template.immobile,
+    ranged: template.ranged,
+    stealth: template.stealth,
+    lethal: template.lethal,
+    spellcaster: (template as any).spellcaster,
+    deathriteText: template.deathriteText,
+    damage: 0,
+    carrying: [],
+    summonedThisTurn: opts.summonedThisTurn ?? !(template as any).charge,
+    ...(template.size2x2 ? { size2x2: true } : {}),
+    image: template.image,
+    subTypes: template.subTypes ? [...template.subTypes] : undefined,
+    provides: (template as any).provides ? [...((template as any).provides as Elem[])] : undefined,
+    providesGeneric: (template as any).providesGeneric,
+  };
+  (token as any)._srcCard = template;
+  if (opts.alignment === 'hostile') {
+    (token as any)._adventureHostile = true;
+  } else if (opts.alignment) {
+    (token as any)._adventureNpcDisposition = opts.alignment;
+    (token as any)._adventureNpc = true;
+  }
+  if (opts.scenarioTag) {
+    (token as any)._adventureScenarioTag = opts.scenarioTag;
+  }
+  if (opts.allowedTileKeys && opts.allowedTileKeys.length > 0) {
+    (token as any)._adventureAllowedTileKeys = [...opts.allowedTileKeys];
+  }
+  const cell = cellOf(g, opts.x, opts.y);
+  cell.units.push(token);
+  handleUnitSummoned(g, opts.owner, token, template);
+  return token;
+};
+
+const adventureFindTokenById = (g: Game, unitId: string | null | undefined): Token | null => {
+  if (!unitId) return null;
+  const found = findUnitOnBoardById(g, unitId);
+  return found && found.kind !== 'Avatar' ? (found as Token) : null;
+};
+
+const adventureUnitsByScenarioTag = (g: Game, tag: string): Token[] =>
+  g.board
+    .flat()
+    .flatMap((cell) => cell.units)
+    .filter((unit): unit is Token => unit.kind !== 'Avatar' && (unit as any)._adventureScenarioTag === tag);
+
+const normalizeAdventureMaxDays = (value: unknown): number | null => {
+  const parsed = Math.floor(Number(value));
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+};
+
+const normalizeAdventureText = (value: unknown): string | null => {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+};
+
+const normalizeAdventureAchievementReward = (
+  reward: AdventureAchievementReward | null | undefined,
+  index: number,
+): AdventureAchievementReward | null => {
+  if (!reward) return null;
+  const label = normalizeAdventureText(reward.label);
+  if (!label) return null;
+  const id = normalizeAdventureText(reward.id) ?? `achievement_${index + 1}`;
+  return {
+    id,
+    label,
+    description: normalizeAdventureText(reward.description) ?? undefined,
+    maxDays: normalizeAdventureMaxDays(reward.maxDays),
+    seasonalEventId: normalizeAdventureText(reward.seasonalEventId),
+    rewardCode: normalizeAdventureText(reward.rewardCode),
+  };
+};
+
+const normalizeAdventurePartySizeDayMap = (
+  value: Partial<Record<AdventureSeatPid, number>> | null | undefined,
+): Partial<Record<AdventureSeatPid, number>> | undefined => {
+  if (!value) return undefined;
+  const next: Partial<Record<AdventureSeatPid, number>> = {};
+  for (const seatId of ADVENTURE_PLAYER_COUNT_OPTIONS) {
+    const normalized = normalizeAdventureMaxDays(value[seatId]);
+    if (normalized != null) next[seatId] = normalized;
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
+};
+
+const resolveAdventureCampaignMaxDays = (
+  campaign?: AdventureScenarioCampaign | null,
+  partySizeValue?: number | null,
+): number | null => {
+  const fallback = normalizeAdventureMaxDays(campaign?.maxDays);
+  const byPartySize = normalizeAdventurePartySizeDayMap(campaign?.maxDaysByPartySize);
+  if (!byPartySize) return fallback;
+  const partySize = Math.max(1, Math.min(4, Math.floor(Number(partySizeValue) || 1))) as AdventureSeatPid;
+  for (let seatId = partySize; seatId >= 1; seatId -= 1) {
+    const exact = byPartySize[seatId as AdventureSeatPid];
+    if (exact != null) return exact;
+  }
+  for (const seatId of ADVENTURE_PLAYER_COUNT_OPTIONS) {
+    const exact = byPartySize[seatId];
+    if (exact != null) return exact;
+  }
+  return fallback;
+};
+
+const cloneAdventureScenarioCampaign = (
+  campaign?: AdventureScenarioCampaign | null,
+): AdventureScenarioCampaign => ({
+  maxDays: normalizeAdventureMaxDays(campaign?.maxDays),
+  maxDaysByPartySize: normalizeAdventurePartySizeDayMap(campaign?.maxDaysByPartySize),
+  alternateWinLabel: normalizeAdventureText(campaign?.alternateWinLabel),
+  seasonalEventId: normalizeAdventureText(campaign?.seasonalEventId),
+  achievements: Array.isArray(campaign?.achievements)
+    ? campaign!.achievements
+        .map((reward, index) => normalizeAdventureAchievementReward(reward, index))
+        .filter((reward): reward is AdventureAchievementReward => !!reward)
+    : [],
+});
+
+const buildAdventureCampaignRuntime = (
+  campaign?: AdventureScenarioCampaign | null,
+  partySize = 1,
+): AdventureCampaignRuntime => {
+  const normalized = cloneAdventureScenarioCampaign(campaign);
+  return {
+    day: 1,
+    maxDays: resolveAdventureCampaignMaxDays(normalized, partySize),
+    alternateWinLabel: normalized.alternateWinLabel,
+    seasonalEventId: normalized.seasonalEventId,
+    achievements: normalized.achievements ?? [],
+    result: null,
+  };
+};
+
+const ensureAdventureCampaignRuntime = (adv: AdventureRuntime): AdventureCampaignRuntime => {
+  if (adv.campaign) {
+    adv.campaign.day = Math.max(1, Math.floor(Number(adv.campaign.day) || 1));
+    adv.campaign.maxDays = normalizeAdventureMaxDays(adv.campaign.maxDays);
+    adv.campaign.alternateWinLabel = normalizeAdventureText(adv.campaign.alternateWinLabel);
+    adv.campaign.seasonalEventId = normalizeAdventureText(adv.campaign.seasonalEventId);
+    adv.campaign.achievements = Array.isArray(adv.campaign.achievements)
+      ? adv.campaign.achievements
+          .map((reward, index) => normalizeAdventureAchievementReward(reward, index))
+          .filter((reward): reward is AdventureAchievementReward => !!reward)
+      : [];
+    adv.campaign.result = adv.campaign.result ?? null;
+    return adv.campaign;
+  }
+  const runtime = buildAdventureCampaignRuntime(adv.scenario?.campaign, adv.coopPlayers);
+  adv.campaign = runtime;
+  return runtime;
+};
+
+const normalizeAdventureSeatId = (value: unknown): AdventureSeatPid => {
+  const parsed = Math.floor(Number(value));
+  return ADVENTURE_PLAYER_COUNT_OPTIONS.includes(parsed as AdventureSeatPid)
+    ? (parsed as AdventureSeatPid)
+    : 1;
+};
+
+const adventureSeatIdsForCount = (value: unknown): AdventureSeatPid[] => {
+  const count = Math.max(1, Math.min(4, Math.floor(Number(value) || 1)));
+  return ADVENTURE_PLAYER_COUNT_OPTIONS.filter((seatId) => seatId <= count);
+};
+
+const adventureEntitySeatId = (entity: unknown): AdventureSeatPid => {
+  return normalizeAdventureSeatId((entity as any)?._adventureSeatId ?? 1);
+};
+
+const assignAdventureEntityToSeat = (entity: unknown, seatId: AdventureSeatPid): void => {
+  if (!entity || typeof entity !== 'object') return;
+  (entity as any)._adventureSeatId = seatId;
+};
+
+const activeAdventureSeatId = (g: Game): AdventureSeatPid => {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  return normalizeAdventureSeatId(adv?.party?.activeSeatId ?? 1);
+};
+
+const resolveAdventureFriendlySeatScope = (
+  g: Game,
+  pid: PlayerId,
+  seatId?: AdventureSeatPid | null,
+): AdventureSeatPid | null => {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  if (!adv?.enabled || pid !== 1 || isAdventureEnemyController(g, pid)) return null;
+  return seatId != null ? normalizeAdventureSeatId(seatId) : activeAdventureSeatId(g);
+};
+
+const adventureSeatMayActThisTurn = (
+  g: Game,
+  entity: Unit | Avatar | Token,
+  pid: PlayerId,
+  seatId?: AdventureSeatPid | null,
+): boolean => {
+  const seatScope = resolveAdventureFriendlySeatScope(g, pid, seatId);
+  if (seatScope == null) return true;
+  return adventureEntitySeatId(entity) === seatScope;
+};
+
+const findAdventurePartySeat = (
+  g: Game,
+  seatId: AdventureSeatPid,
+): AdventurePartySeatRuntime | null => {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  return adv?.party?.seats.find((seat) => seat.seatId === seatId) ?? null;
+};
+
+const ensureAdventureSeatClaimStore = (adv: AdventureRuntime): Record<string, AdventureSeatPid | null> => {
+  adv.seatClaims ??= {};
+  return adv.seatClaims;
+};
+
+const adventureSeatClaimantAt = (
+  g: Game,
+  x: number,
+  y: number,
+): AdventureSeatPid | null => {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  if (!adv?.enabled) return null;
+  const raw = ensureAdventureSeatClaimStore(adv)[advKey(x, y)];
+  if (raw != null) return normalizeAdventureSeatId(raw);
+  if ((adv.claimedSites?.[advKey(x, y)] ?? null) === 1) {
+    return adv.party?.seats[0]?.seatId ?? (1 as AdventureSeatPid);
+  }
+  return null;
+};
+
+const adventureArtifactSeatId = (g: Game, art: Artifact): AdventureSeatPid | null => {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  if (!adv?.enabled) return null;
+  if (art.carriedBy) {
+    const located = findTokenOnBoard(g, art.carriedBy);
+    if (located) return adventureEntitySeatId(located.token);
+  }
+  const raw = (art as any)._adventureSeatId;
+  if (raw != null) return normalizeAdventureSeatId(raw);
+  if ((artifactOwnerPid(art) ?? art.player) === 1) {
+    return adv.party?.seats[0]?.seatId ?? (1 as AdventureSeatPid);
+  }
+  return null;
+};
+
+const assignAdventureArtifactToSeat = (
+  art: Artifact,
+  seatId: AdventureSeatPid,
+): void => {
+  if (!art || typeof art !== 'object') return;
+  (art as any)._adventureSeatId = seatId;
+};
+
+const adventureFriendlySeatMatchesSeatScope = (
+  g: Game,
+  pid: PlayerId,
+  seatId: AdventureSeatPid | null | undefined,
+  scopeSeatId?: AdventureSeatPid | null,
+): boolean => {
+  const seatScope = resolveAdventureFriendlySeatScope(g, pid, scopeSeatId);
+  if (seatScope == null) return true;
+  if (seatId == null) return false;
+  return normalizeAdventureSeatId(seatId) === seatScope;
+};
+
+const adventureFriendlySeatMatchesActiveSeat = (
+  g: Game,
+  pid: PlayerId,
+  seatId: AdventureSeatPid | null | undefined,
+): boolean => {
+  return adventureFriendlySeatMatchesSeatScope(g, pid, seatId);
+};
+
+const persistAdventureSeatFromFriendlyPlayer = (
+  g: Game,
+  seat: AdventurePartySeatRuntime,
+): void => {
+  const tally = manaTally(g);
+  const tempThresholdStore =
+    ((g as any)._tempThreshold ?? ((g as any)._tempThreshold = { 1: {}, 2: {} })) as Record<PlayerId, Threshold>;
+  const elemBonusStore =
+    ((g as any)._elemBonus ?? ((g as any)._elemBonus = { 1: {}, 2: {} })) as Record<
+      PlayerId,
+      Partial<Record<'A' | 'E' | 'F' | 'W' | Elem, number>>
+    >;
+  const manaCapStore =
+    ((g as any)._manaCap ?? ((g as any)._manaCap = { 1: null, 2: null })) as Record<PlayerId, number | null>;
+  const spellDiscountStore =
+    ((g as any)._spellDiscount ?? ((g as any)._spellDiscount = { 1: 0, 2: 0 })) as Record<PlayerId, number>;
+  const lifeLostStore =
+    ((g as any)._lifeLostThisTurn ?? ((g as any)._lifeLostThisTurn = { 1: 0, 2: 0 })) as Record<PlayerId, number>;
+  const lastAllyDeathTurnStore =
+    ((g as any)._lastAllyDeathTurn ?? ((g as any)._lastAllyDeathTurn = { 1: 0, 2: 0 })) as Record<PlayerId, number>;
+  const lastAllyDeathInfoStore =
+    ((g as any)._lastAllyDeathInfo ?? ((g as any)._lastAllyDeathInfo = { 1: null, 2: null })) as Record<
+      PlayerId,
+      LastAllyDeathInfo | null
+    >;
+
+  seat.avatar = g.avatars[1];
+  seat.decks = g.decks[1];
+  seat.handAtlas = g.handAtlas[1] ?? [];
+  seat.handSpells = g.handSpells[1] ?? [];
+  seat.mana = g.mana[1] ?? 0;
+  seat.cemetery = g.cemetery[1] ?? [];
+  seat.banished = g.banished[1] ?? [];
+  seat.protectedDD = !!g.protectedDD[1];
+  seat.mulliganUsed = !!g.mulliganUsed[1];
+  seat.mulliganAllowed = !!g.mulliganAllowed[1];
+  seat.spellsCastThisTurn = g.spellsCastThisTurn[1] ?? [];
+  seat.unitsDiedThisTurn = g.unitsDiedThisTurn[1] ?? [];
+  seat.deadFirePower = g.deadFirePower[1] ?? 0;
+  seat.fireballMode = !!g.fireballMode[1];
+  seat.waveshaperFlood = g.waveshaperFlood[1] ?? null;
+  seat.firstTurnSiteLock = !!g.firstTurnSiteLock[1];
+  seat.manaTally = {
+    spent: tally.spent[1] ?? 0,
+    bonus: tally.bonus[1] ?? 0,
+  };
+  seat.tempThreshold = structuredClone(tempThresholdStore[1] ?? {});
+  seat.elemBonus = structuredClone(elemBonusStore[1] ?? {});
+  seat.manaCap = manaCapStore[1] ?? null;
+  seat.spellDiscount = spellDiscountStore[1] ?? 0;
+  seat.lifeLostTurn = lifeLostStore[1] ?? 0;
+  seat.lastAllyDeathTurn = lastAllyDeathTurnStore[1] ?? 0;
+  seat.lastAllyDeathInfo = lastAllyDeathInfoStore[1] ? structuredClone(lastAllyDeathInfoStore[1]) : null;
+};
+
+const restoreAdventureSeatToFriendlyPlayer = (
+  g: Game,
+  seat: AdventurePartySeatRuntime,
+): void => {
+  const tally = manaTally(g);
+  const tempThresholdStore =
+    ((g as any)._tempThreshold ?? ((g as any)._tempThreshold = { 1: {}, 2: {} })) as Record<PlayerId, Threshold>;
+  const elemBonusStore =
+    ((g as any)._elemBonus ?? ((g as any)._elemBonus = { 1: {}, 2: {} })) as Record<
+      PlayerId,
+      Partial<Record<'A' | 'E' | 'F' | 'W' | Elem, number>>
+    >;
+  const manaCapStore =
+    ((g as any)._manaCap ?? ((g as any)._manaCap = { 1: null, 2: null })) as Record<PlayerId, number | null>;
+  const spellDiscountStore =
+    ((g as any)._spellDiscount ?? ((g as any)._spellDiscount = { 1: 0, 2: 0 })) as Record<PlayerId, number>;
+  const lifeLostStore =
+    ((g as any)._lifeLostThisTurn ?? ((g as any)._lifeLostThisTurn = { 1: 0, 2: 0 })) as Record<PlayerId, number>;
+  const lastAllyDeathTurnStore =
+    ((g as any)._lastAllyDeathTurn ?? ((g as any)._lastAllyDeathTurn = { 1: 0, 2: 0 })) as Record<PlayerId, number>;
+  const lastAllyDeathInfoStore =
+    ((g as any)._lastAllyDeathInfo ?? ((g as any)._lastAllyDeathInfo = { 1: null, 2: null })) as Record<
+      PlayerId,
+      LastAllyDeathInfo | null
+    >;
+
+  assignAdventureEntityToSeat(seat.avatar, seat.seatId);
+  g.avatars[1] = seat.avatar;
+  const avatarCard =
+    (((seat.avatar as any)._srcCard as Extract<Card, { kind: 'Avatar' }> | undefined) ??
+      (() => {
+        const template = getCardTemplateByName(seat.avatar.name);
+        return template?.kind === 'Avatar' ? template : null;
+      })());
+  seat.decks.avatar ??= avatarCard ? structuredClone(avatarCard) : null;
+  g.decks[1] = seat.decks;
+  g.handAtlas[1] = seat.handAtlas ?? [];
+  g.handSpells[1] = seat.handSpells ?? [];
+  g.mana[1] = seat.mana ?? 0;
+  g.cemetery[1] = seat.cemetery ?? [];
+  g.banished[1] = seat.banished ?? [];
+  g.protectedDD[1] = !!seat.protectedDD;
+  g.mulliganUsed[1] = !!seat.mulliganUsed;
+  g.mulliganAllowed[1] = !!seat.mulliganAllowed;
+  g.spellsCastThisTurn[1] = seat.spellsCastThisTurn ?? [];
+  g.unitsDiedThisTurn[1] = seat.unitsDiedThisTurn ?? [];
+  g.deadFirePower[1] = seat.deadFirePower ?? 0;
+  g.fireballMode[1] = !!seat.fireballMode;
+  g.waveshaperFlood[1] = seat.waveshaperFlood ?? null;
+  g.firstTurnSiteLock[1] = !!seat.firstTurnSiteLock;
+  tally.spent[1] = seat.manaTally?.spent ?? 0;
+  tally.bonus[1] = seat.manaTally?.bonus ?? 0;
+  tempThresholdStore[1] = structuredClone(seat.tempThreshold ?? {});
+  elemBonusStore[1] = structuredClone(seat.elemBonus ?? {});
+  manaCapStore[1] = seat.manaCap ?? null;
+  spellDiscountStore[1] = seat.spellDiscount ?? 0;
+  lifeLostStore[1] = seat.lifeLostTurn ?? 0;
+  lastAllyDeathTurnStore[1] = seat.lastAllyDeathTurn ?? 0;
+  lastAllyDeathInfoStore[1] = seat.lastAllyDeathInfo ? structuredClone(seat.lastAllyDeathInfo) : null;
+};
+
+const withAdventureSeatBound = <T,>(
+  g: Game,
+  seatId: AdventureSeatPid,
+  run: () => T,
+): T => {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  const party = adv?.party;
+  if (!adv?.enabled || !party || party.seats.length <= 1) return run();
+  const currentSeatId = activeAdventureSeatId(g);
+  if (currentSeatId === seatId) return run();
+  bindAdventureSeatToFriendlyPlayer(g, seatId);
+  try {
+    return run();
+  } finally {
+    bindAdventureSeatToFriendlyPlayer(g, currentSeatId);
+  }
+};
+
+const setAdventureProtectedDDForAvatar = (g: Game, av: Avatar, value: boolean): void => {
+  const pid = av.player as PlayerId;
+  if (pid !== 1 || !(g as any)._adventure?.enabled || isAdventureEnemyController(g, pid)) {
+    g.protectedDD[pid] = value;
+    return;
+  }
+  const seatId = adventureEntitySeatId(av);
+  const seat = findAdventurePartySeat(g, seatId);
+  if (seat) seat.protectedDD = value;
+  if (activeAdventureSeatId(g) === seatId) {
+    g.protectedDD[1] = value;
+  }
+};
+
+const adventureProtectedDDForAvatar = (g: Game, av: Avatar): boolean => {
+  const pid = av.player as PlayerId;
+  if (pid !== 1 || !(g as any)._adventure?.enabled || isAdventureEnemyController(g, pid)) {
+    return !!g.protectedDD[pid];
+  }
+  const seatId = adventureEntitySeatId(av);
+  const seat = findAdventurePartySeat(g, seatId);
+  if (seat) return !!seat.protectedDD;
+  return activeAdventureSeatId(g) === seatId ? !!g.protectedDD[1] : false;
+};
+
+const markAdventureLifeLostForAvatar = (g: Game, av: Avatar): void => {
+  const pid = av.player as PlayerId;
+  const turn = g.turnNumber ?? 0;
+  if (pid !== 1 || !(g as any)._adventure?.enabled || isAdventureEnemyController(g, pid)) {
+    markLifeLostThisTurn(g, pid);
+    return;
+  }
+  const seatId = adventureEntitySeatId(av);
+  const seat = findAdventurePartySeat(g, seatId);
+  if (seat) seat.lifeLostTurn = turn;
+  if (activeAdventureSeatId(g) === seatId) {
+    markLifeLostThisTurn(g, pid);
+  }
+};
+
+const displayedManaForAvatar = (g: Game, av: Avatar): number => {
+  const pid = av.player as PlayerId;
+  const seatScope = resolveAdventureFriendlySeatScope(g, pid, adventureEntitySeatId(av));
+  if (seatScope == null) {
+    return Math.max(0, Math.floor(g.mana[pid] ?? 0));
+  }
+  if (seatScope === activeAdventureSeatId(g)) {
+    return Math.max(0, Math.floor(g.mana[pid] ?? 0));
+  }
+  const seat = findAdventurePartySeat(g, seatScope);
+  return Math.max(0, Math.floor(seat?.mana ?? 0));
+};
+
+const displayedThresholdForAvatar = (g: Game, av: Avatar): Threshold => {
+  const pid = av.player as PlayerId;
+  const seatScope = resolveAdventureFriendlySeatScope(g, pid, adventureEntitySeatId(av));
+  return threshold(g, pid, seatScope != null ? { seatId: seatScope } : undefined);
+};
+
+const displayPidLabel = (g: Game, pid: PlayerId): string => {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  if (!adv?.enabled) return `P${pid}`;
+  if (isAdventureEnemyController(g, pid)) return 'Enemy';
+  if (pid === 1) return `P${activeAdventureSeatId(g)}`;
+  return `P${pid}`;
+};
+
+const bindAdventureSeatToFriendlyPlayer = (
+  g: Game,
+  seatId: AdventureSeatPid,
+): boolean => {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  const party = adv?.party;
+  if (!adv?.enabled || !party) return false;
+  const currentSeat = party.seats.find((entry) => entry.seatId === normalizeAdventureSeatId(party.activeSeatId));
+  if (currentSeat) {
+    persistAdventureSeatFromFriendlyPlayer(g, currentSeat);
+  }
+  const seat = party.seats.find((entry) => entry.seatId === seatId);
+  if (!seat) return false;
+  party.activeSeatId = seatId;
+  restoreAdventureSeatToFriendlyPlayer(g, seat);
+  return true;
+};
+
+const hydrateAdventureSeatAvatar = (
+  avatar: Avatar,
+  card: Extract<Card, { kind: 'Avatar' }>,
+  seatId: AdventureSeatPid,
+): Avatar => {
+  avatar.name = card.name;
+  avatar.element = card.element;
+  avatar.power = card.power;
+  avatar.life = Math.max(0, avatar.life ?? card.life);
+  avatar.avatarCode = card.code;
+  avatar.image = normalizeAssetSrc(card.image) ?? card.image;
+  avatar.player = 1;
+  avatar.region = (((avatar as any).region ?? 'surface') as Region);
+  avatar.carrying = Array.isArray(avatar.carrying) ? avatar.carrying : [];
+  delete avatar.deathsDoor;
+  delete (avatar as any)._deathDoorTurn;
+  delete (avatar as any).inactive;
+  (avatar as any)._srcCard = structuredClone(card);
+  assignAdventureEntityToSeat(avatar, seatId);
+  return avatar;
+};
+
+const createAdventureSeatAvatar = (
+  card: Extract<Card, { kind: 'Avatar' }>,
+  seatId: AdventureSeatPid,
+  x: number,
+  y: number,
+): Avatar => {
+  const avatar: Avatar = {
+    id: uid(),
+    kind: 'Avatar',
+    name: card.name,
+    element: card.element,
+    power: card.power,
+    life: card.life,
+    tapped: false,
+    player: 1,
+    x,
+    y,
+    region: 'surface',
+    carrying: [],
+    avatarCode: card.code,
+    image: normalizeAssetSrc(card.image) ?? card.image,
+  };
+  (avatar as any)._startX = x;
+  (avatar as any)._startY = y;
+  (avatar as any)._srcCard = structuredClone(card);
+  assignAdventureEntityToSeat(avatar, seatId);
+  return avatar;
+};
+
+const initializeAdventurePartyRuntime = (
+  g: Game,
+  adv: AdventureRuntime,
+  seats: AdventureSeatStartSetup[],
+): void => {
+  const normalizedSeats = seats
+    .map((seat, index) => ({
+      seatId: normalizeAdventureSeatId(seat.seatId ?? (index + 1)),
+      avatar: structuredClone(seat.avatar),
+      known: seat.known.map((card) => structuredClone(card)),
+      equipped: seat.equipped.map((card) => structuredClone(card)),
+    }))
+    .sort((a, b) => a.seatId - b.seatId);
+  const activeSeats = normalizedSeats.length > 0
+    ? normalizedSeats
+    : [{
+        seatId: 1 as AdventureSeatPid,
+        avatar: structuredClone(((g.avatars[1] as any)?._srcCard as Extract<Card, { kind: 'Avatar' }> | undefined) ?? getCardTemplateByName(g.avatars[1]?.name ?? '') as Extract<Card, { kind: 'Avatar' }>),
+        known: [],
+        equipped: [],
+      }];
+
+  const startAvatar = g.avatars[1];
+  const startX = Number((startAvatar as any)?.x ?? 0);
+  const startY = Number((startAvatar as any)?.y ?? 0);
+  const startRegion = (((startAvatar as any)?.region ?? 'surface') as Region);
+  const seatRuntimes: AdventurePartySeatRuntime[] = [];
+  const baseElemBonus = structuredClone(
+    ((((g as any)._elemBonus ?? {})[1] as Partial<Record<'A' | 'E' | 'F' | 'W' | Elem, number>> | undefined) ?? {})
+  );
+
+  for (const [index, seat] of activeSeats.entries()) {
+    const decks: Decks = {
+      atlas: [],
+      spellbook: seat.known.map((card) => newCardInstance(card)),
+      collection: [],
+      avatar: structuredClone(seat.avatar),
+    };
+    shuffleInPlaceMutable(decks.spellbook);
+    const handAtlas: Card[] = [];
+    const handSpells = seat.equipped.map((card) => newCardInstance(card));
+    const seatRuntimeBase = {
+      seatId: seat.seatId,
+      decks,
+      handAtlas,
+      handSpells,
+      mana: 0,
+      cemetery: [] as Card[],
+      banished: [] as Card[],
+      protectedDD: false,
+      mulliganUsed: !!g.mulliganUsed[1],
+      mulliganAllowed: !!g.mulliganAllowed[1],
+      spellsCastThisTurn: [] as Elem[],
+      unitsDiedThisTurn: [] as Extract<Card, { kind: 'Unit' }>[],
+      deadFirePower: 0,
+      fireballMode: false,
+      waveshaperFlood: null as { x: number; y: number } | null,
+      firstTurnSiteLock: !!g.firstTurnSiteLock[1],
+      manaTally: { spent: 0, bonus: 0 },
+      tempThreshold: {} as Threshold,
+      elemBonus: structuredClone(baseElemBonus),
+      manaCap: null as number | null,
+      spellDiscount: 0,
+      lifeLostTurn: 0,
+      lastAllyDeathTurn: 0,
+      lastAllyDeathInfo: null as LastAllyDeathInfo | null,
+    };
+    if (index === 0) {
+      const liveAvatar = hydrateAdventureSeatAvatar(g.avatars[1], seat.avatar, seat.seatId);
+      liveAvatar.x = Number.isFinite(startX) ? startX : 0;
+      liveAvatar.y = Number.isFinite(startY) ? startY : 0;
+      liveAvatar.region = startRegion;
+      (liveAvatar as any)._startX = liveAvatar.x;
+      (liveAvatar as any)._startY = liveAvatar.y;
+      g.decks[1] = decks;
+      g.handAtlas[1] = handAtlas;
+      g.handSpells[1] = handSpells;
+      seatRuntimes.push({
+        ...seatRuntimeBase,
+        avatar: liveAvatar,
+        mana: g.mana[1] ?? 0,
+        cemetery: g.cemetery[1] ?? [],
+        banished: g.banished[1] ?? [],
+        protectedDD: !!g.protectedDD[1],
+        mulliganUsed: !!g.mulliganUsed[1],
+        mulliganAllowed: !!g.mulliganAllowed[1],
+        spellsCastThisTurn: g.spellsCastThisTurn[1] ?? [],
+        unitsDiedThisTurn: g.unitsDiedThisTurn[1] ?? [],
+        deadFirePower: g.deadFirePower[1] ?? 0,
+        fireballMode: !!g.fireballMode[1],
+        waveshaperFlood: g.waveshaperFlood[1] ?? null,
+        firstTurnSiteLock: !!g.firstTurnSiteLock[1],
+        manaTally: {
+          spent: manaTally(g).spent[1] ?? 0,
+          bonus: manaTally(g).bonus[1] ?? 0,
+        },
+        tempThreshold: structuredClone((((g as any)._tempThreshold ?? {})[1] as Threshold | undefined) ?? {}),
+        elemBonus: structuredClone(baseElemBonus),
+        manaCap: (((g as any)._manaCap ?? {})[1] as number | null | undefined) ?? null,
+        spellDiscount: (((g as any)._spellDiscount ?? {})[1] as number | undefined) ?? 0,
+        lifeLostTurn: (((g as any)._lifeLostThisTurn ?? {})[1] as number | undefined) ?? 0,
+        lastAllyDeathTurn: (((g as any)._lastAllyDeathTurn ?? {})[1] as number | undefined) ?? 0,
+        lastAllyDeathInfo:
+          ((((g as any)._lastAllyDeathInfo ?? {})[1] as LastAllyDeathInfo | null | undefined) ?? null),
+      });
+      continue;
+    }
+    const avatar = createAdventureSeatAvatar(
+      seat.avatar,
+      seat.seatId,
+      Number.isFinite(startX) ? startX : 0,
+      Number.isFinite(startY) ? startY : 0,
+    );
+    avatar.region = startRegion;
+    if (inside(g, avatar.x, avatar.y)) {
+      const startCell = cellOf(g, avatar.x, avatar.y);
+      if (!startCell.units.some((unit) => unit.id === avatar.id)) {
+        startCell.units.push(avatar);
+      }
+    }
+    seatRuntimes.push({
+      ...seatRuntimeBase,
+      avatar,
+    });
+  }
+
+  adv.party = {
+    activeSeatId: seatRuntimes[0]?.seatId ?? 1,
+    seats: seatRuntimes,
+  };
+  bindAdventureSeatToFriendlyPlayer(g, adv.party.activeSeatId);
+};
+
+const computeAdventureTurnAdvance = (
+  g: Game,
+  currentPid: PlayerId,
+): { nextPid: PlayerId; nextSeatId: AdventureSeatPid | null } | null => {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  const party = adv?.party;
+  if (!adv?.enabled || !party || party.seats.length <= 1) return null;
+  const seatOrder = party.seats.map((seat) => seat.seatId);
+  if (seatOrder.length === 0) return null;
+  if (isAdventureEnemyController(g, currentPid)) {
+    return { nextPid: 1 as PlayerId, nextSeatId: seatOrder[0] ?? (1 as AdventureSeatPid) };
+  }
+  if (currentPid !== 1) return null;
+  const currentSeatId = normalizeAdventureSeatId(party.activeSeatId);
+  const currentIndex = seatOrder.indexOf(currentSeatId);
+  if (currentIndex >= 0 && currentIndex < seatOrder.length - 1) {
+    return { nextPid: 1 as PlayerId, nextSeatId: seatOrder[currentIndex + 1] ?? null };
+  }
+  return { nextPid: HOSTILE_VILLAIN_PID, nextSeatId: null };
+};
+
+const describeAdventureCampaignDay = (
+  dayValue: unknown,
+  maxDaysValue: unknown,
+): AdventureDayStatus => {
+  const day = Math.max(1, Math.floor(Number(dayValue) || 1));
+  const maxDays = normalizeAdventureMaxDays(maxDaysValue);
+  if (maxDays == null) {
+    return {
+      day,
+      maxDays: null,
+      remainingAfterToday: null,
+      finalDay: false,
+      trackerLabel: `Day ${day}`,
+      trackerDetail: 'No day limit',
+      popupTitle: 'Adventure Day',
+      popupMessage: `Day ${day} begins. No campaign day limit is set.`,
+    };
+  }
+  const remainingAfterToday = Math.max(0, maxDays - day);
+  const finalDay = remainingAfterToday === 0;
+  return {
+    day,
+    maxDays,
+    remainingAfterToday,
+    finalDay,
+    trackerLabel: `Day ${day} / ${maxDays}`,
+    trackerDetail: finalDay
+      ? 'Final Day'
+      : `${remainingAfterToday} day${remainingAfterToday === 1 ? '' : 's'} left after today`,
+    popupTitle: finalDay ? `Day ${day} of ${maxDays}` : 'Adventure Day',
+    popupMessage: finalDay
+      ? `Day ${day} of ${maxDays} begins. This is your final day.`
+      : `Day ${day} of ${maxDays} begins. ${remainingAfterToday} day${remainingAfterToday === 1 ? '' : 's'} remain after today.`,
+  };
+};
+
+const adventureQuickActionLabel = (action: AdventureQuickActionType): string => {
+  switch (action) {
+    case 'claim':
+      return 'Claim Site';
+    case 'learn':
+      return 'Learn Spell';
+    case 'draw':
+      return 'Draw Spell';
+    case 'search':
+      return 'Search Area';
+    default:
+      return 'Adventure Action';
+  }
+};
+
+const ensureAdventureQuickActionStore = (
+  adv: AdventureRuntime,
+): Record<string, AdventureQuickActionUsage> => {
+  adv.quickActions ??= {};
+  return adv.quickActions;
+};
+
+const adventureQuickActionOwnerKey = (
+  g: Game,
+  pid: PlayerId,
+): string => {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  if (!adv?.enabled || pid !== 1 || isAdventureEnemyController(g, pid)) return `pid:${pid}`;
+  return `seat:${activeAdventureSeatId(g)}`;
+};
+
+const getAdventureQuickActionUsage = (
+  g: Game,
+  pid: PlayerId,
+): AdventureQuickActionUsage | null => {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  if (!adv?.enabled) return null;
+  const entry = ensureAdventureQuickActionStore(adv)[adventureQuickActionOwnerKey(g, pid)];
+  if (!entry) return null;
+  return entry.turnNumber === g.turnNumber ? entry : null;
+};
+
+const adventureQuickActionAvailable = (
+  g: Game,
+  pid: PlayerId,
+): { available: boolean; used?: AdventureQuickActionUsage | null } => {
+  const used = getAdventureQuickActionUsage(g, pid);
+  return used ? { available: false, used } : { available: true, used: null };
+};
+
+const markAdventureQuickActionUsed = (
+  g: Game,
+  pid: PlayerId,
+  action: AdventureQuickActionType,
+): void => {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  if (!adv?.enabled) return;
+  ensureAdventureQuickActionStore(adv)[adventureQuickActionOwnerKey(g, pid)] = {
+    turnNumber: g.turnNumber,
+    action,
+  };
+};
+
+async function confirmAndUseAdventureQuickAction(
+  g: Game,
+  pid: PlayerId,
+  action: AdventureQuickActionType,
+  opts: {
+    message: React.ReactNode;
+    confirmLabel?: string;
+    perform: () => boolean | Promise<boolean>;
+  },
+): Promise<boolean> {
+  const usage = adventureQuickActionAvailable(g, pid);
+  if (!usage.available) {
+    g.log.unshift(
+      `[Adventure] ${adventureQuickActionLabel(usage.used!.action)} already used this turn.`
+    );
+    return false;
+  }
+  const confirmed = await uiConfirmForPid(pid, {
+    title: `Adventure Quick Action — ${adventureQuickActionLabel(action)}`,
+    message: (
+      <div style={{ display: 'grid', gap: 8 }}>
+        <div>{opts.message}</div>
+        <div style={{ fontSize: 12, opacity: 0.86 }}>
+          Warning: you may choose only one of Claim Site, Learn Spell, Draw Spell, or Search Area this turn.
+        </div>
+      </div>
+    ),
+    confirmLabel: opts.confirmLabel ?? adventureQuickActionLabel(action),
+    cancelLabel: 'Cancel',
+  });
+  if (!confirmed) {
+    g.log.unshift(`[Adventure] ${adventureQuickActionLabel(action)} cancelled.`);
+    return false;
+  }
+  const applied = await opts.perform();
+  if (applied) markAdventureQuickActionUsed(g, pid, action);
+  return applied;
+}
+
+const adventureFriendlyPidsForCampaign = (g: Game, adv?: AdventureRuntime | null): PlayerId[] => {
+  if (!adv?.enabled) return [];
+  const villain = (adv.villain as PlayerId | undefined) ?? HOSTILE_VILLAIN_PID;
+  return ([1, 2] as PlayerId[]).filter((pid) => pid !== villain);
+};
+
+const evaluateAdventureAchievementUnlocks = (
+  campaign: AdventureCampaignRuntime,
+  result: AdventureCampaignResult,
+): AdventureAchievementReward[] => {
+  if (result.outcome !== 'victory') return [];
+  return (campaign.achievements ?? []).filter((reward) => {
+    const rewardSeason = normalizeAdventureText(reward.seasonalEventId);
+    if (rewardSeason && rewardSeason !== normalizeAdventureText(campaign.seasonalEventId)) return false;
+    const rewardMaxDays = normalizeAdventureMaxDays(reward.maxDays);
+    if (rewardMaxDays != null && result.day > rewardMaxDays) return false;
+    return true;
+  });
+};
+
+const finalizeAdventureCampaignResult = (
+  g: Game,
+  winner: PlayerId,
+  reason: AdventureCampaignResult['reason'],
+): void => {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  if (!adv?.enabled) return;
+  const campaign = ensureAdventureCampaignRuntime(adv);
+  if (campaign.result) return;
+  const friendlyPids = new Set<PlayerId>(adventureFriendlyPidsForCampaign(g, adv));
+  const result: AdventureCampaignResult = {
+    outcome: friendlyPids.has(winner) ? 'victory' : 'defeat',
+    reason,
+    day: Math.max(1, Math.floor(Number(campaign.day) || 1)),
+    maxDays: campaign.maxDays ?? null,
+    unlockedAchievementIds: [],
+    rewardCodes: [],
+    seasonalEventId: campaign.seasonalEventId ?? null,
+  };
+  const unlocked = evaluateAdventureAchievementUnlocks(campaign, result);
+  result.unlockedAchievementIds = unlocked.map((reward) => reward.id);
+  result.rewardCodes = unlocked
+    .map((reward) => normalizeAdventureText(reward.rewardCode))
+    .filter((code): code is string => !!code);
+  campaign.result = result;
+  if (unlocked.length > 0) {
+    g.log?.unshift?.(`[Adventure] Achievements unlocked: ${unlocked.map((reward) => reward.label).join(', ')}.`);
+  }
+};
+
+const setWinner = (
+  g: Game,
+  winner: PlayerId,
+  reason: AdventureCampaignResult['reason'] = 'alternate-win',
+): boolean => {
+  if (g.winner != null) return false;
+  g.winner = winner;
+  finalizeAdventureCampaignResult(g, winner, reason);
+  return true;
+};
+
+const advanceAdventureCampaignClock = (g: Game, currentPid: PlayerId, nextPid: PlayerId): boolean => {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  if (!adv?.enabled) return false;
+  const campaign = ensureAdventureCampaignRuntime(adv);
+  if (campaign.result || g.winner != null) return false;
+  if (!isAdventureEnemyController(g, currentPid) || isAdventureEnemyController(g, nextPid)) return false;
+  const nextDay = Math.max(1, Math.floor(Number(campaign.day) || 1)) + 1;
+  const maxDays = campaign.maxDays ?? null;
+  if (maxDays != null && nextDay > maxDays) {
+    const villain = ((adv.villain as PlayerId | undefined) ?? HOSTILE_VILLAIN_PID) as PlayerId;
+    if (setWinner(g, villain, 'day-limit')) {
+      g.log.unshift(`[Adventure] Day ${maxDays} ends with the enemy still undefeated. The campaign fails.`);
+      return true;
+    }
+    return false;
+  }
+  campaign.day = nextDay;
+  processAdventureScenarioDayStart(g);
+  return false;
+};
+
+const adventureVisibleEnemyUnits = (g: Game, pid: PlayerId): Unit[] => {
+  if (!isAdventureEnemyController(g, pid)) return [];
+  const out: Unit[] = [];
+  for (const row of g.board) {
+    for (const cell of row) {
+      for (const unit of cell.units) {
+        if ((unit as any).player !== pid) continue;
+        if ((unit as any)._adventureNpc) continue;
+        const ux = Number((unit as any).x);
+        const uy = Number((unit as any).y);
+        if (!Number.isFinite(ux) || !Number.isFinite(uy) || !inside(g, ux, uy)) continue;
+        if (adventureTileIsFogged(g, ux, uy)) continue;
+        out.push(unit);
+      }
+    }
+  }
+  return out;
+};
+
+const adventureEnemyAvatarIsVisible = (g: Game, pid: PlayerId): boolean => {
+  if (!isAdventureEnemyController(g, pid)) return true;
+  const avatar = g.avatars[pid];
+  if (!avatar) return false;
+  const ax = Number((avatar as any).x);
+  const ay = Number((avatar as any).y);
+  const region = (((avatar as any).region ?? 'surface') as Region);
+  if (region !== 'surface') return false;
+  if (!Number.isFinite(ax) || !Number.isFinite(ay) || !inside(g, ax, ay)) return false;
+  return !adventureTileIsFogged(g, ax, ay);
+};
+
 const adventureStubKind = (stub: AdventureCardStub): string | undefined => {
   const raw = typeof stub.kind === 'string' ? stub.kind.trim() : '';
   if (raw) return raw;
@@ -451,6 +1774,63 @@ const adventureStubKind = (stub: AdventureCardStub): string | undefined => {
 const adventureTileHasHiddenAtlas = (_tile: AdventureTile | null | undefined) => false;
 
 const adventureStubIsSite = (stub: AdventureCardStub): boolean => adventureStubKind(stub) === 'Site';
+
+const adventurePresetEncounterRegion = (
+  presetId: string,
+  stubName: string,
+): Region | undefined => {
+  if (presetId !== 'hunt-void-lord-spellslinger') return undefined;
+  if (/^Sunken Treasure$/i.test(stubName)) return 'underwater';
+  if (/^Buried Treasure$/i.test(stubName)) return 'underground';
+  if (/^Sand Worm$/i.test(stubName)) return 'underground';
+  return undefined;
+};
+
+function adventureRevealedSiteAt(
+  g: Game,
+  pid: PlayerId,
+  x: number,
+  y: number,
+  materialize = false,
+): Site | null {
+  if (!inside(g, x, y)) return null;
+  const cell = cellOf(g, x, y);
+  if (cell.site) return cell.site;
+
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  if (!adv?.enabled || !adv.scenario) return null;
+  const tile = adv.scenario.tiles[advKey(x, y)];
+  if (!tile || tile.fog || !tile.revealed) return null;
+
+  const stub = tile.cards.find((card) => adventureStubIsSite(card) && card.faceDown !== true);
+  if (!stub) return null;
+
+  if (materialize) {
+    placeAdventureSiteFromStub(g, pid, x, y, stub);
+    return cellOf(g, x, y).site ?? null;
+  }
+
+  hydrateAdventureCardStub(stub);
+  const template = stub.card ?? getCardTemplateByName(stub.name);
+  if (!template || template.kind !== 'Site') return null;
+
+  const claimKey = advKey(x, y);
+  const claimedController = (adv.claimedSites?.[claimKey] as PlayerId | null | undefined) ?? null;
+  const site: Site = {
+    id: template.id ?? `adv_site_${x}_${y}`,
+    type: 'Site',
+    name: template.name,
+    controller: claimedController,
+    elements: Array.isArray(template.elements) ? [...template.elements] : [],
+    isWater: Array.isArray(template.elements) ? template.elements.includes('Water') : false,
+    rubble: /^Rubble$/i.test(template.name ?? ''),
+    floodedByPid: null,
+    justPlaced: false,
+    image: normalizeAssetSrc(template.image) ?? template.image,
+  };
+  if (site.rubble) applyRubbleCardDetails(site);
+  return site;
+}
 
 const getCardTemplateByName = (name: string): Card | null => {
   const base = CARD_LIBRARY.get(name.toLowerCase());
@@ -748,20 +2128,90 @@ function ensureAdventureVillain(g: Game): PlayerId {
   }
   adv.villain = pid;
   (g as any)._adventureVillainActive = true;
-  // Ensure villain is not controlled by CPU (human-controlled).
-  const cpuIds = ((g as any)._cpuPlayerIds ?? []) as PlayerId[];
-  (g as any)._cpuPlayerIds = cpuIds.filter(id => id !== pid);
   return pid;
+}
+
+function materializeAdventureHostileAvatar(
+  g: Game,
+  villainPid: PlayerId,
+  card: Extract<Card, { kind: 'Avatar' }>,
+  x: number,
+  y: number,
+): Avatar | null {
+  const av = g.avatars[villainPid];
+  if (!av) return null;
+  for (const row of g.board) {
+    for (const cell of row) {
+      cell.units = cell.units.filter((unit) => unit.id !== av.id);
+    }
+  }
+  av.name = card.name;
+  av.element = card.element;
+  av.power = card.power;
+  av.life = card.life;
+  av.avatarCode = card.code;
+  av.image = normalizeAssetSrc(card.image) ?? card.image;
+  av.player = villainPid;
+  av.x = x;
+  av.y = y;
+  av.region = 'surface';
+  av.tapped = false;
+  av.interactedThisTurn = false;
+  av.carrying = Array.isArray(av.carrying) ? av.carrying : [];
+  delete av.deathsDoor;
+  delete (av as any).inactive;
+  delete (av as any)._deathDoorTurn;
+  (av as any)._srcCard = structuredClone(card);
+  (av as any)._adventureHostile = true;
+  g.protectedDD[villainPid] = false;
+  cellOf(g, x, y).units.push(av);
+  return av;
 }
 
 const hydrateAdventureScenario = (sc: AdventureScenario) => {
   Object.values(sc.tiles).forEach(tile => {
     tile.cards.forEach(stub => hydrateAdventureCardStub(stub));
   });
+  sc.campaign = cloneAdventureScenarioCampaign(sc.campaign);
 };
 
 const placeAdventureSiteFromStub = (g: Game, pid: PlayerId, x: number, y: number, stub: AdventureCardStub) => {
   if (stub.resolved) return;
+  const isRubbleStub = /^Rubble$/i.test(stub.name ?? '');
+  const cell = cellOf(g, x, y);
+  if (isRubbleStub) {
+    if (cell.site && (cell.site as any)._adventureRubble) {
+      cell.site = null;
+    }
+    if (cell.site && !cell.site.rubble) {
+      stub.resolved = true;
+      return;
+    }
+    const wasVoid = !cell.site;
+    const site: Site = {
+      id: uid(),
+      type: 'Site',
+      name: RUBBLE_CARD_NAME,
+      controller: null,
+      elements: [],
+      isWater: false,
+      rubble: true,
+      floodedByPid: null,
+      justPlaced: true,
+      image: rubbleCardMeta.image ?? DEFAULT_RUBBLE_IMAGE,
+    };
+    applyRubbleCardDetails(site);
+    configureSiteOnPlacement(site);
+    cell.site = site;
+    const adv: AdventureRuntime | undefined = (g as any)._adventure;
+    if (adv?.enabled) {
+      adv.claimedSites[advKey(x, y)] = null;
+    }
+    if (wasVoid) surfaceVoidwalkersAt(g, x, y);
+    stub.resolved = true;
+    g.log?.unshift?.(`Ancient ruins surface at ${tileLabel(g, x, y)}.`);
+    return;
+  }
   hydrateAdventureCardStub(stub);
   const template = stub.card ?? getCardTemplateByName(stub.name);
   if (!template || template.kind !== 'Site') {
@@ -769,7 +2219,6 @@ const placeAdventureSiteFromStub = (g: Game, pid: PlayerId, x: number, y: number
     return;
   }
   const card = structuredClone(template) as Extract<Card, { kind: 'Site' }>;
-  const cell = cellOf(g, x, y);
   if (cell.site && (cell.site as any)._adventureRubble) {
     cell.site = null;
   }
@@ -778,11 +2227,12 @@ const placeAdventureSiteFromStub = (g: Game, pid: PlayerId, x: number, y: number
     return;
   }
   const wasVoid = !cell.site;
-  const controller: PlayerId = (() => {
+  const controller: PlayerId | null = (() => {
     if (stub.alignment === 'hostile') return 2 as PlayerId;
     if (stub.alignment === 'friendly') return pid;
-    return pid;
+    return null;
   })();
+  const genesisPid: PlayerId = controller ?? pid;
   const site: Site = {
     id: uid(),
     type: 'Site',
@@ -797,11 +2247,21 @@ const placeAdventureSiteFromStub = (g: Game, pid: PlayerId, x: number, y: number
   };
   ;(site as any)._srcCard = card;
   ;(site as any)._siteGenesis = card.siteGenesis;
+  if (/^Rubble$/i.test(card.name ?? '')) {
+    applyRubbleCardDetails(site);
+  }
   configureSiteOnPlacement(site);
   cell.site = site;
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  if (adv?.enabled) {
+    adv.claimedSites[advKey(x, y)] = null;
+  }
   if (wasVoid) surfaceVoidwalkersAt(g, x, y);
   stub.resolved = true;
-  runSiteGenesis(g, controller, x, y, card);
+  if (!isAdventureEnemyController(g, genesisPid)) {
+    villageFootSoldierGenesis(g, genesisPid, x, y, site.name);
+  }
+  runSiteGenesis(g, genesisPid, x, y, card);
   g.log?.unshift?.(`An ancient site, ${site.name}, emerges at ${tileLabel(g, x, y)}.`);
 }
 
@@ -809,6 +2269,32 @@ const DEFAULT_ADVENTURE_RARITY_CAPS: Record<AdvRarity, number> = { Ordinary: 4, 
 const ADVENTURE_KNOWN_SIZE = 10;
 const ADVENTURE_EQUIPPED_SIZE = 3;
 const ADVENTURE_HAND_LIMIT = 7;
+type AdventureSeatLoadout = {
+  preconId: AdventurePreconName | null;
+  avatarName: string;
+  known: Card[];
+  equipped: Card[];
+};
+
+function cloneAdventureSeatLoadout(
+  loadout?: AdventureSeatLoadout | null,
+): AdventureSeatLoadout {
+  return {
+    preconId: loadout?.preconId ?? null,
+    avatarName: loadout?.avatarName ?? '',
+    known: (loadout?.known ?? []).map((card) => structuredClone(card)),
+    equipped: (loadout?.equipped ?? []).map((card) => structuredClone(card)),
+  };
+}
+
+function createAdventureSeatLoadouts(): Record<AdventureSeatPid, AdventureSeatLoadout> {
+  return {
+    1: cloneAdventureSeatLoadout(),
+    2: cloneAdventureSeatLoadout(),
+    3: cloneAdventureSeatLoadout(),
+    4: cloneAdventureSeatLoadout(),
+  };
+}
 
 const ADVENTURE_SIZE_OPTIONS = [
   { id: 'mini', label: 'Mini 5×5', w: 5, h: 5 },
@@ -831,12 +2317,13 @@ function createAdventureScenario(
       if (existing) {
         tiles[key] = {
           cards: existing.cards.map((card) => ({ ...card })),
-          fog: false,
+          fog: existing.fog ?? false,
           entered: existing.entered ?? false,
+          revealed: existing.revealed ?? existing.entered ?? false,
           starting: existing.starting ?? false,
         };
       } else {
-        tiles[key] = { cards: [], fog: false, entered: false, starting: false };
+        tiles[key] = { cards: [], fog: false, entered: false, revealed: false, starting: false };
       }
     }
   }
@@ -844,6 +2331,8 @@ function createAdventureScenario(
     label: prev?.label ?? label,
     size: { w, h },
     tiles,
+    respawnTiles: prev?.respawnTiles ? structuredClone(prev.respawnTiles) : {},
+    campaign: cloneAdventureScenarioCampaign(prev?.campaign),
   };
   hydrateAdventureScenario(scenario);
   return scenario;
@@ -853,9 +2342,21 @@ function ensureAdventureStart(sc: AdventureScenario): void {
   const hasStart = Object.entries(sc.tiles).some(([, tile]) => tile?.starting);
   if (!hasStart) {
     const key = advKey(0, 0);
-    sc.tiles[key] = sc.tiles[key] ?? { cards: [], fog: false, entered: false, starting: true };
+    sc.tiles[key] = sc.tiles[key] ?? { cards: [], fog: false, entered: false, revealed: false, starting: true };
     sc.tiles[key].starting = true;
   }
+  const start = findAdventureStartTile(sc);
+  const respawns = { ...(sc.respawnTiles ?? {}) } as Partial<Record<PlayerId, { x: number; y: number }>>;
+  for (const pid of [1, 2] as PlayerId[]) {
+    const tile = respawns[pid];
+    if (tile && insideAdventureScenario(sc, tile.x, tile.y)) continue;
+    if (pid === 1 && start) {
+      respawns[pid] = { x: start.x, y: start.y };
+    } else {
+      delete respawns[pid];
+    }
+  }
+  sc.respawnTiles = respawns;
 }
 
 function findAdventureStartTile(sc: AdventureScenario | null): { x: number; y: number } | null {
@@ -871,6 +2372,18 @@ function findAdventureStartTile(sc: AdventureScenario | null): { x: number; y: n
   return null;
 }
 
+function findAdventureRespawnTile(
+  sc: AdventureScenario | null,
+  pid: PlayerId = 1 as PlayerId,
+): { x: number; y: number } | null {
+  if (!sc) return null;
+  const respawn = sc.respawnTiles?.[pid];
+  if (respawn && insideAdventureScenario(sc, respawn.x, respawn.y)) {
+    return { x: respawn.x, y: respawn.y };
+  }
+  return findAdventureStartTile(sc);
+}
+
 function primeAdventureStartingTile(g: Game, adv: AdventureRuntime): void {
   const scenario = adv.scenario;
   if (!scenario) return;
@@ -881,6 +2394,7 @@ function primeAdventureStartingTile(g: Game, adv: AdventureRuntime): void {
   if (!tile) return;
   tile.fog = false;
   tile.entered = true;
+  tile.revealed = true;
   const cell = cellOf(g, start.x, start.y);
   const occupant = cell.units.find((unit) => {
     const pid = (unit as any).player as PlayerId | undefined;
@@ -1012,15 +2526,519 @@ async function maybeOfferAdventureSpellRewards(g: Game, pid: PlayerId): Promise<
   }
 }
 
+function adventureHostileUnitsAtCell(g: Game, x: number, y: number): Token[] {
+  if (!inside(g, x, y)) return [];
+  const cell = cellOf(g, x, y);
+  const seen = new Set<string>();
+  const hostile: Token[] = [];
+  for (const unit of cell.units) {
+    if (unit.kind === 'Avatar') continue;
+    if (!(unit as any)._adventureHostile) continue;
+    const id = String((unit as any).id ?? '');
+    if (id && seen.has(id)) continue;
+    if (id) seen.add(id);
+    hostile.push(unit as Token);
+  }
+  return hostile;
+}
+
+function adventureClaimStateForAvatar(
+  g: Game,
+  pid: PlayerId,
+): { canClaim: boolean; reason: string; site: Site | null } {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  if (!adv?.enabled) {
+    return { canClaim: false, reason: 'Adventure Mode is not active.', site: null };
+  }
+  const av = g.avatars[pid];
+  if (!av) {
+    return { canClaim: false, reason: 'Avatar not found.', site: null };
+  }
+  const ax = Number((av as any).x);
+  const ay = Number((av as any).y);
+  if (!Number.isFinite(ax) || !Number.isFinite(ay) || !inside(g, ax, ay)) {
+    return { canClaim: false, reason: 'Avatar position is invalid.', site: null };
+  }
+  const cell = cellOf(g, ax, ay);
+  const site = cell.site;
+  if (!site || site.rubble) {
+    return { canClaim: false, reason: 'Your Avatar must stand on a site to claim it.', site: null };
+  }
+  const hostileUnits = adventureHostileUnitsAtCell(g, ax, ay);
+  if (hostileUnits.length > 0) {
+    return {
+      canClaim: false,
+      reason: 'Clear all hostile units here first, including burrowed and submerged minions.',
+      site,
+    };
+  }
+  const claimKey = advKey(ax, ay);
+  const activeSeatClaimant =
+    pid === 1 && !isAdventureEnemyController(g, pid)
+      ? adventureSeatClaimantAt(g, ax, ay)
+      : null;
+  if (
+    (pid === 1 &&
+      activeSeatClaimant != null &&
+      activeSeatClaimant !== activeAdventureSeatId(g)) ||
+    (pid !== 1 &&
+      (adv.claimedSites[claimKey] ?? null) != null &&
+      (adv.claimedSites[claimKey] ?? null) !== pid)
+  ) {
+    return {
+      canClaim: false,
+      reason: `${site.name} is already claimed by another player.`,
+      site,
+    };
+  }
+  if (
+    (pid === 1 && activeSeatClaimant != null && activeSeatClaimant === activeAdventureSeatId(g)) ||
+    (pid !== 1 && (adv.claimedSites[claimKey] ?? null) === pid)
+  ) {
+    return { canClaim: false, reason: `You already control ${site.name}.`, site };
+  }
+  return {
+    canClaim: true,
+    reason: `Claim ${site.name}. Hostile units in any region prevent claiming.`,
+    site,
+  };
+}
+
+function claimAdventureSite(g: Game, pid: PlayerId): boolean {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  if (!adv?.enabled) {
+    g.log.unshift('Adventure: Claim is only available during Adventure Mode.');
+    return false;
+  }
+  const av = g.avatars[pid];
+  if (!av) {
+    g.log.unshift('Adventure: Avatar not found.');
+    return false;
+  }
+  const ax = Number((av as any).x);
+  const ay = Number((av as any).y);
+  if (!Number.isFinite(ax) || !Number.isFinite(ay) || !inside(g, ax, ay)) {
+    g.log.unshift('Adventure: Avatar position is invalid.');
+    return false;
+  }
+  const cell = cellOf(g, ax, ay);
+  const site = cell.site;
+  if (!site || site.rubble) {
+    g.log.unshift('Adventure: There is no claimable site here.');
+    return false;
+  }
+  const hostileUnits = adventureHostileUnitsAtCell(g, ax, ay);
+  if (hostileUnits.length > 0) {
+    g.log.unshift(`Adventure: ${site.name} cannot be claimed while hostile units remain here.`);
+    return false;
+  }
+  const claimKey = advKey(ax, ay);
+  const activeSeatId =
+    pid === 1 && !isAdventureEnemyController(g, pid)
+      ? activeAdventureSeatId(g)
+      : null;
+  const previousSeatClaimant =
+    pid === 1 && activeSeatId != null
+      ? adventureSeatClaimantAt(g, ax, ay)
+      : null;
+  const previousClaimant = (adv.claimedSites[claimKey] as PlayerId | null | undefined) ?? null;
+  const previousController = (site.controller as PlayerId | null) ?? null;
+  if (
+    (pid === 1 && previousSeatClaimant != null && previousSeatClaimant !== activeSeatId) ||
+    (pid !== 1 && previousClaimant != null && previousClaimant !== pid)
+  ) {
+    g.log.unshift(`Adventure: ${site.name} is already claimed by another player.`);
+    return false;
+  }
+  if (
+    (pid === 1 && activeSeatId != null && previousSeatClaimant === activeSeatId) ||
+    (pid !== 1 && previousClaimant === pid)
+  ) {
+    g.log.unshift(`Adventure: You already control ${site.name}.`);
+    return false;
+  }
+  site.controller = pid;
+  adv.claimedSites[claimKey] = pid;
+  if (activeSeatId != null) {
+    ensureAdventureSeatClaimStore(adv)[claimKey] = activeSeatId;
+  } else {
+    ensureAdventureSeatClaimStore(adv)[claimKey] = null;
+  }
+  refreshManaForAll(g);
+  g.log.unshift(
+    `P${pid} claims ${site.name} at (${ax + 1}, ${ay + 1})${
+      previousController == null ? '.' : ` from P${previousController}.`
+    }`
+  );
+  return true;
+}
+
+function adventureSearchStateForAvatar(
+  g: Game,
+  pid: PlayerId,
+): {
+  canSearch: boolean;
+  reason: string;
+  tile: AdventureTile | null;
+  x: number | null;
+  y: number | null;
+  avatarRegion: Region;
+} {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  if (!adv?.enabled || !adv.scenario) {
+    return {
+      canSearch: false,
+      reason: 'Adventure Mode is not active.',
+      tile: null,
+      x: null,
+      y: null,
+      avatarRegion: 'surface',
+    };
+  }
+  const av = g.avatars[pid];
+  if (!av) {
+    return {
+      canSearch: false,
+      reason: 'Avatar not found.',
+      tile: null,
+      x: null,
+      y: null,
+      avatarRegion: 'surface',
+    };
+  }
+  const ax = Number((av as any).x);
+  const ay = Number((av as any).y);
+  const avatarRegion = (((av as any).region ?? 'surface') as Region);
+  if (!Number.isFinite(ax) || !Number.isFinite(ay) || !insideAdventureScenario(adv.scenario, ax, ay)) {
+    return {
+      canSearch: false,
+      reason: 'Avatar position is invalid.',
+      tile: null,
+      x: null,
+      y: null,
+      avatarRegion,
+    };
+  }
+  const tile = adv.scenario.tiles[advKey(ax, ay)] ?? null;
+  if (!tile) {
+    return {
+      canSearch: false,
+      reason: 'There is nothing here to search.',
+      tile: null,
+      x: ax,
+      y: ay,
+      avatarRegion,
+    };
+  }
+  return {
+    canSearch: true,
+    reason: 'Search this tile for concealed presences, hidden objects, or latent magic.',
+    tile,
+    x: ax,
+    y: ay,
+    avatarRegion,
+  };
+}
+
+function adventureSearchAtAvatarTile(
+  g: Game,
+  pid: PlayerId,
+): {
+  success: boolean;
+  found: boolean;
+  title: string;
+  message: string;
+  tone: AsyncNoticeTone;
+  logMessage: string;
+  x: number | null;
+  y: number | null;
+} {
+  const state = adventureSearchStateForAvatar(g, pid);
+  const avatarName = g.avatars[pid]?.name ?? `P${pid}`;
+  if (!state.canSearch || state.x == null || state.y == null || !state.tile) {
+    return {
+      success: false,
+      found: false,
+      title: 'Search Result',
+      message: state.reason,
+      tone: 'warning',
+      logMessage: `[Adventure] ${avatarName} cannot search: ${state.reason}`,
+      x: state.x,
+      y: state.y,
+    };
+  }
+
+  const { x, y, tile, avatarRegion } = state;
+  const cell = cellOf(g, x, y);
+  const searchingAvatar = g.avatars[pid];
+  const searchingAvatarId = searchingAvatar?.id ?? null;
+  const clues: string[] = [];
+  const clueSet = new Set<string>();
+  const addClue = (text: string) => {
+    const cleaned = String(text ?? '').trim();
+    if (!cleaned || clueSet.has(cleaned)) return;
+    clueSet.add(cleaned);
+    clues.push(cleaned);
+  };
+  let danger = false;
+
+  for (const unit of cell.units) {
+    if (unit.kind === 'Avatar' && unit.id === searchingAvatarId) continue;
+    const unitRegion = (((unit as any).region ?? 'surface') as Region);
+    const hiddenByStealth = !!(unit as any).stealth;
+    const hiddenByRegion = unitRegion !== avatarRegion;
+    if (!hiddenByStealth && !hiddenByRegion) continue;
+    if ((unit as any)._adventureHostile) danger = true;
+
+    if (hiddenByStealth && unitRegion === avatarRegion) {
+      addClue('A concealed presence lingers in plain sight.');
+      continue;
+    }
+    if (unitRegion === 'underground') {
+      addClue('Something shifts beneath the ground.');
+    } else if (unitRegion === 'underwater') {
+      addClue('Something stirs beneath the water.');
+    } else if (unitRegion === 'void') {
+      addClue('A presence brushes the edge of the void.');
+    } else if (unitRegion === 'surface' && avatarRegion !== 'surface') {
+      addClue('There is activity somewhere on the surface above.');
+    } else {
+      addClue('A hidden presence shares this tile.');
+    }
+  }
+
+  for (const artifact of cell.artifacts) {
+    if (artifact.carriedBy) continue;
+    const artifactRegion = (((artifact as any).region ?? 'surface') as Region);
+    if (artifactRegion === avatarRegion) continue;
+    if ((artifact as any)._adventureHostile) danger = true;
+
+    if (artifactRegion === 'underground') {
+      addClue('Something of value may be buried below.');
+    } else if (artifactRegion === 'underwater') {
+      addClue('A hidden object may rest beneath the water.');
+    } else if (artifactRegion === 'void') {
+      addClue('An object may be suspended in the void.');
+    } else if (artifactRegion === 'surface' && avatarRegion !== 'surface') {
+      addClue('Something waits on the surface above.');
+    } else {
+      addClue('An unseen object lies nearby.');
+    }
+  }
+
+  for (const stub of tile.cards) {
+    if (adventureStubIsSite(stub) || stub.resolved || stub.faceDown !== true) continue;
+    if ((stub.alignment ?? 'neutral') === 'hostile') danger = true;
+    const kind = adventureStubKind(stub);
+    if (kind === 'Spell' || kind === 'AuraCard') {
+      addClue('Residual magic clings to this place.');
+    } else if (kind === 'ArtifactCard' || kind === 'Artifact' || kind === 'Relic' || kind === 'Monument') {
+      addClue('A concealed object or cache is hidden here.');
+    } else if (kind === 'Unit' || kind === 'Avatar') {
+      addClue('A hidden presence is waiting to reveal itself.');
+    } else {
+      addClue('Something remains hidden here.');
+    }
+  }
+
+  const targetTileLabel = tileLabel(g, x, y);
+  if (clues.length === 0) {
+    return {
+      success: true,
+      found: false,
+      title: 'Search Result',
+      message: `Your search of ${targetTileLabel} finds no sign of anything else concealed here.`,
+      tone: 'info',
+      logMessage: `[Adventure] ${avatarName} searches ${targetTileLabel} but finds no hidden sign.`,
+      x,
+      y,
+    };
+  }
+
+  const intro = danger
+    ? `Your search of ${targetTileLabel} suggests a threat beyond what is visible:`
+    : `Your search of ${targetTileLabel} suggests more than appears at first glance:`;
+  return {
+    success: true,
+    found: true,
+    title: 'Search Result',
+    message: `${intro}\n- ${clues.join('\n- ')}`,
+    tone: danger ? 'warning' : 'info',
+    logMessage: `[Adventure] ${avatarName} searches ${targetTileLabel} and senses hidden signs.`,
+    x,
+    y,
+  };
+}
+
+function adventureLearnableCardsForAvatar(
+  g: Game,
+  pid: PlayerId,
+): { canLearn: boolean; reason: string; cards: AdventureCardStub[]; tile: AdventureTile | null } {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  if (!adv?.enabled || !adv.scenario) {
+    return { canLearn: false, reason: 'Adventure Mode is not active.', cards: [], tile: null };
+  }
+  const av = g.avatars[pid];
+  if (!av) {
+    return { canLearn: false, reason: 'Avatar not found.', cards: [], tile: null };
+  }
+  const ax = Number((av as any).x);
+  const ay = Number((av as any).y);
+  if (!Number.isFinite(ax) || !Number.isFinite(ay) || !insideAdventureScenario(adv.scenario, ax, ay)) {
+    return { canLearn: false, reason: 'Avatar position is invalid.', cards: [], tile: null };
+  }
+  const tile = adv.scenario.tiles[advKey(ax, ay)] ?? null;
+  if (!tile) {
+    return { canLearn: false, reason: 'No adventure rewards are present here.', cards: [], tile: null };
+  }
+  const hostilePresent = tile.cards.some(
+    (stub) => !stub.faceDown && (stub.alignment ?? 'neutral') === 'hostile' && !adventureStubIsSite(stub)
+  );
+  if (hostilePresent) {
+    return {
+      canLearn: false,
+      reason: 'Clear or resolve hostile encounters here before learning a spell.',
+      cards: [],
+      tile,
+    };
+  }
+  const cards = tile.cards.filter(
+    (stub) =>
+      !stub.faceDown &&
+      (stub.alignment ?? 'neutral') !== 'hostile' &&
+      !adventureStubIsSite(stub)
+  );
+  if (cards.length === 0) {
+    return { canLearn: false, reason: 'No learnable spellbook cards are available here.', cards: [], tile };
+  }
+  const hand = g.handSpells[pid] ?? [];
+  if (hand.length >= ADVENTURE_HAND_LIMIT) {
+    return {
+      canLearn: false,
+      reason: `Spell hand is full (${ADVENTURE_HAND_LIMIT}).`,
+      cards,
+      tile,
+    };
+  }
+  return {
+    canLearn: true,
+    reason:
+      cards.length === 1
+        ? `Learn ${cards[0].name}.`
+        : `Learn one of ${cards.length} available spellbook cards.`,
+    cards,
+    tile,
+  };
+}
+
+async function learnAdventureCardAtAvatarTile(g: Game, pid: PlayerId): Promise<boolean> {
+  const state = adventureLearnableCardsForAvatar(g, pid);
+  if (!state.canLearn || !state.tile) {
+    g.log.unshift(`Adventure: ${state.reason}`);
+    return false;
+  }
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  if (!adv?.enabled || !adv.scenario) {
+    g.log.unshift('Adventure: Learn Spell is only available during Adventure Mode.');
+    return false;
+  }
+
+  let chosen = state.cards[0];
+  if (state.cards.length > 1) {
+    const pickedId = await uiSelectOneForPid<string>(pid, {
+      title: 'Learn Spell',
+      message: formatTileText(g, 'Choose one spellbook card to learn.'),
+      options: state.cards.map((stub) => ({
+        label: stub.name,
+        description: adventureStubKind(stub) ?? undefined,
+        value: stub.id,
+      })),
+      allowCancel: true,
+      cancelLabel: 'Cancel',
+    });
+    if (pickedId == null) {
+      g.log.unshift('[Adventure] Learn Spell cancelled.');
+      return false;
+    }
+    const refreshed = state.tile.cards.find((stub) => stub.id === pickedId);
+    if (!refreshed) {
+      g.log.unshift('Adventure: That spellbook card is no longer available.');
+      return false;
+    }
+    chosen = refreshed;
+  }
+
+  hydrateAdventureCardStub(chosen);
+  const template = chosen.card ?? getCardTemplateByName(chosen.name);
+  if (!template || template.kind === 'Site') {
+    g.log.unshift(`Adventure: ${chosen.name} cannot be learned into the spell hand.`);
+    return false;
+  }
+  const liveHand = g.handSpells[pid] ?? (g.handSpells[pid] = []);
+  if (liveHand.length >= ADVENTURE_HAND_LIMIT) {
+    g.log.unshift(`[Adventure] Spell hand is full (${ADVENTURE_HAND_LIMIT}).`);
+    return false;
+  }
+  const instance = newCardInstance(template);
+  liveHand.push(instance);
+  state.tile.cards = state.tile.cards.filter((stub) => stub.id !== chosen.id);
+  adv.inventory[pid] ??= [];
+  adv.inventory[pid].push(chosen);
+  g.log.unshift(`[Adventure] ${g.avatars[pid]?.name ?? `P${pid}`} learns ${instance.name}.`);
+  return true;
+}
+
+function releaseAdventureClaimsForPlayer(
+  g: Game,
+  pid: PlayerId,
+  opts?: { seatId?: AdventureSeatPid | null },
+): string[] {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  if (!adv?.enabled) return [];
+
+  const seatId =
+    pid === 1 && !isAdventureEnemyController(g, pid)
+      ? normalizeAdventureSeatId(opts?.seatId ?? activeAdventureSeatId(g))
+      : null;
+  const releasedNames: string[] = [];
+  for (const [key, claimant] of Object.entries(adv.claimedSites ?? {})) {
+    if (claimant !== pid) continue;
+    if (seatId != null && adventureSeatClaimantAt(g, Number(key.split(',')[0]), Number(key.split(',')[1])) !== seatId) {
+      continue;
+    }
+    adv.claimedSites[key] = null;
+    ensureAdventureSeatClaimStore(adv)[key] = null;
+    const [rawX, rawY] = key.split(',');
+    const x = Number(rawX);
+    const y = Number(rawY);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !inside(g, x, y)) continue;
+    const site = cellOf(g, x, y).site;
+    if (!site || site.rubble || site.controller !== pid) continue;
+    site.controller = null;
+    releasedNames.push(site.name ?? `Tile ${x + 1},${y + 1}`);
+  }
+
+  if (releasedNames.length > 0) {
+    refreshManaForAll(g);
+  }
+  return releasedNames;
+}
+
 function adventureScenarioToCSV(sc: AdventureScenario): string {
   const header = [
     'label',
     'width',
     'height',
+    'maxDays',
+    'alternateWinLabel',
+    'seasonalEventId',
+    'achievementRewards',
     'x',
     'y',
     'fog',
     'starting',
+    'respawnP1',
+    'respawnP2',
     'cardName',
     'cardKind',
     'rarity',
@@ -1029,19 +3047,31 @@ function adventureScenarioToCSV(sc: AdventureScenario): string {
     'finalEncounter',
   ].join(',');
   const rows: string[] = [];
+  const campaign = cloneAdventureScenarioCampaign(sc.campaign);
+  const achievementRewards = campaign.achievements && campaign.achievements.length > 0
+    ? JSON.stringify(campaign.achievements)
+    : '';
   for (let y = 0; y < sc.size.h; y++) {
     for (let x = 0; x < sc.size.w; x++) {
       const tile = sc.tiles[advKey(x, y)] ?? { cards: [], fog: true, starting: false };
+      const respawnP1 = sc.respawnTiles?.[1];
+      const respawnP2 = sc.respawnTiles?.[2];
       const cards = tile.cards.length > 0 ? tile.cards : [null];
       for (const card of cards) {
         const values = [
           sc.label,
           String(sc.size.w),
           String(sc.size.h),
+          campaign.maxDays ?? '',
+          campaign.alternateWinLabel ?? '',
+          campaign.seasonalEventId ?? '',
+          achievementRewards,
           String(x),
           String(y),
           String(tile.fog ? 1 : 0),
           String(tile.starting ? 1 : 0),
+          String(respawnP1 && respawnP1.x === x && respawnP1.y === y ? 1 : 0),
+          String(respawnP2 && respawnP2.x === x && respawnP2.y === y ? 1 : 0),
           card?.name ?? '',
           card?.kind ?? '',
           card?.rarity ?? '',
@@ -1088,6 +3118,10 @@ function parseAdventureScenarioCSV(csv: string): AdventureScenario | null {
   const widthIdx = idx('width');
   const heightIdx = idx('height');
   const labelIdx = idx('label');
+  const maxDaysIdx = idx('maxdays');
+  const alternateWinLabelIdx = idx('alternatewinlabel');
+  const seasonalEventIdIdx = idx('seasonaleventid');
+  const achievementRewardsIdx = idx('achievementrewards');
   const xIdx = idx('x');
   const yIdx = idx('y');
   if (widthIdx < 0 || heightIdx < 0 || xIdx < 0 || yIdx < 0) return null;
@@ -1097,6 +3131,8 @@ function parseAdventureScenarioCSV(csv: string): AdventureScenario | null {
   const alignmentIdx = idx('alignment');
   const fogIdx = idx('fog');
   const startingIdx = idx('starting');
+  const respawnP1Idx = idx('respawnp1');
+  const respawnP2Idx = idx('respawnp2');
   const faceDownIdx = idx('facedown');
   const finalIdx = idx('finalencounter');
 
@@ -1104,6 +3140,8 @@ function parseAdventureScenarioCSV(csv: string): AdventureScenario | null {
   let parsedW = 0;
   let parsedH = 0;
   const tileMap: Record<string, AdventureTile> = {};
+  const respawnTiles: Partial<Record<PlayerId, { x: number; y: number }>> = {};
+  let parsedCampaign: AdventureScenarioCampaign | null = null;
 
   for (let i = 1; i < lines.length; i++) {
     const cells = parseCsvLine(lines[i]);
@@ -1113,13 +3151,42 @@ function parseAdventureScenarioCSV(csv: string): AdventureScenario | null {
     if (h > 0) parsedH = h;
     const label = cells[labelIdx];
     if (label) parsedLabel = label;
+    if (!parsedCampaign) parsedCampaign = cloneAdventureScenarioCampaign();
+    if (maxDaysIdx >= 0) {
+      const maxDays = normalizeAdventureMaxDays(cells[maxDaysIdx]);
+      if (maxDays != null || (cells[maxDaysIdx] ?? '').trim() === '') parsedCampaign.maxDays = maxDays;
+    }
+    if (alternateWinLabelIdx >= 0) {
+      parsedCampaign.alternateWinLabel = normalizeAdventureText(cells[alternateWinLabelIdx]);
+    }
+    if (seasonalEventIdIdx >= 0) {
+      parsedCampaign.seasonalEventId = normalizeAdventureText(cells[seasonalEventIdIdx]);
+    }
+    if (achievementRewardsIdx >= 0) {
+      const rawRewards = (cells[achievementRewardsIdx] ?? '').trim();
+      if (rawRewards.length > 0) {
+        try {
+          const parsedRewards = JSON.parse(rawRewards) as AdventureAchievementReward[];
+          parsedCampaign.achievements = Array.isArray(parsedRewards)
+            ? parsedRewards
+                .map((reward, index) => normalizeAdventureAchievementReward(reward, index))
+                .filter((reward): reward is AdventureAchievementReward => !!reward)
+            : parsedCampaign.achievements ?? [];
+        } catch {
+          parsedCampaign.achievements = parsedCampaign.achievements ?? [];
+        }
+      }
+    }
     const x = parseInt(cells[xIdx] ?? '0', 10);
     const y = parseInt(cells[yIdx] ?? '0', 10);
     if (!Number.isInteger(x) || !Number.isInteger(y)) continue;
     const key = advKey(x, y);
-      const tile = tileMap[key] ?? { cards: [], fog: false, entered: false, starting: false };
+      const tile = tileMap[key] ?? { cards: [], fog: false, entered: false, revealed: false, starting: false };
       tile.fog = false;
+      tile.revealed = false;
     tile.starting = (cells[startingIdx] ?? '') === '1' ? true : (cells[startingIdx] ?? '') === '0' ? false : tile.starting;
+    if (respawnP1Idx >= 0 && cells[respawnP1Idx] === '1') respawnTiles[1] = { x, y };
+    if (respawnP2Idx >= 0 && cells[respawnP2Idx] === '1') respawnTiles[2] = { x, y };
     if (cardNameIdx >= 0 && (cells[cardNameIdx] ?? '').trim().length > 0) {
       const card: AdventureCardStub = {
         id: `adv_${uid()}`,
@@ -1140,6 +3207,8 @@ function parseAdventureScenarioCSV(csv: string): AdventureScenario | null {
     label: parsedLabel,
     size: { w: parsedW, h: parsedH },
     tiles: tileMap,
+    respawnTiles,
+    campaign: parsedCampaign ?? undefined,
   });
   ensureAdventureStart(scenario);
   return scenario;
@@ -1151,6 +3220,134 @@ function cardRarityForAdventure(card: Card): AdvRarity {
     return raw;
   }
   return 'Ordinary';
+}
+
+function buildAdventureCardsFromSpecs(cardPool: Card[], specs: AdventureCardSpec[]): Card[] {
+  const cardsByName = new Map<string, Card[]>();
+  for (const card of cardPool) {
+    const key = card.name.toLowerCase();
+    const existing = cardsByName.get(key);
+    if (existing) existing.push(card);
+    else cardsByName.set(key, [card]);
+  }
+  const result: Card[] = [];
+  for (const spec of specs) {
+    const bucket = cardsByName.get(spec.name.toLowerCase());
+    if (!bucket || bucket.length === 0) continue;
+    const copies = spec.count ?? 1;
+    for (let i = 0; i < copies; i += 1) {
+      const base = bucket[i % bucket.length];
+      result.push(newCardInstance(base));
+    }
+  }
+  return result;
+}
+
+function findAdventureAvatarByName(
+  avatarPool: Extract<Card, { kind: 'Avatar' }>[],
+  name?: string | null,
+): Extract<Card, { kind: 'Avatar' }> | null {
+  const target = (name ?? '').trim().toLowerCase();
+  if (!target) return null;
+  return avatarPool.find((card) => card.name.toLowerCase() === target) ?? null;
+}
+
+const ADVENTURE_PRESET_CARD_NAME_ALIASES: Record<string, string> = {
+  'seven league boots': 'Seven-League Boots',
+  maelstrom: 'Maelström',
+};
+
+function normalizeAdventurePresetCardName(name: string): string {
+  const cleaned = name.trim().replace(/\s+/g, ' ');
+  return ADVENTURE_PRESET_CARD_NAME_ALIASES[cleaned.toLowerCase()] ?? cleaned;
+}
+
+function splitAdventurePresetTokens(text: string): string[] {
+  return text
+    .split(/\s*\/\s*/g)
+    .flatMap((part) => part.split(/\s+-\s+/g))
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+function buildAdventureScenarioFromPreset(preset: AdventureScenarioPreset): AdventureScenario {
+  const scenario = createAdventureScenario(preset.size.w, preset.size.h, null, preset.label);
+  scenario.presetId = preset.id;
+  scenario.label = preset.label;
+  scenario.campaign = cloneAdventureScenarioCampaign(preset.campaign);
+  if (preset.respawnTile) {
+    scenario.respawnTiles = { ...(scenario.respawnTiles ?? {}), 1: { x: preset.respawnTile.x, y: preset.respawnTile.y } };
+  }
+  const hostileNames = new Set((preset.hostileNames ?? []).map((name) => normalizeAdventurePresetCardName(name).toLowerCase()));
+  const finalEncounterNames = new Set((preset.finalEncounterNames ?? []).map((name) => normalizeAdventurePresetCardName(name).toLowerCase()));
+
+  for (let y = 0; y < preset.size.h; y += 1) {
+    for (let x = 0; x < preset.size.w; x += 1) {
+      const key = advKey(x, y);
+      const tile = scenario.tiles[key] ?? (scenario.tiles[key] = { cards: [], fog: false, entered: false, revealed: false, starting: false });
+      tile.cards = [];
+      tile.entered = false;
+      tile.revealed = false;
+      tile.fog = false;
+      tile.starting = x === preset.startTile.x && y === preset.startTile.y;
+
+      const rawCell = preset.rows[y]?.[x]?.trim() ?? '';
+      if (!rawCell) continue;
+      const tokens = splitAdventurePresetTokens(rawCell);
+      if (tokens.length === 0) continue;
+
+      const [rawSiteName, ...rawExtras] = tokens;
+      if (!/^void$/i.test(rawSiteName)) {
+        const siteName = normalizeAdventurePresetCardName(rawSiteName);
+        const siteTemplate = getCardTemplateByName(siteName);
+        tile.cards.push({
+          id: `adv_${uid()}`,
+          name: siteTemplate?.name ?? siteName,
+          kind: 'Site',
+          faceDown: false,
+          alignment: 'neutral',
+          rarity: siteTemplate ? cardRarityForAdventure(siteTemplate) : undefined,
+          card: siteTemplate ?? undefined,
+        });
+      }
+
+      for (const rawExtra of rawExtras) {
+        const countMatch = rawExtra.match(/^(.*?)(?:\s+x(\d+))$/i);
+        const baseName = normalizeAdventurePresetCardName((countMatch?.[1] ?? rawExtra).trim());
+        const count = Math.max(1, parseInt(countMatch?.[2] ?? '1', 10) || 1);
+        const template = getCardTemplateByName(baseName);
+        const templateKind = template?.kind;
+        const lowerName = (template?.name ?? baseName).toLowerCase();
+        const scenarioNpc =
+          preset.id === 'hunt-void-lord-spellslinger' &&
+          /^(Sirian Templar|Doomsday Prophet)$/i.test(template?.name ?? baseName);
+        const alignment: Alignment =
+          scenarioNpc
+            ? 'neutral'
+            : hostileNames.has(lowerName) || templateKind === 'Unit' || templateKind === 'Avatar'
+            ? 'hostile'
+            : 'neutral';
+        const finalEncounter = finalEncounterNames.has(lowerName);
+        for (let i = 0; i < count; i += 1) {
+          tile.cards.push({
+            id: `adv_${uid()}`,
+            name: template?.name ?? baseName,
+            kind: templateKind,
+            region: adventurePresetEncounterRegion(preset.id, template?.name ?? baseName),
+            faceDown: false,
+            alignment,
+            rarity: template ? cardRarityForAdventure(template) : undefined,
+            finalEncounter,
+            card: template ?? undefined,
+          });
+        }
+      }
+    }
+  }
+
+  ensureAdventureStart(scenario);
+  hydrateAdventureScenario(scenario);
+  return scenario;
 }
 
 const CONSTRUCTED_RARITY_LIMITS: Record<AdvRarity | 'Other', number> = {
@@ -1251,23 +3448,51 @@ function applyAdventureFogAndTriggers(g:any){
   const adv: AdventureRuntime | undefined = (g as any)._adventure;
   if (!adv || !adv.enabled || !adv.scenario) return;
   const sc = adv.scenario;
+  const visible = adventureVisibleTileKeys(g);
 
   // Ensure tile defaults exist
   for(let y=0;y<sc.size.h;y++){
     for(let x=0;x<sc.size.w;x++){
       const k = advKey(x,y);
-      sc.tiles[k] = sc.tiles[k] || { cards:[], fog:false, entered:false, starting:false };
-      sc.tiles[k].fog = false;
+      sc.tiles[k] = sc.tiles[k] || { cards:[], fog:false, entered:false, revealed:false, starting:false };
+      const tile = sc.tiles[k];
+      if (visible.has(k)) {
+        tile.revealed = true;
+        tile.fog = false;
+      } else {
+        tile.fog = !tile.revealed;
+      }
+    }
+  }
+
+  const friendlyPids = new Set<PlayerId>(adventureFriendlyControllerIds(g, adv));
+  for (const row of g.board) {
+    for (const cell of row) {
+      for (const unit of cell.units) {
+        const owner = (unit as any).player as PlayerId | undefined;
+        if (owner == null || !friendlyPids.has(owner)) continue;
+        if (!adventureUnitRevealsFog(g, unit)) continue;
+        const ux = Number((unit as any).x);
+        const uy = Number((unit as any).y);
+        if (!Number.isFinite(ux) || !Number.isFinite(uy) || !inside(g, ux, uy)) continue;
+        const tile = sc.tiles[advKey(ux, uy)];
+        if (!tile) continue;
+        handleAdventureTileEntry(g, ux, uy, tile, [unit as Unit]);
+      }
     }
   }
 }
 
 function handleAdventureTileEntry(g: Game, x: number, y: number, tile: AdventureTile, units: Unit[]) {
   const firstEntry = !tile.entered;
+  const newlyRevealed = !tile.revealed;
+  tile.revealed = true;
+  tile.fog = false;
   if (firstEntry) {
     tile.entered = true;
-    tile.fog = false;
-    g.log?.unshift?.(`${tileLabel(g, x, y)} unveiled.`);
+    if (newlyRevealed) {
+      g.log?.unshift?.(`${tileLabel(g, x, y)} unveiled.`);
+    }
   }
   if (units.length > 0) {
     revealAdventureTileCards(g, x, y, tile, units);
@@ -1293,40 +3518,591 @@ function revealAdventureTileCards(g: Game, x: number, y: number, tile: Adventure
   for (const stub of tile.cards) {
     hydrateAdventureCardStub(stub);
     const card = stub.card;
-    const hostile = (stub.alignment ?? 'neutral') === 'hostile';
-    if (!hostile || !card) {
+    const alignment = (stub.alignment ?? 'neutral') as Alignment;
+    const hostile = alignment === 'hostile';
+    if (!card) {
       remaining.push(stub);
       continue;
     }
-    if (card.kind === 'Unit' || card.kind === 'Avatar') {
-      const inst = newCardInstance(card) as unknown as Unit;
-      (inst as any).player = villainPid;
-      (inst as any).x = x;
-      (inst as any).y = y;
-      (inst as any).region = 'surface';
-      (inst as any)._adventureHostile = true;
-      cell.units.push(inst);
-      g.log?.unshift?.(`[Adventure] Hostile ${inst.name} emerges at ${tileLabel(g, x, y)}.`);
+    if (card.kind === 'Avatar') {
+      if (!hostile) {
+        remaining.push(stub);
+        continue;
+      }
+      const villain = materializeAdventureHostileAvatar(g, villainPid, card, x, y);
+      if (villain) {
+        g.log?.unshift?.(`[Adventure] Hostile ${villain.name} emerges at ${tileLabel(g, x, y)}.`);
+        continue;
+      }
+      remaining.push(stub);
+      continue;
+    }
+    if (card.kind === 'Unit') {
+      const ownerPid =
+        alignment === 'friendly'
+          ? occupantPid
+          : villainPid;
+      const inst = adventureSpawnScenarioUnit(g, {
+        name: card.name,
+        x,
+        y,
+        region: stub.region ?? 'surface',
+        owner: ownerPid,
+        alignment,
+        summonedThisTurn: false,
+      });
+      if (!inst) {
+        remaining.push(stub);
+        continue;
+      }
+      const label = alignment === 'friendly' ? 'Friendly' : alignment === 'neutral' ? 'Neutral' : 'Hostile';
+      g.log?.unshift?.(`[Adventure] ${label} ${inst.name} emerges at ${tileLabel(g, x, y)}.`);
       continue;
     }
     const hostileKind = (card as any).kind;
-    if (hostileKind === 'Artifact' || hostileKind === 'Relic' || hostileKind === 'Monument') {
-      const art = structuredClone(card) as unknown as Artifact;
+    if (hostileKind === 'ArtifactCard' || hostileKind === 'Artifact' || hostileKind === 'Relic' || hostileKind === 'Monument') {
+      const template = structuredClone(card) as Extract<Card, { kind: 'ArtifactCard' }>;
+      const ownerPid =
+        (stub.alignment ?? 'neutral') === 'hostile'
+          ? villainPid
+          : occupantPid;
+      const art: Artifact = {
+        id: uid(),
+        kind: 'Artifact',
+        name: template.name,
+        player: template.isMonument ? ownerPid : null,
+        owner: ownerPid,
+        x,
+        y,
+        region: stub.region ?? 'surface',
+        carriedBy: null,
+        isMonument: !!template.isMonument,
+        isAutomaton: !!template.isAutomaton || (template.subTypes ?? []).some((s) => /automaton/i.test(String(s))),
+        image: template.image,
+        subTypes: template.subTypes ? [...template.subTypes] : undefined,
+        cost: template.cost ?? 0,
+      };
+      (art as any)._srcCard = template;
       art.id = art.id ?? `adv_art_${uid()}`;
       art.carriedBy = null;
-      art.x = x;
-      art.y = y;
-      art.region = 'surface';
-      (art as any).player = villainPid;
-      (art as any)._adventureHostile = true;
+      if ((stub.alignment ?? 'neutral') === 'hostile') {
+        (art as any).player = villainPid;
+        (art as any)._adventureHostile = true;
+      }
       cell.artifacts.push(art);
-      g.log?.unshift?.(`[Adventure] Hostile ${art.name} stands at ${tileLabel(g, x, y)}.`);
+      handleArtifactRegionChange(g, art);
+      syncCarryableArtifactController(g, art);
+      onArtifactConjured(g, art);
+      if (ownerPid === 1 && (g as any)._adventure?.enabled) {
+        assignAdventureArtifactToSeat(art, activeAdventureSeatId(g));
+      }
+      if ((stub.alignment ?? 'neutral') === 'hostile') {
+        g.log?.unshift?.(`[Adventure] Hostile ${art.name} stands at ${tileLabel(g, x, y)}.`);
+      }
       continue;
     }
     remaining.push(stub);
   }
   tile.cards = remaining;
 }
+
+const HUNT_VOID_PIRATE_ROUTE: AdventureScriptedPathStep[] = [100, 99, 89, 88, 87, 97, 96]
+  .map((tile) => tileCoordsFromNumber(10, tile))
+  .filter((coord): coord is { x: number; y: number } => !!coord)
+  .map((coord) => ({ ...coord, region: 'surface' as Region }));
+
+const HUNT_VOID_SKELETON_ROUTE: AdventureScriptedPathStep[] = [51, 61, 71, 81, 91]
+  .map((tile) => tileCoordsFromNumber(10, tile))
+  .filter((coord): coord is { x: number; y: number } => !!coord)
+  .map((coord) => ({ ...coord, region: 'surface' as Region }));
+
+const HUNT_VOID_SAND_WORM_HOME_TILES = [77, 78, 79]
+  .map((tile) => tileCoordsFromNumber(10, tile))
+  .filter((coord): coord is { x: number; y: number } => !!coord);
+
+const HUNT_VOID_SAND_WORM_TILE_KEYS = HUNT_VOID_SAND_WORM_HOME_TILES.map((coord) => adventureCoordKey(coord.x, coord.y));
+const HUNT_VOID_BLUECAP_START = tileCoordsFromNumber(10, 54)!;
+const HUNT_VOID_BLUECAP_GOAL = tileCoordsFromNumber(10, 17)!;
+const HUNT_VOID_TEMPLAR_TILE = tileCoordsFromNumber(10, 23)!;
+const HUNT_VOID_SKELETON_SPAWN = tileCoordsFromNumber(10, 51)!;
+const HUNT_VOID_SAND_WORM_GOAL = tileCoordsFromNumber(10, 79)!;
+
+const adventureMaterializeScenarioUnitStub = (
+  g: Game,
+  x: number,
+  y: number,
+  name: string,
+): Token | null => {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  const tile = adv?.scenario?.tiles?.[advKey(x, y)];
+  if (!tile) return null;
+  const stubIndex = tile.cards.findIndex((stub) => {
+    hydrateAdventureCardStub(stub);
+    return (
+      (stub.card?.kind ?? stub.kind) === 'Unit' &&
+      normalizeAdventurePresetCardName(stub.name).toLowerCase() === normalizeAdventurePresetCardName(name).toLowerCase()
+    );
+  });
+  if (stubIndex < 0) return null;
+  const [stub] = tile.cards.splice(stubIndex, 1);
+  hydrateAdventureCardStub(stub);
+  const template = stub.card ?? getCardTemplateByName(stub.name);
+  if (!template || template.kind !== 'Unit') {
+    tile.cards.push(stub);
+    return null;
+  }
+  const alignment = (stub.alignment ?? 'neutral') as Alignment;
+  const owner =
+    alignment === 'friendly'
+      ? (1 as PlayerId)
+      : ensureAdventureVillain(g);
+  const token = adventureSpawnScenarioUnit(g, {
+    name: template.name,
+    x,
+    y,
+    region: stub.region ?? 'surface',
+    owner,
+    alignment,
+    summonedThisTurn: false,
+  });
+  if (!token) {
+    tile.cards.push(stub);
+    return null;
+  }
+  return token;
+};
+
+const adventureSurfaceTileTraversable = (g: Game, x: number, y: number): boolean => {
+  if (!inside(g, x, y)) return false;
+  const cell = cellOf(g, x, y);
+  if (cell.site && !cell.site.rubble) return true;
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  const tile = adv?.scenario?.tiles?.[advKey(x, y)] ?? null;
+  return adventureTileHasTraversableSite(tile);
+};
+
+const findAdventureSurfacePath = (
+  g: Game,
+  start: { x: number; y: number },
+  goal: { x: number; y: number },
+  allowedTileKeys?: Set<string> | null,
+): AdventureScriptedPathStep[] | null => {
+  if (!inside(g, start.x, start.y) || !inside(g, goal.x, goal.y)) return null;
+  const startKey = adventureCoordKey(start.x, start.y);
+  const goalKey = adventureCoordKey(goal.x, goal.y);
+  const canUse = (x: number, y: number): boolean => {
+    const key = adventureCoordKey(x, y);
+    if (allowedTileKeys && allowedTileKeys.size > 0 && !allowedTileKeys.has(key)) return false;
+    return adventureSurfaceTileTraversable(g, x, y);
+  };
+  if (!canUse(start.x, start.y) || !canUse(goal.x, goal.y)) return null;
+  const queue: Array<{ x: number; y: number }> = [{ x: start.x, y: start.y }];
+  const prev = new Map<string, string | null>([[startKey, null]]);
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    const currentKey = adventureCoordKey(current.x, current.y);
+    if (currentKey === goalKey) break;
+    for (const [nx, ny] of adjacentCoords(g, current.x, current.y)) {
+      const nextKey = adventureCoordKey(nx, ny);
+      if (prev.has(nextKey) || !canUse(nx, ny)) continue;
+      prev.set(nextKey, currentKey);
+      queue.push({ x: nx, y: ny });
+    }
+  }
+  if (!prev.has(goalKey)) return null;
+  const out: AdventureScriptedPathStep[] = [];
+  let cursor: string | null = goalKey;
+  while (cursor) {
+    const [xs, ys] = cursor.split(',');
+    out.push({ x: Number(xs), y: Number(ys), region: 'surface' });
+    cursor = prev.get(cursor) ?? null;
+  }
+  return out.reverse();
+};
+
+const syncHuntVoidLordTemplars = (g: Game, story: HuntVoidLordStoryRuntime): void => {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  const tile = adv?.scenario?.tiles?.[advKey(HUNT_VOID_TEMPLAR_TILE.x, HUNT_VOID_TEMPLAR_TILE.y)];
+  if (tile) {
+    for (const stub of tile.cards) {
+      if (!/^Sirian Templar$/i.test(stub.name ?? '')) continue;
+      stub.alignment = story.templarsFriendly ? 'friendly' : 'neutral';
+    }
+  }
+  const units = unitArrayAtRegion(g, HUNT_VOID_TEMPLAR_TILE.x, HUNT_VOID_TEMPLAR_TILE.y, 'surface')
+    .filter((unit): unit is Token => unit.kind !== 'Avatar' && /^Sirian Templar$/i.test(unit.name ?? ''));
+  for (const unit of units) {
+    delete (unit as any)._adventureHostile;
+    (unit as any)._adventureNpc = true;
+    (unit as any)._adventureNpcDisposition = story.templarsFriendly ? 'friendly' : 'neutral';
+    unit.player = story.templarsFriendly ? (1 as PlayerId) : ensureAdventureVillain(g);
+  }
+};
+
+const spawnHuntVoidLordPirateShip = (g: Game, story: HuntVoidLordStoryRuntime, day: number): void => {
+  if (story.pirateShip.unitId && adventureFindTokenById(g, story.pirateShip.unitId)) return;
+  const villain = ensureAdventureVillain(g);
+  const routeKeys = HUNT_VOID_PIRATE_ROUTE.map((step) => adventureCoordKey(step.x, step.y));
+  const token = adventureSpawnScenarioUnit(g, {
+    name: 'Pirate Ship',
+    x: HUNT_VOID_PIRATE_ROUTE[0]?.x ?? 0,
+    y: HUNT_VOID_PIRATE_ROUTE[0]?.y ?? 0,
+    region: 'surface',
+    owner: villain,
+    alignment: 'hostile',
+    scenarioTag: 'huntVoidLordPirateShip',
+    allowedTileKeys: routeKeys,
+    summonedThisTurn: false,
+  });
+  if (!token) return;
+  story.pirateShip.unitId = token.id;
+  story.pirateShip.spawnedDay = day;
+  story.pirateShip.routeIndex = 0;
+  g.log.unshift('[Adventure] A hostile Pirate Ship arrives at Tile 100.');
+};
+
+const spawnHuntVoidLordSkeletonWave = (g: Game, story: HuntVoidLordStoryRuntime, day: number): void => {
+  if (story.skeletonWave.active) return;
+  const villain = ensureAdventureVillain(g);
+  const routeKeys = HUNT_VOID_SKELETON_ROUTE.map((step) => adventureCoordKey(step.x, step.y));
+  const spawned: string[] = [];
+  for (let i = 0; i < 4; i += 1) {
+    const token = adventureSpawnScenarioUnit(g, {
+      name: 'Skeleton',
+      x: HUNT_VOID_SKELETON_SPAWN.x,
+      y: HUNT_VOID_SKELETON_SPAWN.y,
+      region: 'surface',
+      owner: villain,
+      alignment: 'hostile',
+      scenarioTag: 'huntVoidLordSkeletonWave',
+      allowedTileKeys: routeKeys,
+      summonedThisTurn: false,
+    });
+    if (token) spawned.push(token.id);
+  }
+  story.skeletonWave.active = spawned.length > 0;
+  story.skeletonWave.unitIds = spawned;
+  story.skeletonWave.spawnedDay = day;
+  story.skeletonWave.spawnedCount = spawned.length;
+  story.skeletonWave.defeatedCount = 0;
+  story.skeletonWave.lastDefeatedBySeat = null;
+  story.skeletonWave.completedDay = null;
+  if (spawned.length > 0) {
+    g.log.unshift('[Adventure] An undead wave rises from the Open Grave.');
+  }
+};
+
+const spawnHuntVoidLordBluecaps = (g: Game, story: HuntVoidLordStoryRuntime, day: number): void => {
+  if (story.bluecapKnockers.spawnedDay != null) return;
+  const villain = ensureAdventureVillain(g);
+  const path = findAdventureSurfacePath(g, HUNT_VOID_BLUECAP_START, HUNT_VOID_BLUECAP_GOAL);
+  const token = adventureSpawnScenarioUnit(g, {
+    name: 'Bluecap Knockers',
+    x: HUNT_VOID_BLUECAP_START.x,
+    y: HUNT_VOID_BLUECAP_START.y,
+    region: 'surface',
+    owner: villain,
+    alignment: 'neutral',
+    scenarioTag: 'huntVoidLordBluecapKnockers',
+    allowedTileKeys: path ? path.map((step) => adventureCoordKey(step.x, step.y)) : null,
+    summonedThisTurn: false,
+  });
+  if (!token) return;
+  story.bluecapKnockers.unitId = token.id;
+  story.bluecapKnockers.spawnedDay = day;
+  story.bluecapKnockers.arrivedDay = null;
+  story.bluecapKnockers.inventory = ['Just a Rock', 'Just a Rock', 'Just a Rock'];
+  g.log.unshift('[Adventure] Bluecap Knockers emerge at the Dwarven Forge, carrying wares for trade.');
+  applyBluecapLocks(g);
+};
+
+const startHuntVoidLordSandWormCycle = (g: Game, story: HuntVoidLordStoryRuntime, day: number): void => {
+  story.sandWorms.active = true;
+  story.sandWorms.startDay = day;
+  story.sandWorms.turnsRemaining = 3;
+  story.sandWorms.surfacedUnitIds = [];
+  for (const home of HUNT_VOID_SAND_WORM_HOME_TILES) {
+    let token = unitArrayAtRegion(g, home.x, home.y, 'surface')
+      .find((unit): unit is Token => unit.kind !== 'Avatar' && /^Sand Worm$/i.test(unit.name ?? '')) ?? null;
+    if (!token) {
+      token = unitArrayAtRegion(g, home.x, home.y, 'underground')
+        .find((unit): unit is Token => unit.kind !== 'Avatar' && /^Sand Worm$/i.test(unit.name ?? '')) ?? null;
+    }
+    if (!token) {
+      token = adventureMaterializeScenarioUnitStub(g, home.x, home.y, 'Sand Worm');
+    }
+    if (!token) continue;
+    (token as any)._adventureScenarioTag = 'huntVoidLordSandWorm';
+    (token as any)._adventureAllowedTileKeys = [...HUNT_VOID_SAND_WORM_TILE_KEYS];
+    (token as any)._adventureSandWormHomeKey = adventureCoordKey(home.x, home.y);
+    if (((token as any).region ?? 'surface') !== 'surface') {
+      ensureAdventureSiteMaterialized(g, home.x, home.y);
+      moveUnitTo(g, token, home.x, home.y, 'surface', {
+        sourcePlayer: (token as any).player as PlayerId | undefined,
+        bypassAnchor: true,
+        ignoreGnome: true,
+      });
+    }
+    token.tapped = false;
+    token.interactedThisTurn = false;
+    story.sandWorms.surfacedUnitIds.push(token.id);
+  }
+  if (story.sandWorms.surfacedUnitIds.length > 0) {
+    g.log.unshift('[Adventure] The desert stirs as Sand Worms surface.');
+  }
+};
+
+const maybeCompleteHuntVoidLordSkeletonQuest = (g: Game, story: HuntVoidLordStoryRuntime): void => {
+  const wave = story.skeletonWave;
+  const liveIds = wave.unitIds.filter((id) => !!adventureFindTokenById(g, id));
+  wave.unitIds = liveIds;
+  if (liveIds.length > 0 || wave.spawnedCount <= 0) return;
+  if (wave.active) {
+    wave.active = false;
+    wave.completedDay = ensureAdventureCampaignRuntime(((g as any)._adventure as AdventureRuntime)).day;
+  }
+  if (story.templarsFriendly) return;
+  if (wave.defeatedCount < wave.spawnedCount) return;
+  story.templarsFriendly = true;
+  wave.rewardSeatId = wave.rewardSeatId ?? wave.lastDefeatedBySeat ?? (1 as AdventureSeatPid);
+  syncHuntVoidLordTemplars(g, story);
+  g.log.unshift('[Adventure] The Sirian Templars are now friendly. Visit the Holy Ground and speak with them about the undead.');
+};
+
+const processHuntVoidLordDayStart = (g: Game): void => {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  if (!adv?.enabled) return;
+  const story = ensureHuntVoidLordStoryRuntime(adv);
+  if (!story) return;
+  const day = ensureAdventureCampaignRuntime(adv).day;
+  syncHuntVoidLordTemplars(g, story);
+  maybeCompleteHuntVoidLordSkeletonQuest(g, story);
+  if (day === 5) {
+    spawnHuntVoidLordBluecaps(g, story, day);
+  }
+  if (day >= 7 && (day - 7) % 14 === 0) {
+    spawnHuntVoidLordPirateShip(g, story, day);
+  }
+  if (day >= 9 && (day - 9) % 9 === 0) {
+    startHuntVoidLordSandWormCycle(g, story, day);
+  }
+  if (day >= 13 && (day - 13) % 13 === 0) {
+    spawnHuntVoidLordSkeletonWave(g, story, day);
+  }
+  applyBluecapLocks(g);
+};
+
+const huntVoidLordPreferredSandWormTarget = (g: Game): { x: number; y: number } => {
+  for (const home of HUNT_VOID_SAND_WORM_HOME_TILES) {
+    const occupants = unitArrayAtRegion(g, home.x, home.y, 'surface').filter((unit) => {
+      const owner = (unit as any).player as PlayerId | undefined;
+      return owner != null && !isAdventureEnemyController(g, owner);
+    });
+    if (occupants.length > 0) return { x: home.x, y: home.y };
+  }
+  return { x: HUNT_VOID_SAND_WORM_GOAL.x, y: HUNT_VOID_SAND_WORM_GOAL.y };
+};
+
+const moveAdventureNeutralNpcToward = (
+  g: Game,
+  token: Token,
+  goal: { x: number; y: number },
+): boolean => {
+  const allowed = adventureAllowedTileKeySetForUnit(token);
+  const path = findAdventureSurfacePath(g, { x: token.x, y: token.y }, goal, allowed);
+  if (!path || path.length < 2) return false;
+  const next = path[1]!;
+  const moved = moveUnitTo(g, token, next.x, next.y, next.region ?? 'surface', {
+    sourcePlayer: (token as any).player as PlayerId | undefined,
+  });
+  if (moved) {
+    token.tapped = true;
+    token.interactedThisTurn = true;
+    g.log.unshift(`${token.name} travels to ${tileLabel(g, next.x, next.y)}.`);
+  }
+  return moved;
+};
+
+const processHuntVoidLordEnemyTurn = async (g: Game, pid: PlayerId): Promise<void> => {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  if (!adv?.enabled || !isAdventureEnemyController(g, pid)) return;
+  const story = ensureHuntVoidLordStoryRuntime(adv);
+  if (!story) return;
+  const day = ensureAdventureCampaignRuntime(adv).day;
+
+  const pirate = adventureFindTokenById(g, story.pirateShip.unitId);
+  if (pirate) {
+    const nextIndex = Math.max(0, story.pirateShip.routeIndex) + 1;
+    if (nextIndex < HUNT_VOID_PIRATE_ROUTE.length) {
+      const next = HUNT_VOID_PIRATE_ROUTE[nextIndex]!;
+      await resolveMoveAndAttack(g, pid, pirate.id, { x: next.x, y: next.y, region: next.region ?? 'surface' });
+      story.pirateShip.routeIndex = nextIndex;
+    }
+    const livePirate = adventureFindTokenById(g, story.pirateShip.unitId);
+    if (livePirate && story.pirateShip.routeIndex >= HUNT_VOID_PIRATE_ROUTE.length - 1) {
+      removeUnitById(g, livePirate.id);
+      story.pirateShip.unitId = null;
+      story.pirateShip.routeIndex = 0;
+      story.pirateShip.spawnedDay = null;
+      g.log.unshift('[Adventure] The Pirate Ship vanishes beyond the horizon.');
+    }
+  } else {
+    story.pirateShip.unitId = null;
+    story.pirateShip.routeIndex = 0;
+    story.pirateShip.spawnedDay = null;
+  }
+
+  if (story.sandWorms.active) {
+    const preferredTarget = huntVoidLordPreferredSandWormTarget(g);
+    const liveWormIds = story.sandWorms.surfacedUnitIds.filter((id) => !!adventureFindTokenById(g, id));
+    story.sandWorms.surfacedUnitIds = liveWormIds;
+    for (const unitId of liveWormIds) {
+      const worm = adventureFindTokenById(g, unitId);
+      if (!worm) continue;
+      const allowed = adventureAllowedTileKeySetForUnit(worm);
+      const path = findAdventureSurfacePath(g, { x: worm.x, y: worm.y }, preferredTarget, allowed);
+      const next = path && path.length > 1
+        ? path[1]!
+        : { x: worm.x, y: worm.y, region: 'surface' as Region };
+      await resolveMoveAndAttack(g, pid, worm.id, { x: next.x, y: next.y, region: next.region ?? 'surface' });
+    }
+    story.sandWorms.turnsRemaining = Math.max(0, story.sandWorms.turnsRemaining - 1);
+    if (story.sandWorms.turnsRemaining <= 0) {
+      for (const unitId of [...story.sandWorms.surfacedUnitIds]) {
+        const worm = adventureFindTokenById(g, unitId);
+        if (!worm) continue;
+        const homeKey = String((worm as any)._adventureSandWormHomeKey ?? '');
+        const [xs, ys] = homeKey.split(',');
+        const homeX = Number(xs);
+        const homeY = Number(ys);
+        if (!Number.isFinite(homeX) || !Number.isFinite(homeY)) continue;
+        ensureAdventureSiteMaterialized(g, homeX, homeY);
+        moveUnitTo(g, worm, homeX, homeY, 'underground', {
+          sourcePlayer: (worm as any).player as PlayerId | undefined,
+          bypassAnchor: true,
+          ignoreGnome: true,
+        });
+        worm.tapped = true;
+        worm.interactedThisTurn = true;
+      }
+      story.sandWorms.active = false;
+      story.sandWorms.startDay = null;
+      story.sandWorms.turnsRemaining = 0;
+      story.sandWorms.surfacedUnitIds = [];
+      g.log.unshift('[Adventure] The Sand Worms sink back beneath the desert.');
+    }
+  }
+
+  if (story.skeletonWave.active) {
+    const liveIds = story.skeletonWave.unitIds.filter((id) => !!adventureFindTokenById(g, id));
+    story.skeletonWave.unitIds = liveIds;
+    for (const unitId of [...liveIds]) {
+      const skeleton = adventureFindTokenById(g, unitId);
+      if (!skeleton) continue;
+      const currentIndex = HUNT_VOID_SKELETON_ROUTE.findIndex((step) => step.x === skeleton.x && step.y === skeleton.y);
+      const next =
+        currentIndex >= 0 && currentIndex < HUNT_VOID_SKELETON_ROUTE.length - 1
+          ? HUNT_VOID_SKELETON_ROUTE[currentIndex + 1]!
+          : null;
+      if (!next) {
+        removeUnitById(g, skeleton.id);
+        story.skeletonWave.unitIds = story.skeletonWave.unitIds.filter((id) => id !== skeleton.id);
+        continue;
+      }
+      await resolveMoveAndAttack(g, pid, skeleton.id, { x: next.x, y: next.y, region: next.region ?? 'surface' });
+      const liveSkeleton = adventureFindTokenById(g, skeleton.id);
+      if (liveSkeleton && liveSkeleton.x === HUNT_VOID_SKELETON_ROUTE[HUNT_VOID_SKELETON_ROUTE.length - 1]!.x && liveSkeleton.y === HUNT_VOID_SKELETON_ROUTE[HUNT_VOID_SKELETON_ROUTE.length - 1]!.y) {
+        removeUnitById(g, liveSkeleton.id);
+        story.skeletonWave.unitIds = story.skeletonWave.unitIds.filter((id) => id !== liveSkeleton.id);
+      }
+    }
+    story.skeletonWave.unitIds = story.skeletonWave.unitIds.filter((id) => !!adventureFindTokenById(g, id));
+    if (story.skeletonWave.unitIds.length === 0) {
+      story.skeletonWave.active = false;
+      story.skeletonWave.completedDay = day;
+      maybeCompleteHuntVoidLordSkeletonQuest(g, story);
+    }
+  }
+
+  const bluecaps = adventureFindTokenById(g, story.bluecapKnockers.unitId);
+  if (bluecaps) {
+    if (bluecaps.x === HUNT_VOID_BLUECAP_GOAL.x && bluecaps.y === HUNT_VOID_BLUECAP_GOAL.y) {
+      if (story.bluecapKnockers.arrivedDay == null) {
+        story.bluecapKnockers.arrivedDay = day;
+      } else if (day - story.bluecapKnockers.arrivedDay >= 7) {
+        removeUnitById(g, bluecaps.id);
+        story.bluecapKnockers.unitId = null;
+        story.bluecapKnockers.inventory = [];
+        story.bluecapKnockers.arrivedDay = null;
+        g.log.unshift('[Adventure] The Bluecap Knockers finish their business and depart.');
+      }
+    } else {
+      const moved = moveAdventureNeutralNpcToward(g, bluecaps, HUNT_VOID_BLUECAP_GOAL);
+      if (moved && bluecaps.x === HUNT_VOID_BLUECAP_GOAL.x && bluecaps.y === HUNT_VOID_BLUECAP_GOAL.y) {
+        story.bluecapKnockers.arrivedDay = day;
+      }
+    }
+  } else {
+    story.bluecapKnockers.unitId = null;
+    story.bluecapKnockers.inventory = [];
+    story.bluecapKnockers.arrivedDay = null;
+  }
+
+  applyBluecapLocks(g);
+  maybeCompleteHuntVoidLordSkeletonQuest(g, story);
+};
+
+const processAdventureScenarioDayStart = (g: Game): void => {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  if (!adv?.enabled) return;
+  if (adventureScenarioPresetId(g, adv) === 'hunt-void-lord-spellslinger') {
+    processHuntVoidLordDayStart(g);
+  }
+};
+
+const processAdventureScenarioUnitRemoved = (
+  g: Game,
+  unit: Token,
+  opts?: { sourcePlayer?: PlayerId | null },
+): void => {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  if (!adv?.enabled) return;
+  const story = ensureHuntVoidLordStoryRuntime(adv);
+  if (!story) return;
+  const tag = String((unit as any)._adventureScenarioTag ?? '');
+  if (tag === 'huntVoidLordPirateShip' && story.pirateShip.unitId === unit.id) {
+    story.pirateShip.unitId = null;
+    story.pirateShip.routeIndex = 0;
+    story.pirateShip.spawnedDay = null;
+    return;
+  }
+  if (tag === 'huntVoidLordBluecapKnockers' && story.bluecapKnockers.unitId === unit.id) {
+    story.bluecapKnockers.unitId = null;
+    story.bluecapKnockers.inventory = [];
+    story.bluecapKnockers.arrivedDay = null;
+    applyBluecapLocks(g);
+    return;
+  }
+  if (tag === 'huntVoidLordSandWorm') {
+    story.sandWorms.surfacedUnitIds = story.sandWorms.surfacedUnitIds.filter((id) => id !== unit.id);
+    return;
+  }
+  if (tag !== 'huntVoidLordSkeletonWave') return;
+  story.skeletonWave.unitIds = story.skeletonWave.unitIds.filter((id) => id !== unit.id);
+  story.skeletonWave.defeatedCount += 1;
+  const seatId = adventureSeatIdForSourcePlayer(g, opts?.sourcePlayer ?? null);
+  if (seatId != null) {
+    story.skeletonWave.lastDefeatedBySeat = seatId;
+    story.skeletonWave.rewardSeatId = story.skeletonWave.rewardSeatId ?? seatId;
+  }
+  maybeCompleteHuntVoidLordSkeletonQuest(g, story);
+};
+
+const processAdventureScenarioEnemyTurn = async (g: Game, pid: PlayerId): Promise<void> => {
+  if (adventureScenarioPresetId(g) === 'hunt-void-lord-spellslinger') {
+    await processHuntVoidLordEnemyTurn(g, pid);
+  }
+};
 function ensureModalManager(): (req: ModalRequest) => void {
   if (!enqueueModalRequest) throw new Error('Modal system not initialised yet.')
   return enqueueModalRequest
@@ -1350,10 +4126,9 @@ function reactNodeToPlainText(node: React.ReactNode): string {
 
 function cpuAutoResolveModal(): { enabled: boolean; pid?: PlayerId } {
   const g = getLatestGameState?.();
-  if (!g || !isCpuMatch(g)) return { enabled: false };
-  const cpuPids = ((g as any)._cpuPlayerIds as PlayerId[] | undefined) ?? [];
-  const pid = cpuPids.find((p) => p === g.turn) as PlayerId | undefined;
-  return pid ? { enabled: true, pid } : { enabled: false };
+  if (!g) return { enabled: false };
+  const pid = g.turn as PlayerId;
+  return isCpuPlayer(g, pid) ? { enabled: true, pid } : { enabled: false };
 }
 
 function cpuAutoResolveModalForPid(pid: PlayerId | null | undefined): { enabled: boolean; pid?: PlayerId } {
@@ -1788,7 +4563,13 @@ export async function uiPrompt(params: {
 
 const CardHoverContext = React.createContext<HoverCtx | null>(null)
 
-function CardHoverProvider({ children }: { children: React.ReactNode }) {
+function CardHoverProvider({
+  children,
+  blocked = false,
+}: {
+  children: React.ReactNode
+  blocked?: boolean
+}) {
   const [hover, setHover] = useState<HoverState>(null)
   const hoverSrcs = useMemo(() => buildAssetFallbacks(hover?.src), [hover?.src]);
   const visibleHover = useMemo(() => {
@@ -1806,47 +4587,59 @@ function CardHoverProvider({ children }: { children: React.ReactNode }) {
     };
   }, [hover]);
 
+  useEffect(() => {
+    if (blocked) setHover(null)
+  }, [blocked])
+
   const ctx = useMemo<HoverCtx>(() => ({
-    show: (s) => setHover(s),
-    move: (x, y) => setHover(h => (h ? { ...h, x, y } : h)),
+    show: (s) => {
+      if (blocked) return
+      setHover(s)
+    },
+    move: (x, y) => {
+      if (blocked) return
+      setHover(h => (h ? { ...h, x, y } : h))
+    },
     hide: () => setHover(null),
-  }), [])
+  }), [blocked])
 
   return (
-    <CardHoverContext.Provider value={ctx}>
-      {children}
-      {visibleHover && (
-        <div
-          style={{
-            position: 'fixed',
-            left: visibleHover.x,
-            top: visibleHover.y,
-            zIndex: 6200,
-            pointerEvents: 'none',
-            filter: 'drop-shadow(0 10px 24px rgba(0,0,0,.35))',
-            transform: 'translateY(-50%)',
-            willChange: 'transform',
-          }}
-        >
-          <img
-            src={hoverSrcs[0] ?? visibleHover.src}
-            data-fallbacks={hoverSrcs.slice(1).join('|')}
-            alt={visibleHover.name ?? ''}
-            onError={advanceImageFallback}
+    <HoverPreviewBlockContext.Provider value={blocked}>
+      <CardHoverContext.Provider value={ctx}>
+        {children}
+        {!blocked && visibleHover && (
+          <div
             style={{
-              width: (visibleHover.baseWidth ?? 220) * (visibleHover.zoom ?? 1),
-              height: 'auto',
-              borderRadius: 10,
-              display: 'block',
-              background: '#111',
-              transform: visibleHover.rotate90 ? 'rotate(90deg)' : undefined,
-              transformOrigin: 'center center',
+              position: 'fixed',
+              left: visibleHover.x,
+              top: visibleHover.y,
+              zIndex: 6200,
+              pointerEvents: 'none',
+              filter: 'drop-shadow(0 10px 24px rgba(0,0,0,.35))',
+              transform: 'translateY(-50%)',
+              willChange: 'transform',
             }}
-            draggable={false}
-          />
-        </div>
-      )}
-    </CardHoverContext.Provider>
+          >
+            <img
+              src={hoverSrcs[0] ?? visibleHover.src}
+              data-fallbacks={hoverSrcs.slice(1).join('|')}
+              alt={visibleHover.name ?? ''}
+              onError={advanceImageFallback}
+              style={{
+                width: (visibleHover.baseWidth ?? 220) * (visibleHover.zoom ?? 1),
+                height: 'auto',
+                borderRadius: 10,
+                display: 'block',
+                background: '#111',
+                transform: visibleHover.rotate90 ? 'rotate(90deg)' : undefined,
+                transformOrigin: 'center center',
+              }}
+              draggable={false}
+            />
+          </div>
+        )}
+      </CardHoverContext.Provider>
+    </HoverPreviewBlockContext.Provider>
   )
 }
 
@@ -2179,6 +4972,7 @@ function useHoverBindingsForCard(opts: {
   context?: 'hand' | 'default'
 }) {
   const ctx = React.useContext(CardHoverContext)
+  const hoverBlocked = React.useContext(HoverPreviewBlockContext)
   const hoverSrc = React.useMemo(() => buildAssetFallbacks(opts.src)[0], [opts.src]);
   const effectiveZoom = (opts.zoom ?? 1) * HOVER_PREVIEW_SCALE
   const shouldRotate = opts.rotate90 ?? opts.cardKind === 'Site'
@@ -2209,8 +5003,11 @@ function useHoverBindingsForCard(opts: {
   React.useEffect(() => () => {
     clearTouchPreview()
   }, [])
+  React.useEffect(() => {
+    if (hoverBlocked) hide()
+  }, [hoverBlocked])
   const showFromPointer = (e: { clientX: number; clientY: number }) => {
-    if (!ctx || !hoverSrc) return
+    if (!ctx || !hoverSrc || hoverBlocked) return
     const payload = {
       src: hoverSrc,
       name: opts.name,
@@ -2224,7 +5021,7 @@ function useHoverBindingsForCard(opts: {
     ctx.show(payload)
   }
   const showFromRect = (el: HTMLElement) => {
-    if (!ctx || !hoverSrc) return
+    if (!ctx || !hoverSrc || hoverBlocked) return
     const rect = el.getBoundingClientRect()
     const baseWidth = opts.baseWidth ?? 220
     const zoom = effectiveZoom
@@ -2248,9 +5045,17 @@ function useHoverBindingsForCard(opts: {
   }
   return {
     onPointerEnter: (e?: React.PointerEvent) => {
+      if (hoverBlocked) {
+        hide()
+        return
+      }
       if (e) showFromPointer({ clientX: e.clientX, clientY: e.clientY });
     },
     onPointerMove: (e: React.PointerEvent) => {
+      if (hoverBlocked) {
+        hide()
+        return
+      }
       if (!ctx || !lastPayload.current) return
       ctx.move(xPos(e), yPos(e))
     },
@@ -2258,7 +5063,7 @@ function useHoverBindingsForCard(opts: {
       hide()
     },
     onPointerDown: (e: React.PointerEvent) => {
-      if (!ctx || !hoverSrc) return
+      if (!ctx || !hoverSrc || hoverBlocked) return
       const cx = e.clientX;
       const cy = e.clientY;
       clearTouchPreview()
@@ -2275,6 +5080,10 @@ function useHoverBindingsForCard(opts: {
       hide()
     },
     onFocus: (e: React.FocusEvent<HTMLElement>) => {
+      if (hoverBlocked) {
+        hide()
+        return
+      }
       clearTouchPreview()
       showFromRect(e.currentTarget)
       e.currentTarget.style.outline = '2px solid #7dd3fc'
@@ -2751,11 +5560,11 @@ function buildPendingTargetOverlay(g: Game): PendingTargetOverlay {
         for (let yy = 0; yy < g.height; yy += 1) {
           for (let xx = 0; xx < g.width; xx += 1) {
             if (!_blinkIsNearby({ x: fromX, y: fromY }, { x: xx, y: yy })) continue;
-            const cell = cellOf(g, xx, yy);
-            if (region === 'surface' && !cell.site) continue;
-            if (region === 'underground' && !(cell.site && !isSiteWater(g, cell.site, xx, yy))) continue;
-            if (region === 'underwater' && !(cell.site && isSiteWater(g, cell.site, xx, yy))) continue;
-            if (region === 'void' && cell.site) continue;
+            const site = adventureRevealedSiteAt(g, pendingBlink.pid as PlayerId, xx, yy, false);
+            if (region === 'surface' && !site) continue;
+            if (region === 'underground' && !(site && !isSiteWater(g, site, xx, yy))) continue;
+            if (region === 'underwater' && !(site && isSiteWater(g, site, xx, yy))) continue;
+            if (region === 'void' && site) continue;
             addLegal(xx, yy);
           }
         }
@@ -6036,9 +8845,11 @@ const makeAiCardInfo = (card: Card): AiCardInfo => {
 
 function collectUnitsForAi(game: Game, pid: PlayerId, controller: AiPlayerID): AiUnit[] {
   const list: AiUnit[] = []
+  const adventureEnemyTurn = isAdventureEnemyController(game, pid)
   for (let y = 0; y < game.height; y++) {
     for (let x = 0; x < game.width; x++) {
       const cell = game.board[y][x]
+      if (adventureEnemyTurn && adventureTileIsFogged(game, x, y)) continue
       for (const u of cell.units) {
         if (u.player !== pid || u.kind === 'Avatar') continue
         const token = u as Token
@@ -6093,6 +8904,7 @@ function toAiState(game: Game, previous?: AiGameState): AiGameState {
   for (const pid of ids) {
     const key = String(pid) as AiPlayerID
     const avatar = game.avatars[pid]
+    const adventureEnemyAvatarVisible = adventureEnemyAvatarIsVisible(game, pid)
     const handInfo: Record<string, AiCardInfo> = {}
     const spellbookIds = game.handSpells[pid].map((c) => {
       const info = makeAiCardInfo(c)
@@ -6113,7 +8925,7 @@ function toAiState(game: Game, previous?: AiGameState): AiGameState {
         controller: key,
         life: avatar.life,
         baseAttack: avatar.power,
-        tapped: avatar.tapped,
+        tapped: avatar.tapped || !adventureEnemyAvatarVisible,
         location: { x: avatar.x, y: avatar.y, region: avatar.region },
       } as AiAvatar,
       units: collectUnitsForAi(game, pid, key),
@@ -7211,6 +10023,7 @@ async function cpuResolvePendingState(g: Game, pid: PlayerId): Promise<boolean> 
 function cpuTryPlaySiteFallback(g: Game, pid: PlayerId): boolean {
   const before = cpuGameDigest(g);
   if (g.turn !== pid || g.phase !== 'Main') return false;
+  if (!adventureEnemyAvatarIsVisible(g, pid)) return false;
   if ((g.handAtlas[pid] ?? []).length === 0) return false;
   const avatar = g.avatars[pid];
   if (!avatar || avatar.tapped) return false;
@@ -7235,12 +10048,13 @@ function cpuTryPlaySiteFallback(g: Game, pid: PlayerId): boolean {
 
 async function cpuTryCastFromHandFallback(g: Game, pid: PlayerId): Promise<boolean> {
   if (g.turn !== pid || g.phase !== 'Main') return false;
+  if (!adventureEnemyAvatarIsVisible(g, pid)) return false;
   for (const card of [...g.handSpells[pid]]) {
     if (!g.handSpells[pid].some((entry) => entry.id === card.id)) continue;
     const before = cpuGameDigest(g);
     if (card.kind === 'Unit') {
       if (!isUnitSummonable(g, pid, card)) continue;
-      (g as any)._pendingUnitMode = { pid, cardId: card.id, region: 'surface', source: 'hand' };
+      setPendingUnitBoardAction(g, { pid, cardId: card.id, region: 'surface', source: 'hand' });
       const candidates = cpuCandidateSummonLocations(g, pid, card, 'surface');
       for (const loc of candidates) {
         const pending = (g as any)._pendingUnitMode as { pid?: PlayerId; region?: Region } | undefined;
@@ -7272,20 +10086,37 @@ async function cpuTryMoveFallback(g: Game, pid: PlayerId): Promise<boolean> {
   if (g.turn !== pid || g.phase !== 'Main') return false;
   const enemyPid = opposingPlayer(pid);
   const enemyAvatar = g.avatars[enemyPid];
-  const units = g.board
+  const adventureEnemyTurn = isAdventureEnemyController(g, pid);
+  const units = (adventureEnemyTurn ? adventureVisibleEnemyUnits(g, pid) : g.board
     .flat()
-    .flatMap(cell => cell.units)
-    .filter(unit => unit.player === pid && canTapToPay(g, unit));
+    .flatMap(cell => cell.units))
+    .filter(unit => unit.player === pid && !(unit as any)._adventureNpc && canTapToPay(g, unit));
 
   for (const unit of units) {
     const before = cpuGameDigest(g);
+    const unitX = Number((unit as any).x);
+    const unitY = Number((unit as any).y);
+    const unitRegion = (((unit as any).region ?? 'surface') as Region);
     const options = neighborsFor(unit, g);
-    const sorted = [...options].sort((a, b) => {
+    const candidates = [
+      ...(Number.isFinite(unitX) && Number.isFinite(unitY) ? [{ x: unitX, y: unitY, region: unitRegion }] : []),
+      ...options,
+    ];
+    const deduped = candidates.filter((candidate, index) =>
+      candidates.findIndex((entry) => entry.x === candidate.x && entry.y === candidate.y && entry.region === candidate.region) === index
+    );
+    const sorted = [...deduped].sort((a, b) => {
       const score = (pos: { x: number; y: number; region: Region }) => {
         const cell = cellOf(g, pos.x, pos.y);
         const enemyUnits = unitArrayAtRegion(g, pos.x, pos.y, pos.region).filter(v => v.player !== pid).length;
         const enemySite = cell.site && cell.site.controller === enemyPid ? 1 : 0;
-        const avatarDist = Math.abs(pos.x - enemyAvatar.x) + Math.abs(pos.y - enemyAvatar.y);
+        const avatarDist =
+          enemyAvatar && Number.isFinite((enemyAvatar as any).x) && Number.isFinite((enemyAvatar as any).y)
+            ? Math.abs(pos.x - enemyAvatar.x) + Math.abs(pos.y - enemyAvatar.y)
+            : 0;
+        if (adventureEnemyTurn) {
+          return enemySite * 1000 + enemyUnits * 120 - avatarDist;
+        }
         return enemyUnits * 100 + enemySite * 25 - avatarDist;
       };
       return score(b) - score(a);
@@ -7309,6 +10140,7 @@ function cpuAvatarSpecialTurnTracker(g: Game): Record<PlayerId, number> {
 async function cpuTryAvatarSpecialAbility(g: Game, pid: PlayerId): Promise<boolean> {
   if ((g as any).winner) return false;
   if (g.turn !== pid || g.phase !== 'Main') return false;
+  if (!adventureEnemyAvatarIsVisible(g, pid)) return false;
 
   const tracker = cpuAvatarSpecialTurnTracker(g);
   if (tracker[pid] === g.turnNumber) return false;
@@ -7432,7 +10264,7 @@ async function applyCpuActionToGame(g: Game, action: AiAction, playerId: PlayerI
             }
           : findCpuSummonLocation(g, playerId, handCard);
         if (!desired) return false;
-        (g as any)._pendingUnitMode = { pid: playerId, cardId: handCard.id, region: desired.region, source: 'hand' };
+        setPendingUnitBoardAction(g, { pid: playerId, cardId: handCard.id, region: desired.region, source: 'hand' });
         await playUnitFromHand(g, playerId, desired.x, desired.y, desired.region);
         if ((g as any)._pendingUnitMode?.pid === playerId) delete (g as any)._pendingUnitMode;
         return cpuGameDigest(g) !== before;
@@ -8036,6 +10868,102 @@ const buildAssetFallbacks = (primary?: string | null, extras: string[] = []): st
   return Array.from(out);
 };
 
+const ADVENTURE_NPC_PORTRAIT_FOCUS: Record<string, string> = {
+  'Doomsday Prophet': '50% 18%',
+  'Sirian Templar': '50% 22%',
+  'Bluecap Knockers': '50% 24%',
+};
+
+const adventureNpcPortraitSrcs = (name: string): string[] => {
+  const template = getCardTemplateByName(name);
+  const explicitImage = (template as any)?.image as string | undefined;
+  const imageSlug = (template as any)?.imageSlug as string | undefined;
+  return buildAssetFallbacks(explicitImage ?? imageFromSlug(imageSlug));
+};
+
+function adventureNpcDialogueMessage(
+  speakerName: string,
+  body: React.ReactNode,
+  opts?: {
+    subtitle?: string;
+    focus?: string;
+  },
+): React.ReactNode {
+  const srcs = adventureNpcPortraitSrcs(speakerName);
+  const focus = opts?.focus ?? ADVENTURE_NPC_PORTRAIT_FOCUS[speakerName] ?? '50% 20%';
+  return (
+    <div className="stack" style={{ gap: 12, alignItems: 'center', textAlign: 'center' }}>
+      <div
+        style={{
+          width: 152,
+          height: 152,
+          borderRadius: '50%',
+          overflow: 'hidden',
+          border: '2px solid rgba(216, 186, 116, 0.9)',
+          boxShadow: '0 16px 32px rgba(0,0,0,0.38), 0 0 0 10px rgba(216, 186, 116, 0.12)',
+          background: 'radial-gradient(circle at 50% 20%, rgba(55,72,95,0.9), rgba(12,18,26,0.98))',
+          display: 'grid',
+          placeItems: 'center',
+        }}
+      >
+        {srcs.length > 0 ? (
+          <img
+            src={srcs[0]!}
+            data-fallbacks={srcs.slice(1).join('|')}
+            onError={advanceImageFallback}
+            alt={speakerName}
+            style={{
+              width: '100%',
+              height: '100%',
+              objectFit: 'cover',
+              objectPosition: focus,
+              transform: 'scale(1.16)',
+            }}
+          />
+        ) : (
+          <div
+            style={{
+              width: '100%',
+              height: '100%',
+              display: 'grid',
+              placeItems: 'center',
+              fontSize: 34,
+              fontWeight: 800,
+              color: '#f6e8bd',
+              letterSpacing: 1,
+            }}
+          >
+            {(speakerName.match(/\b[A-Z]/g) ?? ['?']).slice(0, 2).join('')}
+          </div>
+        )}
+      </div>
+      <div className="stack" style={{ gap: 6, alignItems: 'center' }}>
+        <div style={{ fontSize: 18, fontWeight: 800, color: '#f6e8bd' }}>{speakerName}</div>
+        {opts?.subtitle ? (
+          <div style={{ fontSize: 11, letterSpacing: 1, textTransform: 'uppercase', color: '#ad9a74' }}>
+            {opts.subtitle}
+          </div>
+        ) : null}
+      </div>
+      <div style={{ width: '100%', whiteSpace: 'pre-wrap', lineHeight: 1.5, color: '#e7edf7' }}>{body}</div>
+    </div>
+  );
+}
+
+const HUNT_VOID_LORD_PROPHET_SUBTITLE = 'Raving Seer';
+const HUNT_VOID_LORD_PROPHET_DIALOGUE_BODY =
+  `The land is being swallowed whole. First the sky shivers, then the earth gives way, and the void takes what stood there.\n\n` +
+  `Strange creatures stalk ahead of each rift, things no village elder has a name for. They come before the wound opens wide.\n\n` +
+  `East. Look east. The latest tear split the realm that way, and whatever rules it will not stop until all of this is gone.`;
+
+function huntVoidLordProphetDialogueMessage(): React.ReactNode {
+  return adventureNpcDialogueMessage(
+    'Doomsday Prophet',
+    HUNT_VOID_LORD_PROPHET_DIALOGUE_BODY,
+    { subtitle: HUNT_VOID_LORD_PROPHET_SUBTITLE },
+  );
+}
+
 const DRAWASPELL_BANNER_SRCS = buildAssetFallbacks(DRAWASPELL_BANNER_SRC);
 
 const advanceImageFallback = (e: React.SyntheticEvent<HTMLImageElement>) => {
@@ -8631,6 +11559,44 @@ type SiteSnapshot = {
   floodedByPid?: PlayerId | null;
 };
 
+type PlayerImpactUnitSnapshot = {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  region: Region;
+  damage: number;
+};
+
+type PlayerImpactSiteSnapshot = {
+  key: string;
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  controller: PlayerId | null;
+  rubble: boolean;
+};
+
+type PlayerImpactSnapshot = {
+  pid: PlayerId;
+  avatarName: string;
+  avatarLife: number;
+  avatarDeathsDoor: boolean;
+  units: Map<string, PlayerImpactUnitSnapshot>;
+  sites: Map<string, PlayerImpactSiteSnapshot>;
+  winner: PlayerId | null;
+};
+
+type AsyncNoticeTone = 'info' | 'warning' | 'danger';
+
+type AsyncNotice = {
+  id: string;
+  title: string;
+  message: string;
+  tone: AsyncNoticeTone;
+};
+
 function collectTapSnapshot(g: Game): TapSnapshot {
   const snap: TapSnapshot = {};
   for (const cell of g.board.flat()) {
@@ -8662,6 +11628,63 @@ function collectSiteSnapshots(g: Game): Map<string, SiteSnapshot> {
     });
   }
   return map;
+}
+
+function collectPlayerImpactSnapshot(g: Game, pid: PlayerId): PlayerImpactSnapshot {
+  const avatar = g.avatars[pid];
+  const units = new Map<string, PlayerImpactUnitSnapshot>();
+  for (let y = 0; y < g.height; y += 1) {
+    for (let x = 0; x < g.width; x += 1) {
+      for (const unit of g.board[y][x].units) {
+        if (unit.kind === 'Avatar') continue;
+        if ((unit as any).player !== pid) continue;
+        units.set(unit.id, {
+          id: unit.id,
+          name: unit.name ?? 'Unit',
+          x: (unit as any).x ?? x,
+          y: (unit as any).y ?? y,
+          region: (((unit as any).region ?? 'surface') as Region),
+          damage: Math.max(0, Number((unit as Token).damage ?? 0)),
+        });
+      }
+    }
+  }
+  const sites = new Map<string, PlayerImpactSiteSnapshot>();
+  for (let y = 0; y < g.height; y += 1) {
+    for (let x = 0; x < g.width; x += 1) {
+      const site = g.board[y][x].site;
+      if (!site || isRubbleSite(site) || site.controller !== pid) continue;
+      const key = `${x},${y}`;
+      sites.set(key, {
+        key,
+        id: site.id,
+        name: site.name ?? 'Site',
+        x,
+        y,
+        controller: site.controller as PlayerId | null,
+        rubble: !!site.rubble,
+      });
+    }
+  }
+  return {
+    pid,
+    avatarName: avatar?.name ?? `Player ${pid}`,
+    avatarLife: Math.max(0, Number(avatar?.life ?? 0)),
+    avatarDeathsDoor: !!avatar?.deathsDoor,
+    units,
+    sites,
+    winner: (g.winner as PlayerId | null) ?? null,
+  };
+}
+
+function extractPrependedLogEntries(
+  log: string[],
+  previousHead: string | null,
+): { entries: string[]; reset: boolean } {
+  if (!previousHead) return { entries: [], reset: false };
+  const idx = log.indexOf(previousHead);
+  if (idx < 0) return { entries: [], reset: true };
+  return { entries: log.slice(0, idx), reset: false };
 }
 
 function applyFalseIdolTapTriggers(g: Game, tappedIds: string[]): boolean {
@@ -9021,6 +12044,7 @@ function regionAllowedForUnit(g: Game, u: Unit, region: Region, atCell: Cell, x?
   }
   const adventureTile = x != null && y != null ? adventureTileFrom(g, x, y) : null;
   const treatHiddenAsRubble = !atCell.site && adventureTileHasHiddenAtlas(adventureTile);
+  const treatAdventureSiteStubAsSurface = !atCell.site && adventureTileHasTraversableSite(adventureTile);
   const adventureActive = Boolean((g as any)?._adventure?.enabled);
   if (u.kind === 'Avatar') {
     // In Adventure mode, allow avatars to step onto any surface tile (even if no site is present).
@@ -9059,8 +12083,8 @@ function regionAllowedForUnit(g: Game, u: Unit, region: Region, atCell: Cell, x?
     if (blockers) return false;
   }
   if (region === 'surface') {
-    if (!site && !treatHiddenAsRubble) return false
-    if (treatHiddenAsRubble) return true
+    if (!site && !treatHiddenAsRubble && !treatAdventureSiteStubAsSurface) return false
+    if (treatHiddenAsRubble || treatAdventureSiteStubAsSurface) return true
     if (x != null && y != null) {
       if (originRegion === 'void' && landSpanHasEndlessFence(g, x, y)) return false;
       const originOk = Number.isFinite(originX) && Number.isFinite(originY);
@@ -9524,10 +12548,11 @@ function moveUnitTo(g: Game, u: Unit, x: number, y: number, region: Region, opts
   triggerSoldOutCemetery(g, u, prevPos);
 
   const advRuntime: AdventureRuntime | undefined = (g as any)._adventure;
-  if (advRuntime?.enabled && advRuntime.scenario && region === 'surface') {
+  if (advRuntime?.enabled && advRuntime.scenario && region === 'surface' && adventureUnitRevealsFog(g, u)) {
     const tile = advRuntime.scenario.tiles[advKey(x, y)];
     if (tile) {
       tile.fog = false;
+      tile.revealed = true;
       const hereUnits = [u];
       handleAdventureTileEntry(g, x, y, tile, hereUnits as Unit[]);
     }
@@ -10413,8 +13438,10 @@ function banishCarriedArtifact(g: Game, carrier: Unit, art: Artifact): void {
   if (!ref) return;
   const koscheiOwner = (ref as any)._koscheiOwner as PlayerId | undefined;
   if (!g.winner && koscheiOwner != null && /^Koschei's Egg$/i.test(ref.name ?? '')) {
-    g.winner = koscheiOwner === 1 ? 2 : 1;
-    g.log.unshift(`Koschei's Egg leaves the realm — Player ${g.winner} wins!`);
+    const winner = (koscheiOwner === 1 ? 2 : 1) as PlayerId;
+    if (setWinner(g, winner, 'alternate-win')) {
+      g.log.unshift(`Koschei's Egg leaves the realm — Player ${winner} wins!`);
+    }
   }
   const grosseBinding = (ref as any)._grosseBinding as GrosseBinding | undefined;
   if (grosseBinding) {
@@ -10523,7 +13550,18 @@ function refreshManaForAll(g: Game): void {
   for (const art of g.artifacts) {
     syncCarryableArtifactController(g, art);
   }
-  provideMana(g, 1);
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  const party = adv?.party;
+  if (adv?.enabled && party && party.seats.length > 1) {
+    const originalSeatId = activeAdventureSeatId(g);
+    for (const seat of party.seats) {
+      bindAdventureSeatToFriendlyPlayer(g, seat.seatId);
+      provideMana(g, 1);
+    }
+    bindAdventureSeatToFriendlyPlayer(g, originalSeatId);
+  } else {
+    provideMana(g, 1);
+  }
   provideMana(g, 2);
 }
 
@@ -12379,14 +15417,15 @@ function triggerThumbScrewsOnSpellCast(g: Game, pid: PlayerId): void {
     g.log.unshift(`Thumb Screws bite ${av.name} for ${count} life.`);
   }
 }
-function sitesControlled(g: Game, pid: PlayerId) {
+function sitesControlled(g: Game, pid: PlayerId, opts?: { seatId?: AdventureSeatPid | null }) {
   const s: Site[] = []
+  const seatScope = resolveAdventureFriendlySeatScope(g, pid, opts?.seatId);
   for (let y = 0; y < g.height; y++) for (let x = 0; x < g.width; x++) {
     const site = g.board[y][x].site
-    if (site && !isRubbleSite(site) && site.controller === pid) {
-      (site as any)._pos = { x, y }
-      s.push(site)
-    }
+    if (!site || isRubbleSite(site) || site.controller !== pid) continue;
+    if (seatScope != null && adventureSeatClaimantAt(g, x, y) !== seatScope) continue;
+    (site as any)._pos = { x, y }
+    s.push(site)
   }
   return s
 }
@@ -12404,11 +15443,10 @@ function siteHasShrineOfDragonlord(g: Game, x: number, y: number): Artifact | nu
 
 function countShrinesForPlayer(g: Game, pid: PlayerId): number {
   let n = 0;
-  for (let y = 0; y < g.height; y++) for (let x = 0; x < g.width; x++) {
-    const site = g.board[y][x].site;
-    if (!site || site.rubble) continue;
-    if (site.controller !== pid) continue;
-    if (siteHasShrineOfDragonlord(g, x, y)) n += 1;
+  for (const site of sitesControlled(g, pid)) {
+    const pos = findSiteCoords(g, site);
+    if (!pos) continue;
+    if (siteHasShrineOfDragonlord(g, pos.x, pos.y)) n += 1;
   }
   return n;
 }
@@ -12425,17 +15463,16 @@ function siteHasCradleOfEtherrum(g: Game, x: number, y: number): Artifact | null
 }
 
 function playerControlsDragonlordsLair(g: Game, pid: PlayerId): boolean {
-  for (let y = 0; y < g.height; y++) for (let x = 0; x < g.width; x++) {
-    const site = g.board[y][x].site;
-    if (site && !site.rubble && site.controller === pid && /^Dragonlord's Lair$/i.test(site.name ?? '')) {
+  for (const site of sitesControlled(g, pid)) {
+    if (/^Dragonlord's Lair$/i.test(site.name ?? '')) {
       return true;
     }
   }
   return false;
 }
 
-function baseManaForPlayer(g: Game, pid: PlayerId): number {
-  const controlledSites = sitesControlled(g, pid);
+function baseManaForPlayer(g: Game, pid: PlayerId, opts?: { seatId?: AdventureSeatPid | null }): number {
+  const controlledSites = sitesControlled(g, pid, opts);
   const effectiveSites = controlledSites.filter(site => siteProvidesForPlayer(g, site, pid));
 
   let mana = effectiveSites.reduce((sum, site) => sum + 1 + ((site as any)._sowDouble ? 1 : 0), 0);
@@ -12467,7 +15504,6 @@ function baseManaForPlayer(g: Game, pid: PlayerId): number {
   for (const site of effectiveSites) {
     const pos = (site as any)._pos as { x: number; y: number } | undefined;
     const name = site.name;
-    if (name === 'Aqueduct') mana += 1;
     if (name === 'Oasis') mana += 1;
     if (/^City of Glass$/i.test(name ?? '')) mana += 1;
     if (/^City of Plenty$/i.test(name ?? '')) mana += 1;
@@ -12506,6 +15542,7 @@ function baseManaForPlayer(g: Game, pid: PlayerId): number {
   for (const cell of g.board.flat()) {
     for (const unit of cell.units) {
       if (unit.player !== pid || unit.kind === 'Avatar') continue;
+      if (!adventureSeatMayActThisTurn(g, unit, pid, opts?.seatId)) continue;
       const generic = (unit as Token).providesGeneric ?? 0;
       if (generic > 0) mana += generic;
     }
@@ -12527,10 +15564,11 @@ function provideMana(g: Game, pid: PlayerId, opts?: { log?: boolean; reason?: st
     g.log.unshift(`P${pid} mana refresh${reasonText}: ${before} -> ${next} (base ${base} + bonus ${bonus} - spent ${spent}).`);
   }
 }
-function threshold(g: Game, pid: PlayerId): Threshold {
+function threshold(g: Game, pid: PlayerId, opts?: { seatId?: AdventureSeatPid | null }): Threshold {
   normalizeRubbleSites(g);
   const t: Threshold = {}
-  const controlledSites = sitesControlled(g, pid)
+  const seatScope = resolveAdventureFriendlySeatScope(g, pid, opts?.seatId);
+  const controlledSites = sitesControlled(g, pid, opts)
   for (const s of controlledSites) {
     if (!siteProvidesForPlayer(g, s, pid)) continue
     const pos = (s as any)._pos as { x: number; y: number } | undefined
@@ -12575,7 +15613,6 @@ function threshold(g: Game, pid: PlayerId): Threshold {
         t.Water = (t.Water ?? 0) + 1;
       }
     }
-    if (s.name === 'Aqueduct') t.Water = (t.Water ?? 0) + 1
     if (pos && siteHasShrineOfDragonlord(g, pos.x, pos.y)) {
       t.Air = (t.Air ?? 0) + 1;
       t.Earth = (t.Earth ?? 0) + 1;
@@ -12593,17 +15630,18 @@ function threshold(g: Game, pid: PlayerId): Threshold {
     }
   })
 
-  const amethyst = countArtifactsByName(g, pid, 'Amethyst Core')
+  const amethyst = countArtifactsByName(g, pid, 'Amethyst Core', opts)
   if (amethyst > 0) t.Air = (t.Air ?? 0) + amethyst
-  const ruby = countArtifactsByName(g, pid, 'Ruby Core')
+  const ruby = countArtifactsByName(g, pid, 'Ruby Core', opts)
   if (ruby > 0) t.Fire = (t.Fire ?? 0) + ruby
-  const aqua = countArtifactsByName(g, pid, 'Aquamarine Core')
+  const aqua = countArtifactsByName(g, pid, 'Aquamarine Core', opts)
   if (aqua > 0) t.Water = (t.Water ?? 0) + aqua
-  const onyx = countArtifactsByName(g, pid, 'Onyx Core')
+  const onyx = countArtifactsByName(g, pid, 'Onyx Core', opts)
   if (onyx > 0) t.Earth = (t.Earth ?? 0) + onyx
   for (const cell of g.board.flat()) {
     for (const unit of cell.units) {
       if (unit.player !== pid || unit.kind === 'Avatar') continue
+      if (!adventureSeatMayActThisTurn(g, unit, pid, opts?.seatId)) continue
       const provides = (unit as Token).provides
       if (!provides || provides.length === 0) continue
       for (const elem of provides) {
@@ -12611,14 +15649,22 @@ function threshold(g: Game, pid: PlayerId): Threshold {
       }
     }
   }
-  const temp = ((g as any)._tempThreshold ?? {})[pid] as Threshold | undefined
+  const seatRuntime =
+    seatScope != null && seatScope !== activeAdventureSeatId(g)
+      ? findAdventurePartySeat(g, seatScope)
+      : null;
+  const temp = seatRuntime
+    ? seatRuntime.tempThreshold
+    : (((g as any)._tempThreshold ?? {})[pid] as Threshold | undefined)
   if (temp) {
     for (const key of Object.keys(temp) as Elem[]) {
       const amount = temp[key]
       if (amount && amount > 0) t[key] = (t[key] ?? 0) + amount
     }
   }
-  const elemBonus = ((g as any)._elemBonus ?? {})[pid] as Partial<Record<'A' | 'E' | 'F' | 'W' | Elem, number>> | undefined
+  const elemBonus = seatRuntime
+    ? seatRuntime.elemBonus
+    : (((g as any)._elemBonus ?? {})[pid] as Partial<Record<'A' | 'E' | 'F' | 'W' | Elem, number>> | undefined)
   if (elemBonus) {
     const air = Math.max(0, (elemBonus.Air ?? elemBonus.A ?? 0))
     const earth = Math.max(0, (elemBonus.Earth ?? elemBonus.E ?? 0))
@@ -13622,6 +16668,11 @@ function damageUnit(g: Game, u: Unit, dmg: number, opts?: DamageOpts) {
       const deathCell = cellOf(g, dx, dy)
       const deathPower = Math.max(0, strikeDamagePlus(g, t))
       deathCell.units = deathCell.units.filter(v => v.id !== t.id)
+      const scenarioSourcePlayer: PlayerId | null =
+        opts?.sourceUnit
+          ? (((opts.sourceUnit as any).player as PlayerId | undefined) ?? null)
+          : (isAdventureEnemyController(g, g.turn as PlayerId) ? null : ((g.turn as PlayerId) ?? null));
+      processAdventureScenarioUnitRemoved(g, t, { sourcePlayer: scenarioSourcePlayer });
       if (Array.isArray(t.carrying) && t.carrying.length > 0) {
         for (const id of [...t.carrying]) {
           const art = g.artifacts.find(a => a.id === id);
@@ -15080,10 +18131,11 @@ function checkWeddingHallVictory(g: Game, pid: PlayerId): void {
     const hasArthur = units.some(u => /^King Arthur$/i.test(u.name ?? ''));
     const hasGuinevere = units.some(u => /^Guinevere$/i.test(u.name ?? ''));
     if (hasArthur && hasGuinevere) {
-      g.winner = pid;
-      g.log.unshift(`Arthur and Guinevere wed in the Wedding Hall — Player ${pid} wins!`);
-      requestGameSync?.();
-      return;
+      if (setWinner(g, pid, 'alternate-win')) {
+        g.log.unshift(`Arthur and Guinevere wed in the Wedding Hall — Player ${pid} wins!`);
+        requestGameSync?.();
+        return;
+      }
     }
   }
 }
@@ -15134,10 +18186,11 @@ function checkImmortalThroneVictory(g: Game): void {
     if (occupants.length !== 1) continue;
     const only = occupants[0];
     if (only.kind !== 'Avatar') continue;
-    g.winner = only.player;
-    g.log.unshift(`${only.name} claims the Immortal Throne — Player ${only.player} wins!`);
-    requestGameSync?.();
-    return;
+    if (setWinner(g, only.player, 'alternate-win')) {
+      g.log.unshift(`${only.name} claims the Immortal Throne — Player ${only.player} wins!`);
+      requestGameSync?.();
+      return;
+    }
   }
 }
 
@@ -16390,21 +19443,23 @@ async function ringOfMorriganAfterSpell(g: Game, pid: PlayerId, caster: Token, r
 
 function triggerMountUssarSanctuary(g: Game, av: Avatar): void {
   const pid = av.player as PlayerId;
-  const th = threshold(g, pid);
+  const seatScopedRun = <T,>(run: () => T): T =>
+    pid === 1 && (g as any)._adventure?.enabled && !isAdventureEnemyController(g, pid)
+      ? withAdventureSeatBound(g, adventureEntitySeatId(av), run)
+      : run();
+  const th = seatScopedRun(() => threshold(g, pid));
   if ((th.Earth ?? 0) < 4) return;
 
-  let dest: { x: number; y: number } | null = null;
-  for (let y = 0; y < g.height && !dest; y++) {
-    for (let x = 0; x < g.width; x++) {
-      const site = g.board[y][x].site;
-      if (!site || site.rubble) continue;
-      if (site.controller !== pid) continue;
+  const dest = seatScopedRun(() => {
+    for (const site of sitesControlled(g, pid)) {
+      const pos = findSiteCoords(g, site);
+      if (!pos) continue;
       if (!/^Mount Ussar Sanctuary$/i.test(site.name ?? '')) continue;
-      if (siteAbilitiesSuppressedAt(g, x, y, site)) continue;
-      dest = { x, y };
-      break;
+      if (siteAbilitiesSuppressedAt(g, pos.x, pos.y, site)) continue;
+      return { x: pos.x, y: pos.y };
     }
-  }
+    return null;
+  });
   if (!dest) return;
 
   const alreadyHere =
@@ -16424,10 +19479,117 @@ function triggerMountUssarSanctuary(g: Game, av: Avatar): void {
   );
 }
 
+function dropAdventureEquippedCardsAtAvatarTile(g: Game, pid: PlayerId, av: Avatar): string[] {
+  const seatHand =
+    pid === 1 && (g as any)._adventure?.enabled
+      ? findAdventurePartySeat(g, adventureEntitySeatId(av))?.handSpells ?? null
+      : null;
+  const hand = seatHand ?? g.handSpells[pid] ?? [];
+  if (hand.length === 0) return [];
+  const dropped = hand.splice(0, hand.length);
+  const droppedNames = dropped.map((card) => card.name ?? 'Unknown Card');
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  const scenario = adv?.scenario ?? null;
+  if (!scenario || !insideAdventureScenario(scenario, av.x, av.y)) {
+    for (const card of dropped) clearBaldassareLootId(g, pid, card.id);
+    sendToCemetery(g, pid, dropped, {
+      log: `[Adventure] ${av.name} drops ${droppedNames.join(', ')} into the cemetery.`,
+    });
+    return droppedNames;
+  }
+  const key = advKey(av.x, av.y);
+  const tile = scenario.tiles[key] ?? (scenario.tiles[key] = { cards: [], fog: false, entered: true, revealed: true, starting: false });
+  tile.fog = false;
+  tile.revealed = true;
+  tile.entered = true;
+  for (const card of dropped) {
+    clearBaldassareLootId(g, pid, card.id);
+    tile.cards.push({
+      id: `adv_${uid()}`,
+      name: card.name ?? 'Unknown Card',
+      kind: card.kind,
+      rarity: cardRarityForAdventure(card),
+      faceDown: false,
+      alignment: 'neutral',
+      finalEncounter: false,
+      card: structuredClone(card),
+    });
+  }
+  return droppedNames;
+}
+
+function teleportAdventureAvatarToRespawn(g: Game, av: Avatar, x: number, y: number): void {
+  const prevInside = inside(g, av.x, av.y);
+  const prevCell = prevInside ? cellOf(g, av.x, av.y) : null;
+  if (prevCell) {
+    prevCell.units = prevCell.units.filter((unit) => unit.id !== av.id);
+  }
+  av.x = x;
+  av.y = y;
+  av.region = 'surface';
+  av.tapped = false;
+  av.interactedThisTurn = false;
+  const nextCell = cellOf(g, x, y);
+  if (!nextCell.units.some((unit) => unit.id === av.id)) {
+    nextCell.units.push(av);
+  }
+  const carried = g.artifacts.filter((artifact) => artifact.carriedBy === av.id);
+  for (const artifact of carried) {
+    if (prevCell) prevCell.artifacts = prevCell.artifacts.filter((entry) => entry.id !== artifact.id);
+    artifact.x = x;
+    artifact.y = y;
+    artifact.region = 'surface';
+    handleArtifactRegionChange(g, artifact);
+  }
+  if (carried.length > 0) refreshUnitArtifactPassives(g, av);
+  const advRuntime: AdventureRuntime | undefined = (g as any)._adventure;
+  if (advRuntime?.enabled && advRuntime.scenario) {
+    const tile = advRuntime.scenario.tiles[advKey(x, y)];
+    if (tile) {
+      tile.fog = false;
+      tile.revealed = true;
+      handleAdventureTileEntry(g, x, y, tile, [av]);
+    }
+  }
+}
+
+function handleAdventureAvatarRespawn(g: Game, av: Avatar): boolean {
+  const pid = av.player as PlayerId;
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  if (!adv?.enabled || !adv.scenario) return false;
+  if (isAdventureEnemyController(g, pid)) return false;
+  if (isCpuPlayer(g, pid)) return false;
+  const respawn = findAdventureRespawnTile(adv.scenario, pid) ?? findAdventureStartTile(adv.scenario);
+  if (!respawn || !inside(g, respawn.x, respawn.y)) return false;
+
+  const releasedClaims = releaseAdventureClaimsForPlayer(g, pid, {
+    seatId: pid === 1 ? adventureEntitySeatId(av) : null,
+  });
+  const droppedNames = dropAdventureEquippedCardsAtAvatarTile(g, pid, av);
+  setAdventureProtectedDDForAvatar(g, av, false);
+  delete av.deathsDoor;
+  delete (av as any)._deathDoorTurn;
+  av.life = 5;
+  teleportAdventureAvatarToRespawn(g, av, respawn.x, respawn.y);
+  const claimLabel =
+    releasedClaims.length > 0
+      ? ` Their ${releasedClaims.length} claimed site${releasedClaims.length === 1 ? '' : 's'} become unclaimed.`
+      : '';
+  const droppedLabel =
+    droppedNames.length > 0
+      ? ` They drop ${droppedNames.join(', ')}.`
+      : '';
+  g.log.unshift(
+    `[Adventure] ${av.name} is defeated and respawns at ${tileLabel(g, respawn.x, respawn.y)} with 5 life.${claimLabel}${droppedLabel}`
+  );
+  return true;
+}
+
 function enterDeathsDoor(g: Game, av: Avatar, logMessage?: string): void {
+  if (handleAdventureAvatarRespawn(g, av)) return;
   if (av.deathsDoor) return;
   av.deathsDoor = true;
-  g.protectedDD[av.player] = true;
+  setAdventureProtectedDDForAvatar(g, av, true);
   (av as any)._deathDoorTurn = g.turnNumber;
   g.log.unshift(logMessage ?? `${av.name} is at Death's Door (life=0).`);
   void uiAlert({
@@ -16576,7 +19738,7 @@ function applyAvatarDamage(g: Game, av: Avatar, dmg: number, opts?: DamageOpts) 
     const prevLife = av.life
     av.life = Math.max(0, av.life - dmg)
     if (av.life < prevLife) {
-      markLifeLostThisTurn(g, av.player as PlayerId);
+      markAdventureLifeLostForAvatar(g, av);
       const sourceLabel = opts?.sourceUnit?.name
         ? `${opts.sourceUnit.name}${
             optsIndicateStrike(opts)
@@ -16613,9 +19775,11 @@ function applyAvatarDamage(g: Game, av: Avatar, dmg: number, opts?: DamageOpts) 
   } else {
     if (activeKoscheiEggForPid(g, av.player as PlayerId)) {
       g.log.unshift(`Koschei's Egg shields ${av.name} from the death blow.`);
-    } else if (!g.protectedDD[av.player]) {
-      g.winner = av.player === 1 ? 2 : 1
-      g.log.unshift(`${av.name} suffers a Death Blow — Player ${g.winner} wins!`)
+    } else if (!adventureProtectedDDForAvatar(g, av)) {
+      const winner = (av.player === 1 ? 2 : 1) as PlayerId
+      if (setWinner(g, winner, 'avatar-defeated')) {
+        g.log.unshift(`${av.name} suffers a Death Blow — Player ${winner} wins!`)
+      }
     }
   }
   if (dmg > 0 && opts?.sourceUnit && !opts?.redirected) {
@@ -16785,12 +19949,19 @@ function lifeLossAvatarFromSiege(g: Game, site: Site, amount: number, sourcePid?
   const controller = site.controller as PlayerId | null
   if (!controller || amount <= 0) return
   if (mortalSoilPreventsSiege(g, site, amount)) return;
-  const av = g.avatars[controller]
+  let av = g.avatars[controller]
+  if (controller === 1 && (g as any)._adventure?.enabled && !isAdventureEnemyController(g, controller)) {
+    const pos = findSiteCoords(g, site);
+    const seatId = pos ? adventureSeatClaimantAt(g, pos.x, pos.y) : null;
+    if (seatId != null) {
+      av = findAdventurePartySeat(g, seatId)?.avatar ?? av;
+    }
+  }
   if (!av) return
   if (av.life > 0) {
     const prevLife = av.life
     av.life = Math.max(0, av.life - amount)
-    if (av.life < prevLife) markLifeLostThisTurn(g, controller);
+    if (av.life < prevLife) markAdventureLifeLostForAvatar(g, av);
     if (av.life === 0 && prevLife > 0) {
       enterDeathsDoor(g, av);
     }
@@ -16993,7 +20164,7 @@ function neighborsFor(u: Unit, g: Game): { x: number; y: number; region: Region 
       return [] as Array<{x:number;y:number;region:Region}>;
     }
     const allowDiagFromPass = !ignoresSites && pos.region === 'surface' && atCell.site?.name === 'Mountain Pass';
-    const isAirborneHere = (airborne && pos.region === 'surface') || adventureActive;
+    const isAirborneHere = airborne && pos.region === 'surface';
 
     let baseDirs: Array<[number, number]> = [[1,0],[-1,0],[0,1],[0,-1]];
     let diagDirs: Array<[number, number]> = [[1,1],[1,-1],[-1,1],[-1,-1]];
@@ -17194,9 +20365,13 @@ function neighborsFor(u: Unit, g: Game): { x: number; y: number; region: Region 
   }
 
   const resultKeys = new Set<string>([...out, ...special]);
+  const restrictedTileKeys = adventureAllowedTileKeySetForUnit(u);
   return Array.from(resultKeys).map(k => {
     const [sx,sy,sr] = k.split(',');
     return { x: +sx, y: +sy, region: sr as Region };
+  }).filter((dest) => {
+    if (!restrictedTileKeys || restrictedTileKeys.size === 0) return true;
+    return restrictedTileKeys.has(adventureCoordKey(dest.x, dest.y));
   });
 }
 
@@ -18696,6 +21871,8 @@ provideSpellHostHelpers({
     source: payload.source as FxEventSource | undefined,
   }),
   refreshUnitArtifactPassives,
+  resolveAdventureTargetSite: (g, pid, x, y, materialize) =>
+    adventureRevealedSiteAt(g as Game, (pid ?? 1) as PlayerId, x, y, materialize === true),
 });
 installGeneratedSpells();
 
@@ -24915,6 +28092,7 @@ type LocalStartParams = {
     startTile: { x: number; y: number }
     known: Card[]
     equipped: Card[]
+    seats?: AdventureSeatStartSetup[]
   }
 }
 
@@ -24953,20 +28131,23 @@ function startGameWithConfig(
     skipOpeningDraws?: boolean;
     skipMulligan?: boolean;
     shuffleDecks?: boolean;
+    skipAvatarDeckValidation?: boolean;
   },
 ): Game {
-  for (const pid of [1, 2] as PlayerId[]) {
-    const avCard = setup.avatars[pid]?.card;
-    if (avCard?.name === 'Pathfinder') {
-      const dupes = pathfinderAtlasDuplicates(setup.decks[pid]);
-      if (dupes.length > 0) {
-        throw new Error(`Pathfinder requires a singleton atlas (duplicates found: ${dupes.join(', ')})`);
+  if (!opts?.skipAvatarDeckValidation) {
+    for (const pid of [1, 2] as PlayerId[]) {
+      const avCard = setup.avatars[pid]?.card;
+      if (avCard?.name === 'Pathfinder') {
+        const dupes = pathfinderAtlasDuplicates(setup.decks[pid]);
+        if (dupes.length > 0) {
+          throw new Error(`Pathfinder requires a singleton atlas (duplicates found: ${dupes.join(', ')})`);
+        }
       }
-    }
-    if (avCard?.name === 'Duplicator') {
-      const issues = duplicatorDeckIssues(setup.decks[pid]);
-      if (issues.length > 0) {
-        throw new Error(`Duplicator requires matching pairs of Unique cards:\n- ${issues.join('\n- ')}`);
+      if (avCard?.name === 'Duplicator') {
+        const issues = duplicatorDeckIssues(setup.decks[pid]);
+        if (issues.length > 0) {
+          throw new Error(`Duplicator requires matching pairs of Unique cards:\n- ${issues.join('\n- ')}`);
+        }
       }
     }
   }
@@ -25238,8 +28419,10 @@ function draw(g: Game, pid: PlayerId, which: 'atlas' | 'spells', n = 1) {
         g.log?.unshift?.(`Adventure: Player ${pid} attempted to draw from an empty ${which} deck.`);
         continue;
       }
-      g.winner = pid === 1 ? 2 : 1;
-      g.log.unshift(`Player ${pid} tried to draw from empty ${which} — they lose.`);
+      const winner = (pid === 1 ? 2 : 1) as PlayerId;
+      if (setWinner(g, winner, 'alternate-win')) {
+        g.log.unshift(`Player ${pid} tried to draw from empty ${which} — they lose.`);
+      }
       return;
     }
     const adventureActive = Boolean((g as any)._adventure?.enabled || g.soloMode);
@@ -25484,8 +28667,10 @@ function beginTurn(g: Game) {
       const count = Math.max(0, (egg as any)._koscheiTurnCount ?? 0) + 1;
       (egg as any)._koscheiTurnCount = count;
       if (!g.winner && count >= 3) {
-        g.winner = pid === 1 ? 2 : 1;
-        g.log.unshift(`Koschei's Egg cracks after three turns — Player ${g.winner} wins!`);
+        const winner = (pid === 1 ? 2 : 1) as PlayerId;
+        if (setWinner(g, winner, 'alternate-win')) {
+          g.log.unshift(`Koschei's Egg cracks after three turns — Player ${winner} wins!`);
+        }
         return;
       }
     }
@@ -25502,7 +28687,13 @@ function beginTurn(g: Game) {
       skipSet.delete(pid);
       g.log.unshift(`Player ${pid} skips their turn.`);
       g.turnNumber += 1;
-      g.turn = pid === 1 ? 2 : 1;
+      const adventureAdvance = computeAdventureTurnAdvance(g, pid);
+      const nextPid = adventureAdvance?.nextPid ?? ((pid === 1 ? 2 : 1) as PlayerId);
+      if (advanceAdventureCampaignClock(g, pid, nextPid)) return;
+      if (adventureAdvance?.nextSeatId != null) {
+        bindAdventureSeatToFriendlyPlayer(g, adventureAdvance.nextSeatId);
+      }
+      g.turn = nextPid;
       g.phase = 'Start';
       beginTurn(g);
       return;
@@ -25842,7 +29033,7 @@ function beginTurn(g: Game) {
   for (let y = 0; y < g.height; y++) for (let x = 0; x < g.width; x++) {
     const cell = cellOf(g, x, y)
     for (const u of cell.units) {
-      if (u.player === pid) {
+      if (u.player === pid && adventureSeatMayActThisTurn(g, u, pid)) {
         if (u.kind !== 'Avatar' && /^Màzuj Ifrit$/i.test(u.name ?? '')) {
           const av = g.avatars[pid];
           if (av) {
@@ -26001,10 +29192,12 @@ function beginTurn(g: Game) {
       g.log.unshift(`Bridge Troll repays ${amount} mana to P${pid}.`);
     }
   }
-  g.phase = g.soloMode ? 'Main' : 'Start'
+  const adventureTurn = Boolean((g as any)._adventure?.enabled);
+  g.phase = (g.soloMode || adventureTurn) ? 'Main' : 'Start'
 
   const openingTurnFirstPlayer =
     !g.soloMode &&
+    !adventureTurn &&
     g.turn === 1 &&
     g.log.some(s => s.includes('Opening hands')) &&
     !g.log.some(s => s.includes('First turn draw skipped'))
@@ -28248,12 +31441,17 @@ function endTurn(g: Game) {
     return;
   }
   const currentPid = g.turn
+  const adventurePersistentWounds = Boolean((g as any)?._adventure?.enabled);
   if ((g as any)._pendingMoveMode?.pid === currentPid) delete (g as any)._pendingMoveMode;
   g.phase = 'End'
   for (let y = 0; y < g.height; y++) for (let x = 0; x < g.width; x++) {
     const cell = cellOf(g, x, y)
     for (const u of cell.units) {
-      if (u.kind !== 'Avatar') { const t = u as Token; t.damage = 0; t.summonedThisTurn = false }
+      if (u.kind !== 'Avatar') {
+        const t = u as Token;
+        if (!adventurePersistentWounds) t.damage = 0;
+        t.summonedThisTurn = false;
+      }
       (u as any)._tempPowerBonus = 0;
       delete (u as any)._merlinStaffBonus;
       if ((u as any)._tempLethal) delete (u as any)._tempLethal;
@@ -28394,7 +31592,13 @@ function endTurn(g: Game) {
     beginTurn(g);
     return;
   }
-  g.turn = currentPid === 1 ? 2 : 1
+  const adventureAdvance = computeAdventureTurnAdvance(g, currentPid);
+  const nextPid = adventureAdvance?.nextPid ?? ((currentPid === 1 ? 2 : 1) as PlayerId)
+  if (advanceAdventureCampaignClock(g, currentPid, nextPid)) return
+  if (adventureAdvance?.nextSeatId != null) {
+    bindAdventureSeatToFriendlyPlayer(g, adventureAdvance.nextSeatId);
+  }
+  g.turn = nextPid
   g.phase = 'Start'
   if ((g as any)._candlemasDeathriteTriggered) delete (g as any)._candlemasDeathriteTriggered
   beginTurn(g)
@@ -28455,6 +31659,44 @@ function cancelPendingSiteMode(
   delete (g as any)._pendingSiteMode;
   return true;
 }
+
+function clearPendingHandBoardActionForPlayer(
+  g: Game,
+  pid: PlayerId,
+  opts?: { preserve?: 'site' | 'unit' | 'play' },
+): boolean {
+  const anyG = g as any;
+  let cleared = false;
+  if (opts?.preserve !== 'site') {
+    const pendingSite = anyG._pendingSiteMode as { pid?: PlayerId } | undefined;
+    if (pendingSite?.pid === pid && cancelPendingSiteMode(g, { refundTap: true })) {
+      cleared = true;
+    }
+  }
+  if (opts?.preserve !== 'unit' && anyG._pendingUnitMode?.pid === pid) {
+    delete anyG._pendingUnitMode;
+    cleared = true;
+  }
+  if (opts?.preserve !== 'play' && anyG._pendingPlay?.pid === pid) {
+    delete anyG._pendingPlay;
+    cleared = true;
+  }
+  return cleared;
+}
+
+function setPendingUnitBoardAction(
+  g: Game,
+  pending: { pid: PlayerId; cardId: string; region?: Region; source?: 'hand' | 'cemetery' },
+): void {
+  clearPendingHandBoardActionForPlayer(g, pending.pid);
+  (g as any)._pendingUnitMode = pending;
+}
+
+function setPendingPlayBoardAction(g: Game, pending: PendingPlayState): void {
+  clearPendingHandBoardActionForPlayer(g, pending.pid);
+  (g as any)._pendingPlay = pending;
+}
+
 function drawSiteInstead(g: Game, pid: PlayerId) {
   if (!(g as any)._pendingSiteMode || (g as any)._pendingSiteMode.pid !== pid) return
   if (g.firstTurnSiteLock?.[pid]) {
@@ -29464,6 +32706,9 @@ function summonUnitCardAt(
   (token as any)._srcCard = card;
   (token as any)._ownerPid = pid;
   (token as any)._summonSource = opts?.summonSource ?? 'effect';
+  if (pid === 1 && (g as any)._adventure?.enabled) {
+    assignAdventureEntityToSeat(token, activeAdventureSeatId(g));
+  }
   const cell = cellOf(g, x, y);
   cell.units.push(token);
   handleUnitSummoned(g, pid, token, card);
@@ -38476,9 +41721,9 @@ async function maybeUseSirGarethRevealFromHand(
 }
 
 function isCpuPlayer(g: Game, pid: PlayerId): boolean {
-  if (!isCpuMatch(g)) return false;
   const cpuIds = ((g as any)._cpuPlayerIds as PlayerId[] | undefined) ?? [];
-  return cpuIds.includes(pid);
+  if (cpuIds.includes(pid)) return true;
+  return isAdventureEnemyController(g, pid);
 }
 
 async function selectCardDirection(
@@ -39908,6 +43153,7 @@ async function beginCastFromHand(g: Game, pid: PlayerId, cardId: string) {
 	        cancelLabel: 'Spell',
 	      });
 	      if (castAsSpirit) {
+	        clearPendingHandBoardActionForPlayer(g, pid);
 	        animistSummonSpiritFromSpell(g, pid, card as Extract<Card, { kind: 'Spell' }>);
 	        requestGameSync?.();
 	        return;
@@ -39915,17 +43161,18 @@ async function beginCastFromHand(g: Game, pid: PlayerId, cardId: string) {
 	    }
     const exclusiveId = (card as any)._exclusiveToUnitId as string | undefined;
     if (needsClick && code !== 'COMMON_SENSE') {
-      ;(g as any)._pendingPlay = { pid, cardId, source: 'hand', forcedCasterId: exclusiveId }
+      setPendingPlayBoardAction(g, { pid, cardId, source: 'hand', forcedCasterId: exclusiveId })
       if (code === 'LIGHTNING_BOLT') g.log.unshift(`P${pid} prepares Lightning Bolt — click a tile to target.`)
       else if (code === 'EARTHQUAKE') g.log.unshift(`P${pid} prepares Earthquake — click a center tile (3×3 surface).`)
       else g.log.unshift(`P${pid} prepares ${card.name} — click to select a target.`)
       return
     }
+    clearPendingHandBoardActionForPlayer(g, pid);
     await resolveImmediateSpell(g, pid, card as Extract<Card,{kind:'Spell'}>, { source: 'hand', forcedCaster: exclusiveId ? findUnitById(g, exclusiveId) ?? undefined : undefined })
     return
   }
 
-  ;(g as any)._pendingPlay = { pid, cardId }
+  setPendingPlayBoardAction(g, { pid, cardId })
   if (card.kind === 'AuraCard') {
     const shape = auraShapeForCard(card.name);
     const msg =
@@ -39976,10 +43223,11 @@ async function beginCastFromCemetery(g: Game, pid: PlayerId, cardId: string): Pr
     ability?.targeting === 'click-tile' ||
     ability?.targeting === 'click-unit';
   if (needsClick && code !== 'COMMON_SENSE') {
-    ;(g as any)._pendingPlay = { pid, cardId, source: 'cemetery' };
+    setPendingPlayBoardAction(g, { pid, cardId, source: 'cemetery' });
     g.log.unshift(`P${pid} prepares ${card.name} from the cemetery — click to select a target.`);
     return true;
   }
+  clearPendingHandBoardActionForPlayer(g, pid);
   await resolveImmediateSpell(g, pid, card as Extract<Card, { kind: 'Spell' }>, { source: 'cemetery' });
   return true;
 }
@@ -40015,11 +43263,12 @@ async function beginCastFromMorganaHand(g: Game, pid: PlayerId, morgana: Token, 
     ability?.targeting === 'click-unit';
 
   if (needsClick && code !== 'COMMON_SENSE') {
-    ;(g as any)._pendingPlay = { pid, cardId, source: 'morgana', morganaId: (morgana as any).id };
+    setPendingPlayBoardAction(g, { pid, cardId, source: 'morgana', morganaId: (morgana as any).id });
     g.log.unshift(`Morgana le Fay prepares ${card.name} — click to select a target.`);
     return;
   }
 
+  clearPendingHandBoardActionForPlayer(g, pid);
   await resolveImmediateSpell(g, pid, card, { source: 'morgana', morganaId: (morgana as any).id, forcedCaster: morgana });
 }
 
@@ -40165,15 +43414,16 @@ async function beginCastFromAlgorHand(g: Game, pid: PlayerId, artifact: Artifact
       carrying: [],
     };
     if (needsClick && code !== 'COMMON_SENSE') {
-      (g as any)._pendingPlay = {
+      setPendingPlayBoardAction(g, {
         pid,
         cardId,
         source: 'algor',
         algorId: artifact.id,
-      };
+      });
       g.log.unshift(`${label} prepares ${card.name} — click to select a target.`);
       return;
     }
+    clearPendingHandBoardActionForPlayer(g, pid);
     await resolveImmediateSpell(g, pid, card, { source: 'algor', algorId: artifact.id, forcedCaster });
     requestGameSync?.();
     return;
@@ -41708,7 +44958,7 @@ function addCarriedArtifactActions(
             const clone = structuredClone(spellPick);
             clone.id = uid();
             g.handSpells[pidUse].push(clone);
-            (g as any)._pendingPlay = { pid: pidUse, cardId: clone.id, source: 'hand', forcedCasterId: bearerId };
+            setPendingPlayBoardAction(g, { pid: pidUse, cardId: clone.id, source: 'hand', forcedCasterId: bearerId });
             g.log.unshift(`The Malleus Maleficarum empowers ${unit.name ?? 'the bearer'} to cast ${clone.name}.`);
             const tx = (target as any).x as number;
             const ty = (target as any).y as number;
@@ -45028,7 +48278,43 @@ function RadialMenu({
   const centerPoint = anchor ?? { x: typeof window !== 'undefined' ? window.innerWidth / 2 : 0, y: typeof window !== 'undefined' ? window.innerHeight / 2 : 0 };
   const radius = 108;
   const effectiveActions = actions;
-  const others = effectiveActions.filter((a) => (a as any).mode !== 'hand' || kind === 'avatar');
+  const isAdventureRootQuickAction = useCallback((action: RadialAction) => {
+    if (kind !== 'avatar') return false;
+    const label = String(action.label ?? '').trim();
+    return (
+      /^Claim Site$/i.test(label) ||
+      /^Learn Spell\b/i.test(label) ||
+      /^Draw (Spell|Card)\b/i.test(label) ||
+      /^Search Area$/i.test(label)
+    );
+  }, [kind]);
+  const featuredAdventureActions = useMemo(
+    () =>
+      effectiveActions
+        .filter((action) => isAdventureRootQuickAction(action))
+        .map((action) => ({
+          ...action,
+          label: /^Claim Site$/i.test(String(action.label).trim())
+            ? 'Claim'
+            : /^Learn Spell\b/i.test(String(action.label).trim())
+              ? 'Learn'
+              : /^Draw (Spell|Card)\b/i.test(String(action.label).trim())
+                ? 'Draw'
+                : /^Search Area$/i.test(String(action.label).trim())
+                  ? 'Search Area'
+                : action.label,
+        })),
+    [effectiveActions, isAdventureRootQuickAction],
+  );
+  const featuredAdventureActionSet = useMemo(
+    () => new Set(effectiveActions.filter((action) => isAdventureRootQuickAction(action))),
+    [effectiveActions, isAdventureRootQuickAction],
+  );
+  const others = effectiveActions.filter(
+    (a) =>
+      ((a as any).mode !== 'hand' || kind === 'avatar') &&
+      !featuredAdventureActionSet.has(a),
+  );
   const endTurnAction = actions.find((a) => /end turn/i.test(a.label));
   const handAction = actions.find((a) => /\bhand\b/i.test(a.label));
   const isFirstPage = pageStart === 0;
@@ -45075,6 +48361,7 @@ function RadialMenu({
     : showMenu
       ? [...chunk.filter((a) => (a as any).mode !== 'hand'), ...nav]
       : [
+          ...featuredAdventureActions,
           {
             label: 'Main',
             autoClose: false,
@@ -46819,11 +50106,18 @@ export default function App() {
   const tapTrackerRef = useRef<TapSnapshot>({})
   const tapSfxTrackerRef = useRef<TapSnapshot>({})
   const siteTrackerRef = useRef<Map<string, SiteSnapshot>>(new Map())
+  const impactSnapshotRef = useRef<PlayerImpactSnapshot | null>(null)
+  const impactLogHeadRef = useRef<string | null>(null)
+  const adventureDayNoticeRef = useRef<string | null>(null)
+  const adventureStoryIntroRef = useRef<string | null>(null)
+  const asyncNoticeTimersRef = useRef<Record<string, number>>({})
+  const recentAsyncNoticeKeysRef = useRef<Map<string, number>>(new Map())
   const lastSfxLogRef = useRef<string | null>(null)
   const lastFxAudioEventIdRef = useRef(0)
   const audioCtxRef = useRef<AudioContext | null>(null)
   const audioMasterGainRef = useRef<GainNode | null>(null)
-  const [adventureViewportMode, setAdventureViewportMode] = useState<'near' | 'far'>('near');
+  const [adventureViewportMode, setAdventureViewportMode] = useState<AdventureViewportMode>('full');
+  const [asyncNotices, setAsyncNotices] = useState<AsyncNotice[]>([]);
   const [codexOpen, setCodexOpen] = useState(false);
   const [codexEntries, setCodexEntries] = useState<CodexEntry[] | null>(null);
   const [codexSearch, setCodexSearch] = useState('');
@@ -48544,6 +51838,324 @@ export default function App() {
 
   const currentModal = modalQueue[0]
 
+  const clearAsyncNoticeTimers = useCallback(() => {
+    if (typeof window !== 'undefined') {
+      Object.values(asyncNoticeTimersRef.current).forEach((timer) => window.clearTimeout(timer));
+    }
+    asyncNoticeTimersRef.current = {};
+    recentAsyncNoticeKeysRef.current.clear();
+  }, [])
+
+  const dismissAsyncNotice = useCallback((id: string) => {
+    const timer = asyncNoticeTimersRef.current[id];
+    if (timer != null && typeof window !== 'undefined') {
+      window.clearTimeout(timer);
+      delete asyncNoticeTimersRef.current[id];
+    }
+    setAsyncNotices((prev) => prev.filter((entry) => entry.id !== id));
+  }, [])
+
+  const enqueueAsyncNotice = useCallback((
+    title: string,
+    message: string,
+    tone: AsyncNoticeTone = 'info',
+    opts?: { key?: string; durationMs?: number },
+  ) => {
+    const cleaned = String(message ?? '').trim();
+    if (!cleaned) return;
+    const now = Date.now();
+    for (const [key, seenAt] of recentAsyncNoticeKeysRef.current.entries()) {
+      if (now - seenAt > 12000) recentAsyncNoticeKeysRef.current.delete(key);
+    }
+    const signature = opts?.key ?? `${tone}:${title}:${cleaned}`;
+    const seen = recentAsyncNoticeKeysRef.current.get(signature);
+    if (seen != null && now - seen < 1400) return;
+    recentAsyncNoticeKeysRef.current.set(signature, now);
+    const notice: AsyncNotice = { id: uid(), title, message: cleaned, tone };
+    setAsyncNotices((prev) => [notice, ...prev].slice(0, 5));
+    if (typeof window !== 'undefined') {
+      asyncNoticeTimersRef.current[notice.id] = window.setTimeout(() => {
+        setAsyncNotices((prev) => prev.filter((entry) => entry.id !== notice.id));
+        delete asyncNoticeTimersRef.current[notice.id];
+      }, opts?.durationMs ?? 5200);
+    }
+  }, [])
+
+  useEffect(() => () => {
+    clearAsyncNoticeTimers();
+  }, [clearAsyncNoticeTimers])
+
+  useEffect(() => {
+    if (screen === 'playing') return;
+    impactSnapshotRef.current = null;
+    impactLogHeadRef.current = null;
+    adventureDayNoticeRef.current = null;
+    adventureStoryIntroRef.current = null;
+    clearAsyncNoticeTimers();
+    setAsyncNotices([]);
+  }, [clearAsyncNoticeTimers, screen])
+
+  useEffect(() => {
+    const cpuPlayers = (matchConfig?.cpuPlayers ?? ((game as any)?._cpuPlayerIds as PlayerId[] | undefined) ?? []);
+    const mpSpectator = !!mpSession && mpSession.status === 'inGame' && mpSession.role === 'spectator';
+    const localPid: PlayerId | null = (() => {
+      if (!game) return null;
+      const currentPid = game.turn as PlayerId;
+      if (mpSpectator) return 1;
+      if (mpSession && mpSession.role !== 'spectator' && mpSession.localPid) return mpSession.localPid as PlayerId;
+      const humanPids = ([1, 2] as PlayerId[]).filter((pid) => !cpuPlayers.includes(pid));
+      if (humanPids.length === 1) return humanPids[0];
+      if (!mpSession && matchConfig?.opponent === 'cpu') return 1;
+      return currentPid;
+    })();
+
+    if (screen !== 'playing' || !game || mpSpectator || localPid == null || isCpuPlayer(game, localPid)) {
+      impactSnapshotRef.current = null;
+      impactLogHeadRef.current = null;
+      return;
+    }
+    const nextSnapshot = collectPlayerImpactSnapshot(game, localPid);
+    const previousSnapshot = impactSnapshotRef.current;
+    const previousHead = impactLogHeadRef.current;
+    const logDelta = extractPrependedLogEntries(game.log ?? [], previousHead);
+
+    if (!previousSnapshot || previousSnapshot.pid !== localPid || logDelta.reset) {
+      if (logDelta.reset) {
+        clearAsyncNoticeTimers();
+        setAsyncNotices([]);
+      }
+      impactSnapshotRef.current = nextSnapshot;
+      impactLogHeadRef.current = game.log?.[0] ?? null;
+      return;
+    }
+
+    const newLogs = logDelta.entries;
+    const usedLogs = new Set<string>();
+    const localAvatarName = nextSnapshot.avatarName || previousSnapshot.avatarName || `Player ${localPid}`;
+    const localAvatarNameLower = localAvatarName.toLowerCase();
+    const localUnitNames = new Set<string>();
+    for (const unit of previousSnapshot.units.values()) localUnitNames.add(unit.name.toLowerCase());
+    for (const unit of nextSnapshot.units.values()) localUnitNames.add(unit.name.toLowerCase());
+    const localSiteNames = new Set<string>();
+    for (const site of previousSnapshot.sites.values()) localSiteNames.add(site.name.toLowerCase());
+    for (const site of nextSnapshot.sites.values()) localSiteNames.add(site.name.toLowerCase());
+    const impactLines = newLogs.map((line) => formatTileText(game, line));
+    const takeMatchingLog = (matcher: (lower: string, raw: string) => boolean): string | null => {
+      for (let i = 0; i < newLogs.length; i += 1) {
+        const raw = newLogs[i];
+        if (usedLogs.has(raw)) continue;
+        const lower = raw.toLowerCase();
+        if (!matcher(lower, raw)) continue;
+        usedLogs.add(raw);
+        return impactLines[i] ?? raw;
+      }
+      return null;
+    };
+    const enemyWinner = localPid === 1 ? (2 as PlayerId) : (1 as PlayerId);
+
+    const avatarLifeLost = Math.max(0, previousSnapshot.avatarLife - nextSnapshot.avatarLife);
+    if (avatarLifeLost > 0) {
+      const siteNameList = Array.from(localSiteNames);
+      const message = takeMatchingLog((lower) => {
+        if (!/(lose|loses|takes|punishes|death's door|death blow|sieges)/i.test(lower)) return false;
+        if (localAvatarNameLower && lower.includes(localAvatarNameLower)) return true;
+        if (lower.includes(`p${localPid}`) && /(lose|loses|takes|punishes)/i.test(lower)) return true;
+        return siteNameList.some((name) => lower.includes(name) && /(controller loses|sieges|shatters)/i.test(lower));
+      }) ?? `${localAvatarName} loses ${avatarLifeLost} life.`;
+      enqueueAsyncNotice('Life Lost', message, 'danger', {
+        key: `life:${localPid}:${nextSnapshot.avatarLife}:${message}`,
+        durationMs: 6200,
+      });
+    }
+
+    if (!previousSnapshot.avatarDeathsDoor && nextSnapshot.avatarDeathsDoor) {
+      const message = takeMatchingLog((lower) =>
+        lower.includes(localAvatarNameLower) && /death's door/i.test(lower)
+      ) ?? `${localAvatarName} is at Death's Door.`;
+      enqueueAsyncNotice("Death's Door", message, 'danger', {
+        key: `death-door:${localPid}:${message}`,
+        durationMs: 7600,
+      });
+    }
+
+    nextSnapshot.units.forEach((nextUnit, id) => {
+      const prevUnit = previousSnapshot.units.get(id);
+      if (!prevUnit) return;
+      const damageTaken = Math.max(0, nextUnit.damage - prevUnit.damage);
+      if (damageTaken <= 0) return;
+      const unitNameLower = nextUnit.name.toLowerCase();
+      const message = takeMatchingLog((lower) =>
+        lower.includes(unitNameLower) && /(takes|deals|damage|strike|attacks|burns|lashes)/i.test(lower)
+      ) ?? `${nextUnit.name} takes ${damageTaken} damage.`;
+      enqueueAsyncNotice('Unit Hit', message, 'warning', {
+        key: `unit-hit:${id}:${nextUnit.damage}:${message}`,
+      });
+    });
+
+    previousSnapshot.units.forEach((prevUnit, id) => {
+      if (nextSnapshot.units.has(id)) return;
+      const unitNameLower = prevUnit.name.toLowerCase();
+      const message = takeMatchingLog((lower) =>
+        lower.includes(unitNameLower) && /(destroyed|banish|bury|buries|submerge|submerges|returns|death blow|drag|drags|leave)/i.test(lower)
+      ) ?? `${prevUnit.name} is removed from the realm.`;
+      enqueueAsyncNotice('Unit Lost', message, 'danger', {
+        key: `unit-lost:${id}:${message}`,
+        durationMs: 6200,
+      });
+    });
+
+    previousSnapshot.sites.forEach((prevSite, key) => {
+      if (nextSnapshot.sites.has(key)) return;
+      const siteNameLower = prevSite.name.toLowerCase();
+      const message = takeMatchingLog((lower) =>
+        lower.includes(siteNameLower) && /(sieges|shatters|destroyed|rubble|claim|claimed|control)/i.test(lower)
+      ) ?? `${prevSite.name} is no longer under your control.`;
+      enqueueAsyncNotice('Site Threatened', message, 'warning', {
+        key: `site-lost:${key}:${message}`,
+        durationMs: 6200,
+      });
+    });
+
+    for (let i = 0; i < newLogs.length; i += 1) {
+      const raw = newLogs[i];
+      if (usedLogs.has(raw)) continue;
+      const lower = raw.toLowerCase();
+      if (/\battacks\b/.test(lower)) {
+        const targetsLocal =
+          (localAvatarNameLower && lower.includes(localAvatarNameLower)) ||
+          Array.from(localUnitNames).some((name) => !!name && lower.includes(name));
+        if (targetsLocal) {
+          usedLogs.add(raw);
+          enqueueAsyncNotice('Under Attack', impactLines[i] ?? raw, 'warning', {
+            key: `attack:${raw}`,
+          });
+          continue;
+        }
+      }
+      if (/\bsieges\b/.test(lower) || /\bcontroller loses\b/.test(lower)) {
+        const targetsLocalSite =
+          Array.from(localSiteNames).some((name) => !!name && lower.includes(name)) ||
+          (lower.includes(`p${localPid}`) && /controller loses/i.test(lower));
+        if (targetsLocalSite) {
+          usedLogs.add(raw);
+          enqueueAsyncNotice('Site Under Siege', impactLines[i] ?? raw, 'warning', {
+            key: `siege:${raw}`,
+          });
+          continue;
+        }
+      }
+      if (/(banish|bury|buries|submerge|submerges|drag|drags|destroyed|shatters|silence|silences|transforms)/i.test(lower)) {
+        const touchesLocal =
+          (localAvatarNameLower && lower.includes(localAvatarNameLower)) ||
+          Array.from(localUnitNames).some((name) => !!name && lower.includes(name)) ||
+          Array.from(localSiteNames).some((name) => !!name && lower.includes(name));
+        if (touchesLocal) {
+          usedLogs.add(raw);
+          enqueueAsyncNotice('Effect on Your Forces', impactLines[i] ?? raw, 'warning', {
+            key: `effect:${raw}`,
+          });
+        }
+      }
+    }
+
+    if (previousSnapshot.winner == null && nextSnapshot.winner === enemyWinner) {
+      enqueueAsyncNotice('Defeat', `${localAvatarName} falls. Player ${enemyWinner} wins.`, 'danger', {
+        key: `defeat:${enemyWinner}:${game.turnNumber}`,
+        durationMs: 7600,
+      });
+    } else if (previousSnapshot.winner == null && nextSnapshot.winner === localPid) {
+      enqueueAsyncNotice('Victory', `Player ${localPid} wins.`, 'info', {
+        key: `victory:${localPid}:${game.turnNumber}`,
+        durationMs: 7600,
+      });
+    }
+
+    impactSnapshotRef.current = nextSnapshot;
+    impactLogHeadRef.current = game.log?.[0] ?? null;
+  }, [
+    clearAsyncNoticeTimers,
+    enqueueAsyncNotice,
+    game,
+    matchConfig?.cpuPlayers,
+    matchConfig?.opponent,
+    mpSession,
+    screen,
+  ])
+
+  useEffect(() => {
+    if (screen !== 'playing' || !game || !!(game as any)?.winner) return;
+    const adv: AdventureRuntime | undefined = (game as any)?._adventure;
+    if (!adv?.enabled) return;
+    if (adventureScenarioPresetId(game, adv) !== 'hunt-void-lord-spellslinger') return;
+    const mpSpectator = !!mpSession && mpSession.status === 'inGame' && mpSession.role === 'spectator';
+    if (mpSpectator) return;
+    const story = ensureHuntVoidLordStoryRuntime(adv);
+    if (!story) return;
+    const introKey = `hunt-void-lord:${game.avatars[1]?.id ?? 'p1'}:${adv.scenario?.label ?? 'scenario'}`;
+    if (adventureStoryIntroRef.current === introKey || story.chapterIntroShown) return;
+    adventureStoryIntroRef.current = introKey;
+    const nextGame = structuredClone(game);
+    const nextAdv: AdventureRuntime | undefined = (nextGame as any)?._adventure;
+    const nextStory = nextAdv ? ensureHuntVoidLordStoryRuntime(nextAdv) : null;
+    if (!nextStory || nextStory.chapterIntroShown) return;
+    nextStory.chapterIntroShown = true;
+    gameRef.current = nextGame;
+    setGame(nextGame);
+    void uiAlert({
+      title: 'Doomsday Prophet',
+      message: huntVoidLordProphetDialogueMessage(),
+      acknowledgeLabel: 'Continue',
+    });
+  }, [game, mpSession, screen]);
+
+  useEffect(() => {
+    if (screen !== 'playing' || !game || !!(game as any)?.winner) return;
+    const adv: AdventureRuntime | undefined = (game as any)?._adventure;
+    if (!adv?.enabled) return;
+    const currentPid = game.turn as PlayerId;
+    const cpuPlayers = (matchConfig?.cpuPlayers ?? ((game as any)?._cpuPlayerIds as PlayerId[] | undefined) ?? []);
+    const mpSpectator = !!mpSession && mpSession.status === 'inGame' && mpSession.role === 'spectator';
+    if (mpSpectator || cpuPlayers.includes(currentPid) || isAdventureEnemyController(game, currentPid)) return;
+    if (
+      mpSession &&
+      (mpSession.status !== 'inGame' || mpSession.role === 'spectator' || mpSession.localPid !== currentPid)
+    ) {
+      return;
+    }
+    const dayStatus = describeAdventureCampaignDay(
+      adv.campaign?.day ?? 1,
+      adv.campaign?.maxDays ?? adv.scenario?.campaign?.maxDays ?? null,
+    );
+    const activeSeatId = adv.party?.seats && adv.party.seats.length > 1
+      ? normalizeAdventureSeatId(adv.party.activeSeatId ?? currentPid)
+      : null;
+    const popupTitle = activeSeatId != null
+      ? `${dayStatus.popupTitle} — Player ${activeSeatId}`
+      : dayStatus.popupTitle;
+    const popupMessage = activeSeatId != null
+      ? `Player ${activeSeatId} begins their turn.\n${dayStatus.popupMessage}`
+      : dayStatus.popupMessage;
+    const avatarTurnId = game.avatars[currentPid]?.id ?? `p${currentPid}`;
+    const noticeKey = `${avatarTurnId}:${game.turnNumber}:${currentPid}:${dayStatus.day}:${dayStatus.maxDays ?? 'none'}`;
+    if (adventureDayNoticeRef.current === noticeKey) return;
+    adventureDayNoticeRef.current = noticeKey;
+    enqueueAsyncNotice(
+      popupTitle,
+      popupMessage,
+      dayStatus.finalDay ? 'warning' : 'info',
+      {
+        key: `adventure-day:${noticeKey}`,
+        durationMs: dayStatus.finalDay ? 7600 : 6200,
+      },
+    );
+  }, [
+    enqueueAsyncNotice,
+    game,
+    matchConfig?.cpuPlayers,
+    mpSession,
+    screen,
+  ]);
+
   const captureDrawPromptSnapshot = useCallback((state: Game | null, pid?: PlayerId): string | null => {
     if (!state) return null;
     const playerId = (pid ?? (state.turn as PlayerId)) as PlayerId;
@@ -49228,20 +52840,32 @@ export default function App() {
       await new Promise<void>((resolve) => setTimeout(resolve, 1000));
       if (cancelled) return;
 
-      const { state: nextState, action } = cpu.takeOneAction(state);
       const workingGame = structuredClone(baseGame) as Game;
       let aiSeed = state;
       let progressed = false;
+      let scenarioProgressed = false;
+      const adventureEnemyTurn = isAdventureEnemyController(workingGame, current);
 
-      if (action) {
-        progressed = await applyCpuActionToGame(workingGame, action, current);
-        if (progressed) aiSeed = nextState;
-      } else if (nextState !== state) {
-        aiSeed = nextState;
+      if (adventureEnemyTurn) {
+        const beforeScenario = cpuGameDigest(workingGame);
+        await processAdventureScenarioEnemyTurn(workingGame, current);
+        scenarioProgressed = cpuGameDigest(workingGame) !== beforeScenario;
+        progressed = scenarioProgressed;
       }
 
-      if (!progressed) {
-        progressed = await applyCpuFailsafeAction(workingGame, current);
+      if (!adventureEnemyTurn) {
+        const { state: nextState, action } = cpu.takeOneAction(state);
+        if (action) {
+          progressed = await applyCpuActionToGame(workingGame, action, current);
+          if (progressed) aiSeed = nextState;
+        } else if (nextState !== state) {
+          aiSeed = nextState;
+        }
+      }
+
+      if (!progressed || adventureEnemyTurn) {
+        const fallbackProgressed = await applyCpuFailsafeAction(workingGame, current);
+        progressed = fallbackProgressed || progressed;
       }
 
       if (!progressed) {
@@ -49252,6 +52876,11 @@ export default function App() {
 
       if (cancelled) return;
 
+      try {
+        applyAdventureFogAndTriggers(workingGame);
+      } catch (err) {
+        console.error('Adventure fog sync failed', err);
+      }
       const updatedAi = toAiState(workingGame, aiSeed);
       gameRef.current = workingGame;
       setGame(structuredClone(workingGame));
@@ -49364,8 +52993,9 @@ export default function App() {
                 ? {
                     boardSize: params.adventure.scenario.size,
                     startPos: params.adventure.startTile,
-                    solo: true,
                     skipOpeningDraws: true,
+                    skipMulligan: true,
+                    skipAvatarDeckValidation: true,
                   }
                 : undefined;
               const isTest = params.mode === 'test';
@@ -49400,7 +53030,6 @@ export default function App() {
                 tutorialStart(g);
                 setTutorialPanelPos({ x: 12, y: 88 });
               }
-              initialStateRef.current = structuredClone(g);
               setMatchConfig({
                 opponent: effectiveOpponent,
                 cpuProfileId: params.cpuProfileId,
@@ -49429,19 +53058,46 @@ export default function App() {
                   scenario: clonedScenario,
                   inventory: { 1: [], 2: [] },
                   claimedSites: {},
+                  campaign: buildAdventureCampaignRuntime(clonedScenario.campaign, params.adventure.coopPlayers),
+                  quickActions: {},
                 };
                 (g as any)._adventure = adv;
+                if (g.phase === 'Start') {
+                  g.phase = 'Main';
+                  enforceTvinnaxBerserkers(g, g.turn as PlayerId);
+                }
+                const hostileSeatAvatar = g.avatars[2];
+                if (hostileSeatAvatar) {
+                  const seatCell = inside(g, hostileSeatAvatar.x, hostileSeatAvatar.y)
+                    ? g.board[hostileSeatAvatar.y][hostileSeatAvatar.x]
+                    : null;
+                  if (seatCell) {
+                    seatCell.units = seatCell.units.filter((unit) => unit.id !== hostileSeatAvatar.id);
+                  }
+                  hostileSeatAvatar.region = 'void';
+                  (hostileSeatAvatar as any).inactive = true;
+                }
                 primeAdventureStartingTile(g, adv);
+                const adventureSeats = params.adventure.seats && params.adventure.seats.length > 0
+                  ? params.adventure.seats
+                  : [{
+                      seatId: 1 as AdventureSeatPid,
+                      avatar: structuredClone((((g.avatars[1] as any)?._srcCard as Extract<Card, { kind: 'Avatar' }> | undefined) ?? params.setup.avatars[1].card)),
+                      known: params.adventure.known.map(card => structuredClone(card)),
+                      equipped: params.adventure.equipped.map(card => structuredClone(card)),
+                    }];
+                initializeAdventurePartyRuntime(g, adv, adventureSeats);
                 g.log?.unshift?.(`[Adventure] ${clonedScenario.label} prepared (${clonedScenario.size.w}×${clonedScenario.size.h}).`);
+                g.log?.unshift?.(
+                  `[Adventure] Day 1 begins${adv.campaign?.maxDays != null ? ` — defeat the enemy within ${adv.campaign.maxDays} day${adv.campaign.maxDays === 1 ? '' : 's'}.` : '.'}`
+                );
+                processAdventureScenarioDayStart(g);
                 applyAdventureFogAndTriggers(g);
-                const knownDeck = params.adventure.known.map(card => newCardInstance(card));
-                shuffleInPlaceMutable(knownDeck);
-                g.decks[1].spellbook = knownDeck;
-                const equipped = params.adventure.equipped.map(card => newCardInstance(card));
-                g.handSpells[1] = equipped;
-                g.log?.unshift?.(`[Adventure] Equipped spells readied: ${equipped.map(card => card.name).join(', ') || 'None'}.`);
+                const activeEquipped = g.handSpells[1] ?? [];
+                g.log?.unshift?.(`[Adventure] Equipped spells readied: ${activeEquipped.map(card => card.name).join(', ') || 'None'}.`);
                 requestGameSync?.();
               }
+              initialStateRef.current = structuredClone(g);
               if (cpuPlayers.length > 0) {
               setAiState(toAiState(g))
             } else {
@@ -49535,7 +53191,10 @@ export default function App() {
 const createMovementAction = (unit: Unit, pidFor: PlayerId) => {
   if (!game) return null;
   const adventureActive = Boolean((game as any)?._adventure?.enabled);
-  const isMyTurn = game.turn === pidFor && (game.phase === 'Main' || adventureActive);
+  const isMyTurn =
+    game.turn === pidFor &&
+    (game.phase === 'Main' || adventureActive) &&
+    adventureSeatMayActThisTurn(game, unit, pidFor);
   if (!isMyTurn) return null;
   if (unit.kind !== 'Avatar' && /^Hyperparasite$/i.test(unit.name ?? '')) {
     const carried = haastCarriedMinions(unit as Token);
@@ -49807,16 +53466,26 @@ const createMovementAction = (unit: Unit, pidFor: PlayerId) => {
 const buildAvatarActions = (pidFor: PlayerId) => {
   const av = game!.avatars[pidFor];
   const adventureActive = Boolean((game as any)?._adventure?.enabled);
-  const isMyTurn = game!.turn === pidFor && (game!.phase === 'Main' || adventureActive);
+  const isMyTurn =
+    game!.turn === pidFor &&
+    (game!.phase === 'Main' || adventureActive) &&
+    adventureSeatMayActThisTurn(game!, av, pidFor);
   const ability = getAvatarAbility(av.name);
   const avatarTemplate = getCardTemplateByName(av.name);
   const avatarSpecialText = (avatarTemplate?.text ?? '').trim();
   const hasSpecial = typeof ability?.tapSecondary === 'function';
   const acts: Array<{ label: string; onClick: () => void; disabled?: boolean; title?: string }> = [];
 
+  if (!isMyTurn && adventureActive && pidFor === 1 && !adventureSeatMayActThisTurn(game!, av, pidFor)) {
+    return acts;
+  }
+
   const handSites = game!.handAtlas[pidFor] ?? [];
   const pendingShoot = (game as any)._pendingUnitShoot as { pid: PlayerId; unitId: string } | undefined;
   const firstTurnLock = isMyTurn && !!game!.firstTurnSiteLock?.[pidFor];
+  const adventureSeatId = adventureActive && pidFor === 1 ? activeAdventureSeatId(game!) : null;
+  const movementLock =
+    firstTurnLock && !(adventureSeatId != null && adventureSeatId > 1);
   const firstTurnTitle = 'First turn: you must play a site before using other avatar actions.';
 
   if (pendingShoot && pendingShoot.unitId === av.id) {
@@ -49832,7 +53501,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
 
   const moveAction = createMovementAction(av, pidFor);
   if (moveAction) {
-    acts.push(firstTurnLock
+    acts.push(movementLock
       ? { ...moveAction, disabled: true, title: firstTurnTitle }
       : moveAction
     );
@@ -50328,12 +53997,102 @@ const buildAvatarActions = (pidFor: PlayerId) => {
   }
 
   if (adventureActive && isMyTurn) {
+    const quickActionUsage = getAdventureQuickActionUsage(game!, pidFor);
+    const quickActionUsedTitle = quickActionUsage
+      ? `Adventure quick action already used this turn: ${adventureQuickActionLabel(quickActionUsage.action)}.`
+      : null;
+    const claimState = adventureClaimStateForAvatar(game!, pidFor);
+    const searchState = adventureSearchStateForAvatar(game!, pidFor);
+    const learnState = adventureLearnableCardsForAvatar(game!, pidFor);
+    const learnLabel = learnState.cards.length === 1
+      ? `Learn Spell: ${learnState.cards[0].name}`
+      : learnState.cards.length > 1
+        ? `Learn Spell: ${learnState.cards[0].name} (+${learnState.cards.length - 1})`
+        : 'Learn Spell';
+    const canDrawSpell =
+      (game!.decks[pidFor]?.spellbook?.length ?? 0) > 0 &&
+      (game!.handSpells[pidFor]?.length ?? 0) < ADVENTURE_HAND_LIMIT;
+    const drawSpellTitle = !canDrawSpell
+      ? (game!.decks[pidFor]?.spellbook?.length ?? 0) <= 0
+        ? 'Your spellbook is empty.'
+        : `Spell hand is full (${ADVENTURE_HAND_LIMIT}).`
+      : 'Draw one spell from your spellbook. Adventure turn-start draws are intentionally manual.';
     acts.push({
-      label: 'Pick Up Cards (Adventure)',
-      title: 'Collect face-up friendly cards here into your hand (no hostiles present).',
+      label: 'Claim Site',
+      title: quickActionUsedTitle ?? claimState.reason,
+      disabled: !!quickActionUsage || !claimState.canClaim,
       onClick: () => {
-        pickUpArtifacts(game!, pidFor, av.id);
-        setGame(structuredClone(game!));
+        void (async () => {
+          await confirmAndUseAdventureQuickAction(game!, pidFor, 'claim', {
+            message: claimState.reason,
+            perform: () => claimAdventureSite(game!, pidFor),
+          });
+          setGame(structuredClone(game!));
+        })();
+      },
+    });
+    acts.push({
+      label: learnLabel,
+      title: quickActionUsedTitle ?? learnState.reason,
+      disabled: !!quickActionUsage || !learnState.canLearn,
+      onClick: () => {
+        void (async () => {
+          await confirmAndUseAdventureQuickAction(game!, pidFor, 'learn', {
+            message: learnState.cards.length === 1
+              ? `Learn ${learnState.cards[0].name} into your spell hand?`
+              : 'Choose one available spellbook card here to learn into your spell hand.',
+            confirmLabel: 'Learn',
+            perform: () => learnAdventureCardAtAvatarTile(game!, pidFor),
+          });
+          setGame(structuredClone(game!));
+        })();
+      },
+    });
+    acts.push({
+      label: 'Search Area',
+      title: quickActionUsedTitle ?? searchState.reason,
+      disabled: !!quickActionUsage || !searchState.canSearch,
+      onClick: () => {
+        void (async () => {
+          await confirmAndUseAdventureQuickAction(game!, pidFor, 'search', {
+            message: searchState.reason,
+            confirmLabel: 'Search Area',
+            perform: () => {
+              const result = adventureSearchAtAvatarTile(game!, pidFor);
+              if (!result.success) {
+                game!.log.unshift(`Adventure: ${result.message}`);
+                return false;
+              }
+              game!.log.unshift(result.logMessage);
+              enqueueAsyncNotice(result.title, result.message, result.tone, {
+                key: `adventure-search:${pidFor}:${game!.turnNumber}:${result.x ?? 'x'}:${result.y ?? 'y'}`,
+                durationMs: result.found ? 7800 : 5600,
+              });
+              return true;
+            },
+          });
+          setGame(structuredClone(game!));
+        })();
+      },
+    });
+    acts.push({
+      label: 'Draw Spell',
+      title: quickActionUsedTitle ?? drawSpellTitle,
+      disabled: !!quickActionUsage || !canDrawSpell,
+      onClick: () => {
+        void (async () => {
+          await confirmAndUseAdventureQuickAction(game!, pidFor, 'draw', {
+            message: 'Draw one spell from your spellbook into hand?',
+            confirmLabel: 'Draw',
+            perform: () => {
+              const before = game!.handSpells[pidFor]?.length ?? 0;
+              draw(game!, pidFor, 'spells', 1);
+              const after = game!.handSpells[pidFor]?.length ?? 0;
+              return after > before;
+            },
+          });
+          setGame(structuredClone(game!));
+        })();
       },
     });
   }
@@ -50522,9 +54281,16 @@ const buildAvatarActions = (pidFor: PlayerId) => {
   const buildUnitActions = (u: Token) => {
   const pidFor = u.player as PlayerId;
   const adventureActive = Boolean((game as any)?._adventure?.enabled);
-  const isMyTurn = game!.turn === pidFor && (game!.phase === 'Main' || adventureActive);
+  const isMyTurn =
+    game!.turn === pidFor &&
+    (game!.phase === 'Main' || adventureActive) &&
+    adventureSeatMayActThisTurn(game!, u, pidFor);
   const acts: Array<{ label: string; onClick: () => void; disabled?: boolean; title?: string }> = [];
   const unitCell = cellOf(game!, (u as any).x, (u as any).y);
+
+  if (!isMyTurn && adventureActive && pidFor === 1 && !adventureSeatMayActThisTurn(game!, u, pidFor)) {
+    return acts;
+  }
 
   const pendingShoot = (game as any)._pendingUnitShoot as { pid: PlayerId; unitId: string } | undefined
   const pendingPayload = (game as any)._pendingPayloadTrebuchet as { pid: PlayerId; unitId: string } | undefined
@@ -50533,6 +54299,24 @@ const buildAvatarActions = (pidFor: PlayerId) => {
   const isMassCarrier = isBeastOfBurden || isStagecoach;
   const isLordOfGreed = /^Lord of Greed$/i.test(u.name ?? '');
   const carrierName = u.name ?? 'Carrier';
+  const unitX = Number((u as any).x);
+  const unitY = Number((u as any).y);
+  const unitRegion = ((u as any).region ?? 'surface') as Region;
+  const activeSeatId = adventureActive ? activeAdventureSeatId(game!) : null;
+  const playerMayUseNpcAction =
+    adventureActive &&
+    game!.turn === 1 &&
+    (game!.phase === 'Main' || adventureActive) &&
+    activeSeatId != null;
+  const activeSeatOccupiesNpcSite =
+    playerMayUseNpcAction &&
+    Number.isFinite(unitX) &&
+    Number.isFinite(unitY) &&
+    unitArrayAtRegion(game!, unitX, unitY, unitRegion).some((unit) => {
+      if ((unit as any)._adventureHostile || (unit as any)._adventureNpc) return false;
+      if (((unit as any).player as PlayerId | undefined) !== 1) return false;
+      return adventureEntitySeatId(unit) === activeSeatId;
+    });
 
   if (
     (pendingShoot && pendingShoot.unitId === u.id) ||
@@ -50548,6 +54332,225 @@ const buildAvatarActions = (pidFor: PlayerId) => {
         setGame(structuredClone(game!))
       },
     })
+  }
+
+  if (activeSeatOccupiesNpcSite && /^Doomsday Prophet$/i.test(u.name ?? '') && adventureNpcDisposition(u) !== 'hostile') {
+    acts.push({
+      label: 'Doomsday Prophet — Listen',
+      title: 'Hear the prophet\'s warning about the spreading void.',
+      onClick: () => {
+        void (async () => {
+          const gState = game!;
+          await uiAlert({
+            title: 'Doomsday Prophet',
+            message: huntVoidLordProphetDialogueMessage(),
+          });
+          gState.log.unshift('[Adventure] The Doomsday Prophet raves about void rifts spreading eastward.');
+          setGame(structuredClone(gState));
+        })();
+      },
+    });
+  }
+
+  if (activeSeatOccupiesNpcSite && /^Bluecap Knockers$/i.test(u.name ?? '')) {
+    acts.push({
+      label: 'Bluecap Knockers — Trade',
+      title: 'Trade one equipped spell with a card the Knockers are carrying.',
+      onClick: () => {
+        void (async () => {
+          const gState = game!;
+          const adv = (gState as any)._adventure as AdventureRuntime | undefined;
+          const story = adv ? ensureHuntVoidLordStoryRuntime(adv) : null;
+          if (!story || story.bluecapKnockers.unitId !== u.id) {
+            gState.log.unshift('The Bluecap Knockers are no longer available for trade.');
+            setGame(structuredClone(gState));
+            return;
+          }
+          const offers = [...story.bluecapKnockers.inventory];
+          if (offers.length === 0) {
+            await uiAlert({
+              title: 'Bluecap Knockers',
+              message: adventureNpcDialogueMessage(
+                'Bluecap Knockers',
+                'Our sacks are empty, traveler. Come back another day and perhaps we will have fresh curiosities to barter.',
+                { subtitle: 'Wandering Traders' },
+              ),
+            });
+            gState.log.unshift('Bluecap Knockers have nothing left to trade.');
+            setGame(structuredClone(gState));
+            return;
+          }
+          await uiAlert({
+            title: 'Bluecap Knockers',
+            message: adventureNpcDialogueMessage(
+              'Bluecap Knockers',
+              'Ho there, traveler. We carry a few hard-won curiosities. Show us one of your prepared spells and we might strike a bargain.',
+              { subtitle: 'Wandering Traders' },
+            ),
+          });
+          const equipped = [...(gState.handSpells[1] ?? [])];
+          if (equipped.length === 0) {
+            gState.log.unshift('Bluecap Knockers require an equipped spell in trade.');
+            setGame(structuredClone(gState));
+            return;
+          }
+          let offerName = offers[0]!;
+          if (offers.length > 1) {
+            const pickedOffer = await uiSelectOneForPid<string>(1, {
+              title: 'Bluecap Knockers',
+              message: formatTileText(gState, 'Choose what the Knockers will offer.'),
+              options: offers.map((name, index) => ({
+                label: `${name} ${offers.filter((entry) => entry === name).length > 1 ? `#${index + 1}` : ''}`.trim(),
+                value: `${name}::${index}`,
+              })),
+              allowCancel: true,
+              cancelLabel: 'Cancel',
+            });
+            if (pickedOffer == null) {
+              gState.log.unshift('Trade cancelled.');
+              setGame(structuredClone(gState));
+              return;
+            }
+            offerName = pickedOffer.split('::')[0] ?? offerName;
+          }
+          let tradeCard = equipped[0]!;
+          if (equipped.length > 1) {
+            const pickedTradeId = await uiSelectOneForPid<string>(1, {
+              title: 'Bluecap Knockers',
+              message: formatTileText(gState, 'Choose which equipped spell to trade away.'),
+              options: equipped.map((card) => ({
+                label: card.name,
+                value: card.id,
+              })),
+              allowCancel: true,
+              cancelLabel: 'Cancel',
+            });
+            if (pickedTradeId == null) {
+              gState.log.unshift('Trade cancelled.');
+              setGame(structuredClone(gState));
+              return;
+            }
+            const found = equipped.find((card) => card.id === pickedTradeId);
+            if (!found) {
+              gState.log.unshift('That equipped spell is no longer available.');
+              setGame(structuredClone(gState));
+              return;
+            }
+            tradeCard = found;
+          }
+          const receivedTemplate = getCardTemplateByName(offerName);
+          if (!receivedTemplate || receivedTemplate.kind === 'Site') {
+            gState.log.unshift(`Bluecap Knockers cannot trade ${offerName} right now.`);
+            setGame(structuredClone(gState));
+            return;
+          }
+          const confirm = await uiConfirm({
+            title: 'Bluecap Knockers',
+            message: adventureNpcDialogueMessage(
+              'Bluecap Knockers',
+              `Trade ${tradeCard.name} for ${offerName}?`,
+              { subtitle: 'Wandering Traders' },
+            ),
+            confirmLabel: 'Trade',
+            cancelLabel: 'Cancel',
+          });
+          if (!confirm) {
+            gState.log.unshift('Trade cancelled.');
+            setGame(structuredClone(gState));
+            return;
+          }
+          const liveHand = gState.handSpells[1] ?? (gState.handSpells[1] = []);
+          const tradeIdx = liveHand.findIndex((card) => card.id === tradeCard.id);
+          if (tradeIdx < 0) {
+            gState.log.unshift('That equipped spell is no longer available.');
+            setGame(structuredClone(gState));
+            return;
+          }
+          const offerIdx = story.bluecapKnockers.inventory.findIndex((name) => name === offerName);
+          if (offerIdx < 0) {
+            gState.log.unshift('The Knockers have already traded that card away.');
+            setGame(structuredClone(gState));
+            return;
+          }
+          const [removed] = liveHand.splice(tradeIdx, 1);
+          liveHand.push(newCardInstance(receivedTemplate));
+          story.bluecapKnockers.inventory.splice(offerIdx, 1);
+          story.bluecapKnockers.inventory.push(removed.name);
+          gState.log.unshift(`[Adventure] Bluecap Knockers trade ${offerName} for ${removed.name}.`);
+          setGame(structuredClone(gState));
+        })();
+      },
+    });
+  }
+
+  if (activeSeatOccupiesNpcSite && /^Sirian Templar$/i.test(u.name ?? '') && adventureNpcDisposition(u) === 'friendly') {
+    acts.push({
+      label: 'Sirian Templar — Speak',
+      title: 'Speak with the Sirian Templars about the undead and their missing manuscript.',
+      onClick: () => {
+        void (async () => {
+          const gState = game!;
+          const adv = (gState as any)._adventure as AdventureRuntime | undefined;
+          const story = adv ? ensureHuntVoidLordStoryRuntime(adv) : null;
+          if (!story?.templarsFriendly) {
+            gState.log.unshift('The Sirian Templars do not trust you yet.');
+            setGame(structuredClone(gState));
+            return;
+          }
+          await uiAlert({
+            title: 'Sirian Templar',
+            message: adventureNpcDialogueMessage(
+              'Sirian Templar',
+              'You have done the Holy Ground a service. The undead that rose from the grave will not be forgotten.',
+              { subtitle: 'Holy Ground Guardian' },
+            ),
+          });
+          if (!story.skeletonWave.rewardClaimed) {
+            const accept = await uiConfirm({
+              title: 'Sirian Templar',
+              message: adventureNpcDialogueMessage(
+                'Sirian Templar',
+                'Accept Divine Healing and hear our next charge?',
+                { subtitle: 'Holy Ground Guardian' },
+              ),
+              confirmLabel: 'Accept',
+              cancelLabel: 'Later',
+            });
+            if (accept) {
+              const liveHand = gState.handSpells[1] ?? (gState.handSpells[1] = []);
+              if (liveHand.length >= ADVENTURE_HAND_LIMIT) {
+                gState.log.unshift(`[Adventure] Spell hand is full (${ADVENTURE_HAND_LIMIT}). Return after making space.`);
+              } else {
+                const rewardTile = adv?.scenario?.tiles?.[advKey(HUNT_VOID_TEMPLAR_TILE.x, HUNT_VOID_TEMPLAR_TILE.y)] ?? null;
+                const rewardStub = rewardTile?.cards?.find((stub) => /^Divine Healing$/i.test(stub.name ?? '')) ?? null;
+                const rewardTemplate = rewardStub?.card ?? getCardTemplateByName('Divine Healing');
+                if (rewardTemplate && rewardTemplate.kind !== 'Site') {
+                  liveHand.push(newCardInstance(rewardTemplate));
+                  if (rewardTile && rewardStub) {
+                    rewardTile.cards = rewardTile.cards.filter((stub) => stub.id !== rewardStub.id);
+                  }
+                  story.skeletonWave.rewardClaimed = true;
+                  gState.log.unshift('[Adventure] The Sirian Templars grant Divine Healing.');
+                }
+              }
+            }
+          }
+          await uiAlert({
+            title: 'Sirian Templar',
+            message: adventureNpcDialogueMessage(
+              'Sirian Templar',
+              'A manuscript was stolen from this ground not long ago. If you find it and return it here, a great reward will follow.',
+              { subtitle: 'Holy Ground Guardian' },
+            ),
+          });
+          setGame(structuredClone(gState));
+        })();
+      },
+    });
+  }
+
+  if ((u as any)._adventureNpc) {
+    return acts.length ? acts : [{ label: 'No available actions', onClick: () => {}, disabled: true }];
   }
 
   const moveAction = createMovementAction(u, pidFor);
@@ -59384,6 +63387,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
   const handlePrimaryBoardAction = (target: BoardActionTarget) => {
     if (!game) return;
     void (async () => {
+      const adventureActive = Boolean((game as any)?._adventure?.enabled);
       if (tutorialState) {
         if (!tutorialMenuKindAllowed(game, target.kind as TutorialMenuKind)) {
           tutorialBlock(game, 'Use the highlighted menu target for this step.');
@@ -59422,6 +63426,10 @@ const buildAvatarActions = (pidFor: PlayerId) => {
       }
       if (target.kind === 'avatar' && target.pid !== game.turn) {
         setMenu(null);
+        return;
+      }
+      if (adventureActive && target.kind === 'avatar') {
+        handleOpenMenu(target);
         return;
       }
       const actions = targetActions(target);
@@ -59657,7 +63665,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
       refresh()
       return
     }
-    (game as any)._pendingUnitMode = { pid: owner, cardId: card.id, region: 'surface', source: 'cemetery' }
+    setPendingUnitBoardAction(game, { pid: owner, cardId: card.id, region: 'surface', source: 'cemetery' })
     game.log.unshift('Recurring Specter — click a legal location to summon it from your cemetery.')
     setOverlayView('none')
     refresh()
@@ -59683,7 +63691,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
       refresh()
       return
     }
-    ;(game as any)._pendingUnitMode = { pid: owner, cardId: card.id, region: 'underground', source: 'cemetery' }
+    setPendingUnitBoardAction(game, { pid: owner, cardId: card.id, region: 'underground', source: 'cemetery' })
     game.log.unshift('The Hexham Haunts — click a legal location to summon it burrowed from your cemetery.')
     setOverlayView('none')
     refresh()
@@ -60074,8 +64082,12 @@ const buildAvatarActions = (pidFor: PlayerId) => {
   };
   const preArmHandCardPlay = (g: Game, pid: PlayerId, card: Card): boolean => {
     if (card.kind === 'Site') {
-      if (selectPendingSiteCard(g, pid, card.id)) return true;
+      if (selectPendingSiteCard(g, pid, card.id)) {
+        clearPendingHandBoardActionForPlayer(g, pid, { preserve: 'site' });
+        return true;
+      }
       if (!canPrimeSiteFromHand(g, pid, card.id)) return false;
+      clearPendingHandBoardActionForPlayer(g, pid);
       tapAvatarForSite(g, pid);
       return selectPendingSiteCard(g, pid, card.id);
     }
@@ -60083,7 +64095,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
       if (!isUnitSummonable(g, pid, card)) return false;
       const pendingUnit: any = (g as any)._pendingUnitMode;
       const prev = pendingUnit?.cardId as string | undefined;
-      (g as any)._pendingUnitMode = { pid, cardId: card.id, region: 'surface', source: 'hand' };
+      setPendingUnitBoardAction(g, { pid, cardId: card.id, region: 'surface', source: 'hand' });
       if (prev !== card.id) {
         g.log.unshift(`P${pid} selects ${card.name} — click a legal location to place it.`);
       }
@@ -61423,6 +65435,19 @@ const buildAvatarActions = (pidFor: PlayerId) => {
   const mulliganActive = !game.soloMode && !!(game as any)._pendingMulligan
   const isStartPhase = !game.soloMode && game.phase === 'Start'
   const adventureActive = Boolean((game as any)?._adventure?.enabled)
+  const adventureRuntime: AdventureRuntime | undefined = (game as any)?._adventure;
+  const adventureDayStatus = adventureActive
+    ? describeAdventureCampaignDay(
+        adventureRuntime?.campaign?.day ?? 1,
+        adventureRuntime?.campaign?.maxDays ?? adventureRuntime?.scenario?.campaign?.maxDays ?? null,
+      )
+    : null;
+  const adventureSeatTrackerLabel =
+    adventureActive &&
+    current === 1 &&
+    (adventureRuntime?.party?.seats?.length ?? 0) > 1
+      ? `Player ${activeAdventureSeatId(game)} of ${adventureRuntime?.party?.seats.length ?? 1}`
+      : null;
 
   const clampSegments = (total: number, currentValue: number, maxSegments = 24) => {
     const safeTotal = Math.max(1, Math.min(total, maxSegments))
@@ -61638,6 +65663,20 @@ const buildAvatarActions = (pidFor: PlayerId) => {
     flexWrap: 'wrap',
     gap: 8,
     alignItems: 'center',
+  };
+  const adventureDayTrackerStyle: React.CSSProperties = {
+    display: 'grid',
+    gap: 2,
+    padding: '8px 12px',
+    borderRadius: 12,
+    border: adventureDayStatus?.finalDay ? '1px solid rgba(246,197,111,0.72)' : '1px solid #2a3545',
+    background: adventureDayStatus?.finalDay
+      ? 'linear-gradient(180deg, rgba(68,46,17,0.96) 0%, rgba(38,26,10,0.98) 100%)'
+      : 'linear-gradient(180deg, rgba(18,26,39,0.96) 0%, rgba(11,17,24,0.98) 100%)',
+    boxShadow: adventureDayStatus?.finalDay
+      ? '0 0 0 1px rgba(246,197,111,0.18), 0 8px 18px rgba(0,0,0,0.35)'
+      : '0 6px 14px rgba(0,0,0,0.35)',
+    minWidth: 168,
   };
   const hudTickerWrapStyle: React.CSSProperties = {
     width: '100%',
@@ -61922,6 +65961,27 @@ const buildAvatarActions = (pidFor: PlayerId) => {
             </>
           )}
         </div>
+        {!isMpSpectator && adventureDayStatus && (
+          <div style={adventureDayTrackerStyle}>
+            <span style={{ fontSize: 11, color: '#9fb0c2', textTransform: 'uppercase', letterSpacing: 0.6 }}>
+              Campaign Day
+            </span>
+            <strong style={{ fontSize: 15, color: '#f4f8ff', lineHeight: 1.1 }}>
+              {adventureDayStatus.trackerLabel}
+            </strong>
+            <span
+              style={{
+                fontSize: 11,
+                color: adventureDayStatus.finalDay ? '#f6d08a' : '#b8c7db',
+                lineHeight: 1.2,
+              }}
+            >
+              {adventureSeatTrackerLabel
+                ? `${adventureSeatTrackerLabel} • ${adventureDayStatus.trackerDetail}`
+                : adventureDayStatus.trackerDetail}
+            </span>
+          </div>
+        )}
         {!isMpSpectator && (
           <div style={hudGroupStyle}>
             <span style={{ fontSize: 11, color: '#9fb0c2', textTransform: 'uppercase', letterSpacing: 0.6 }}>
@@ -62055,7 +66115,10 @@ const buildAvatarActions = (pidFor: PlayerId) => {
     )
   }
 
-  const activePlayerIds = ([1 as PlayerId, 2 as PlayerId].filter((pid) => game.avatars[pid] != null));
+  const activePlayerIds = ([1 as PlayerId, 2 as PlayerId].filter((pid) => {
+    const avatar = game.avatars[pid];
+    return !!avatar && !(avatar as any).inactive;
+  }));
 
   const codexFiltered = (() => {
     if (!codexEntries) return [];
@@ -62433,13 +66496,14 @@ const buildAvatarActions = (pidFor: PlayerId) => {
       const power = strikeDamagePlus(game, avatar) + (inView ? auraPowerDelta(avatar) : 0);
       return {
         pid,
+        label: displayPidLabel(game, pid),
         life: avatar.life ?? 0,
         power,
-        mana: Math.max(0, Math.floor(game.mana[pid] ?? 0)),
+        mana: displayedManaForAvatar(game, avatar),
         active: game.turn === pid,
       };
     })
-    .filter(Boolean) as Array<{ pid: PlayerId; life: number; power: number; mana: number; active: boolean }>;
+    .filter(Boolean) as Array<{ pid: PlayerId; label: string; life: number; power: number; mana: number; active: boolean }>;
   const persistentHandSafeInset = showPersistentHand ? 53 : 0;
   const portraitPid = localPerspectivePid;
   const portraitHandCards = [...(game.handAtlas[portraitPid] ?? []), ...(game.handSpells[portraitPid] ?? [])];
@@ -62466,8 +66530,8 @@ const buildAvatarActions = (pidFor: PlayerId) => {
     if (!avatar) return null;
     const inView = ((avatar as any).region ?? 'surface') === game.viewRegion;
     const power = strikeDamagePlus(game, avatar) + (inView ? auraPowerDelta(avatar) : 0);
-    const mana = Math.max(0, Math.floor(game.mana[pid] ?? 0));
-    return { life: avatar.life, power, mana };
+    const mana = displayedManaForAvatar(game, avatar);
+    return { label: displayPidLabel(game, pid), life: avatar.life, power, mana };
   };
   const portraitP1Stats = portraitAvatarStats(1);
   const portraitP2Stats = portraitAvatarStats(2);
@@ -62489,24 +66553,31 @@ const buildAvatarActions = (pidFor: PlayerId) => {
   const portraitAvatarStatusBar = (
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
       <div style={{ ...portraitStatPill, justifyContent: 'flex-start' }}>
-        <span style={{ color: '#9fb0c2', fontSize: 11, minWidth: 22 }}>P2</span>
+        <span style={{ color: '#9fb0c2', fontSize: 11, minWidth: 22 }}>{portraitP2Stats?.label ?? 'P2'}</span>
         <span>{ICON.life} {portraitP2Stats?.life ?? '-'}</span>
         <span>{ICON.power} {portraitP2Stats?.power ?? '-'}</span>
         <span>{ICON.mana ?? '🔮'} {portraitP2Stats?.mana ?? '-'}</span>
       </div>
       <div style={{ ...portraitStatPill, justifyContent: 'flex-end' }}>
-        <span style={{ color: '#9fb0c2', fontSize: 11, minWidth: 22, textAlign: 'right' }}>P1</span>
+        <span style={{ color: '#9fb0c2', fontSize: 11, minWidth: 22, textAlign: 'right' }}>{portraitP1Stats?.label ?? 'P1'}</span>
         <span>{ICON.life} {portraitP1Stats?.life ?? '-'}</span>
         <span>{ICON.power} {portraitP1Stats?.power ?? '-'}</span>
         <span>{ICON.mana ?? '🔮'} {portraitP1Stats?.mana ?? '-'}</span>
       </div>
     </div>
   );
+  const adventureCampaignHud = (() => {
+    const adv = (game as any)?._adventure as AdventureRuntime | undefined;
+    if (!adv?.enabled) return '';
+    const campaign = adv.campaign;
+    if (!campaign) return '';
+    return ` • Day ${campaign.day}${campaign.maxDays != null ? ` / ${campaign.maxDays}` : ''}`;
+  })();
   const portraitTurnBar = (
     <div style={{ display: 'grid', gap: 8 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
         <div style={{ fontSize: 12, color: '#d9e5f8', fontWeight: 700 }}>
-          Turn {game.turnNumber} • P{game.turn} • {game.phase}
+          Turn {game.turnNumber} • P{game.turn} • {game.phase}{adventureCampaignHud}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           {canShowEndTurn && (
@@ -62981,12 +67052,85 @@ const buildAvatarActions = (pidFor: PlayerId) => {
       </div>
     </div>
   ) : null;
+  const asyncNoticeNode = asyncNotices.length > 0 ? (
+    <div
+      aria-live="polite"
+      style={{
+        position: 'fixed',
+        top: isPortraitLayout ? 84 : 92,
+        right: 14,
+        zIndex: 7600,
+        width: 'min(360px, calc(100vw - 28px))',
+        display: 'grid',
+        gap: 10,
+        pointerEvents: 'none',
+      }}
+    >
+      {asyncNotices.map((notice) => {
+        const toneStyle =
+          notice.tone === 'danger'
+            ? {
+                border: '1px solid rgba(248,113,113,0.7)',
+                background: 'linear-gradient(180deg, rgba(76,29,29,0.96) 0%, rgba(42,18,18,0.98) 100%)',
+                titleColor: '#ffe6e6',
+              }
+            : notice.tone === 'warning'
+              ? {
+                  border: '1px solid rgba(246,197,111,0.72)',
+                  background: 'linear-gradient(180deg, rgba(74,54,18,0.96) 0%, rgba(43,31,11,0.98) 100%)',
+                  titleColor: '#fff2d2',
+                }
+              : {
+                  border: '1px solid rgba(96,165,250,0.64)',
+                  background: 'linear-gradient(180deg, rgba(19,45,87,0.96) 0%, rgba(12,27,53,0.98) 100%)',
+                  titleColor: '#dbeafe',
+                };
+        return (
+          <div
+            key={notice.id}
+            style={{
+              pointerEvents: 'auto',
+              borderRadius: 12,
+              border: toneStyle.border,
+              background: toneStyle.background,
+              boxShadow: '0 16px 28px rgba(0,0,0,0.34)',
+              padding: '11px 12px',
+              display: 'grid',
+              gap: 6,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <strong style={{ color: toneStyle.titleColor, fontSize: 13, letterSpacing: 0.2 }}>
+                {notice.title}
+              </strong>
+              <button
+                className="btn"
+                onClick={() => dismissAsyncNotice(notice.id)}
+                style={{ minWidth: 0, padding: '2px 7px', fontSize: 11, lineHeight: 1 }}
+              >
+                x
+              </button>
+            </div>
+            <div style={{ color: '#e5eefc', fontSize: 12, lineHeight: 1.45, whiteSpace: 'pre-wrap' }}>
+              {notice.message}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  ) : null;
+  const hoverPreviewBlocked =
+    !!menu ||
+    !!currentModal ||
+    !!handInspectorCard ||
+    asyncNotices.length > 0;
 
   return (
-    <CardHoverProvider>
+    <CardHoverProvider blocked={hoverPreviewBlocked}>
       <FrameContainer>
         <>
           {modalNode}
+          {asyncNoticeNode}
           {hotSeatCurtainPid != null && isHotSeat && (
             <HotSeatCurtain pid={hotSeatCurtainPid} onContinue={() => setHotSeatCurtainPid(null)} />
           )}
@@ -63170,48 +67314,60 @@ const buildAvatarActions = (pidFor: PlayerId) => {
               <div style={{ padding: '8px 12px 6px' }}>
                 {hudToolbar}
               </div>
-              <div style={{ flex: 1, minHeight: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', paddingBottom: persistentHandSafeInset }}>
-                <BoardView
-                  board={
-                    <div
-                      style={{
-                        height: '100%',
-                        width: '100%',
-                        opacity: tutorialBoardLocked ? 0.45 : 1,
-                        pointerEvents: overlayActive || isStartPhase || mulliganActive || tutorialBoardLocked ? 'none' : 'auto',
-                        transition: 'opacity .2s ease',
-                      }}
-                    >
-		                      <Board
-		                        game={game}
-		                        onCellClick={onCellClick}
-		                        auraPowerDelta={auraPowerDelta}
-	                        onOpenMenu={handleOpenMenu}
-	                        onPrimaryAction={handlePrimaryBoardAction}
-	                        avatarEmotes={activeAvatarEmotes}
-	                        adventureViewportMode={adventureViewportMode}
-	                        onAdventureViewportModeChange={setAdventureViewportMode}
-		                        tutorialFocusUnitId={tutorialState?.focusUnitId}
-		                        tutorialFocusLabel={tutorialState?.focusLabel ?? null}
-		                        bottomInset={persistentHandSafeInset}
-		                        reducedMotion={reducedMotion}
-		                        flipForOnlineP2={onlineP2FullPerspective}
-		                      />
-                    </div>
-                  }
-                  lookOverlay={(game as any)._lookX && <LookXOverlay game={game} onChange={refresh} mp={mpSession} onIntent={sendMpIntent} />}
-                  overlayActive={boardOverlayActive}
-                  overlayContent={boardOverlayContent}
-                  startPhaseBanner={null}
-                  decksPanel={null}
-                  footerBadge={
-                    acting !== current ? (
-                      <div className="badge" style={{ marginTop: 8 }}>
-                        Controlled this turn by P{acting}
+              <div
+                style={{
+                  flex: 1,
+                  minHeight: 0,
+                  minWidth: 0,
+                  display: 'flex',
+                  alignItems: 'stretch',
+                  justifyContent: 'stretch',
+                  overflow: 'hidden',
+                }}
+              >
+                <div style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
+                  <BoardView
+                    board={
+                      <div
+                        style={{
+                          height: '100%',
+                          width: '100%',
+                          opacity: tutorialBoardLocked ? 0.45 : 1,
+                          pointerEvents: overlayActive || isStartPhase || mulliganActive || tutorialBoardLocked ? 'none' : 'auto',
+                          transition: 'opacity .2s ease',
+                        }}
+                      >
+		                        <Board
+		                          game={game}
+		                          onCellClick={onCellClick}
+		                          auraPowerDelta={auraPowerDelta}
+	                          onOpenMenu={handleOpenMenu}
+	                          onPrimaryAction={handlePrimaryBoardAction}
+	                          avatarEmotes={activeAvatarEmotes}
+	                          adventureViewportMode={adventureViewportMode}
+	                          onAdventureViewportModeChange={setAdventureViewportMode}
+		                          tutorialFocusUnitId={tutorialState?.focusUnitId}
+		                          tutorialFocusLabel={tutorialState?.focusLabel ?? null}
+		                          bottomInset={persistentHandSafeInset}
+		                          reducedMotion={reducedMotion}
+		                          flipForOnlineP2={onlineP2FullPerspective}
+		                        />
                       </div>
-                    ) : null
-                  }
-                />
+                    }
+                    lookOverlay={(game as any)._lookX && <LookXOverlay game={game} onChange={refresh} mp={mpSession} onIntent={sendMpIntent} />}
+                    overlayActive={boardOverlayActive}
+                    overlayContent={boardOverlayContent}
+                    startPhaseBanner={null}
+                    decksPanel={null}
+                    footerBadge={
+                      acting !== current ? (
+                        <div className="badge" style={{ marginTop: 8 }}>
+                          Controlled this turn by P{acting}
+                        </div>
+                      ) : null
+                    }
+                  />
+                </div>
               </div>
               {(game as any)._pendingMulligan && <MulliganOverlay game={game} onChange={refresh} mp={mpSession} onIntent={sendMpIntent} />}
             </div>
@@ -63498,9 +67654,12 @@ function Landing({
   const [mpWsUrl, setMpWsUrl] = useState<string>(() => resolveDefaultMpWsUrl());
   const [mpRoomCode, setMpRoomCode] = useState<string>('');
   const [adventureScenario, setAdventureScenario] = useState<AdventureScenario | null>(null);
-  const [adventurePlayers, setAdventurePlayers] = useState<number>(1);
-  const [adventureDeckKnown, setAdventureDeckKnown] = useState<Card[]>([]);
-  const [adventureDeckEquipped, setAdventureDeckEquipped] = useState<Card[]>([]);
+  const [adventurePlayers, setAdventurePlayers] = useState<AdventureSeatPid>(1);
+  const [adventureSeatLoadouts, setAdventureSeatLoadouts] = useState<Record<AdventureSeatPid, AdventureSeatLoadout>>(
+    () => createAdventureSeatLoadouts()
+  );
+  const [adventureAvatarPickerSeat, setAdventureAvatarPickerSeat] = useState<AdventureSeatPid | null>(null);
+  const [adventureDeckSeat, setAdventureDeckSeat] = useState<AdventureSeatPid>(1);
   const [deckPickerFor, setDeckPickerFor] = useState<PlayerId | null>(null);
   const [onlineWizardOpen, setOnlineWizardOpen] = useState(false);
   const [onlineWizardStep, setOnlineWizardStep] = useState<'identity' | 'role' | 'room' | 'deck'>('identity');
@@ -63596,6 +67755,49 @@ function Landing({
   useEffect(() => {
     if (view === 'main') setPlayerShelf(loadPlayerShelf());
   }, [view, loadPlayerShelf]);
+  const adventurePreconNames = useMemo(() => Object.keys(ADVENTURE_PRECONS) as AdventurePreconName[], []);
+  const adventureActiveSeatIds = useMemo(
+    () => ADVENTURE_PLAYER_COUNT_OPTIONS.filter((pid) => pid <= adventurePlayers),
+    [adventurePlayers]
+  );
+  const adventureSelectedAvatarBySeat = useMemo(() => {
+    const next = {} as Record<AdventureSeatPid, Extract<Card, { kind: 'Avatar' }> | null>;
+    for (const pid of ADVENTURE_PLAYER_COUNT_OPTIONS) {
+      next[pid] = findAdventureAvatarByName(avatars, adventureSeatLoadouts[pid]?.avatarName);
+    }
+    return next;
+  }, [adventureSeatLoadouts, avatars]);
+  const updateAdventureSeatLoadout = useCallback((
+    pid: AdventureSeatPid,
+    updater: (current: AdventureSeatLoadout) => AdventureSeatLoadout,
+  ) => {
+    setAdventureSeatLoadouts((prev) => {
+      const current = cloneAdventureSeatLoadout(prev[pid]);
+      return {
+        ...prev,
+        [pid]: cloneAdventureSeatLoadout(updater(current)),
+      };
+    });
+  }, []);
+  const applyAdventurePreconSelection = useCallback((pid: AdventureSeatPid, name: AdventurePreconName) => {
+    const precon = ADVENTURE_PRECONS[name];
+    if (!precon) return;
+    updateAdventureSeatLoadout(pid, (current) => {
+      const next = cloneAdventureSeatLoadout(current);
+      next.known = buildAdventureCardsFromSpecs(cardsNoAv, precon.known).slice(0, ADVENTURE_KNOWN_SIZE);
+      next.equipped = buildAdventureCardsFromSpecs(cardsNoAv, precon.equipped).slice(0, ADVENTURE_EQUIPPED_SIZE);
+      next.preconId = name;
+      const suggestedAvatarName =
+        'avatarName' in precon && typeof precon.avatarName === 'string'
+          ? precon.avatarName
+          : '';
+      if (!findAdventureAvatarByName(avatars, next.avatarName) && suggestedAvatarName) {
+        const suggested = findAdventureAvatarByName(avatars, suggestedAvatarName);
+        if (suggested) next.avatarName = suggested.name;
+      }
+      return next;
+    });
+  }, [avatars, cardsNoAv, updateAdventureSeatLoadout]);
 
   useEffect(() => {
     if (landingQueryHandledRef.current || typeof window === 'undefined') return;
@@ -64323,6 +68525,15 @@ function Landing({
     setAdventureScenario(parsed);
   }, []);
 
+  const handleApplyAdventureScenarioPreset = useCallback((presetId: string) => {
+    const preset = ADVENTURE_SCENARIO_PRESETS.find((entry) => entry.id === presetId);
+    if (!preset) {
+      alert('Adventure preset not found.');
+      return;
+    }
+    setAdventureScenario(buildAdventureScenarioFromPreset(preset));
+  }, []);
+
   useEffect(() => {
     if (playMode === 'adventure' && !adventureScenario) {
       ensureAdventureScenario();
@@ -64331,7 +68542,9 @@ function Landing({
 
   useEffect(() => {
     if (playMode === 'adventure') {
-      if (opponent !== 'solo') setOpponent('solo');
+      if (opponent !== 'cpu') setOpponent('cpu');
+      if (p1Type !== 'human') setP1Type('human');
+      if (p2Type !== 'cpu') setP2Type('cpu');
     } else if (playMode === 'tutorial') {
       if (opponent !== 'human') setOpponent('human');
       if (p1Type !== 'human') setP1Type('human');
@@ -64647,28 +68860,46 @@ function Landing({
       ? 'Done'
       : onlinePrimaryActionLabel;
   const adventureStartTile = findAdventureStartTile(adventureScenario);
-  const adventureRarityCounts = useMemo(() => {
-    const counts: Record<AdvRarity, number> = { Ordinary: 0, Exceptional: 0, Elite: 0, Unique: 0 };
-    adventureDeckKnown.forEach(card => {
-      const rarity = cardRarityForAdventure(card);
-      counts[rarity] = (counts[rarity] ?? 0) + 1;
+  const adventureRespawnTile = findAdventureRespawnTile(adventureScenario, 1 as PlayerId);
+  const adventureSeatSummaries = useMemo(() => {
+    return adventureActiveSeatIds.map((pid) => {
+      const loadout = adventureSeatLoadouts[pid];
+      const rarityCounts: Record<AdvRarity, number> = { Ordinary: 0, Exceptional: 0, Elite: 0, Unique: 0 };
+      loadout.known.forEach((card) => {
+        const rarity = cardRarityForAdventure(card);
+        rarityCounts[rarity] = (rarityCounts[rarity] ?? 0) + 1;
+      });
+      return {
+        pid,
+        loadout,
+        avatar: adventureSelectedAvatarBySeat[pid],
+        knownCount: loadout.known.length,
+        equippedCount: loadout.equipped.length,
+        rarityCounts,
+        archetypeName:
+          loadout.preconId ?? (loadout.known.length > 0 || loadout.equipped.length > 0 ? 'Custom' : 'Unchosen'),
+      };
     });
-    return counts;
-  }, [adventureDeckKnown]);
+  }, [adventureActiveSeatIds, adventureSeatLoadouts, adventureSelectedAvatarBySeat]);
   const adventureValidationError = playMode !== 'adventure' ? null : (() => {
-    if (!picks[1]) return 'Choose a deck for Player 1.';
-    const p1Avatar = resolvePickAvatar(picks[1]) ?? avatars[0];
-    if (!p1Avatar) return 'No avatar available for Player 1.';
     if (!adventureScenario) return 'Create an adventure realm.';
     if (!adventureStartTile) return 'Set a starting tile in the realm editor.';
-    if (adventureDeckKnown.length !== ADVENTURE_KNOWN_SIZE) return `Known Spells deck must contain exactly ${ADVENTURE_KNOWN_SIZE} cards.`;
-    for (const rarity of Object.keys(DEFAULT_ADVENTURE_RARITY_CAPS) as AdvRarity[]) {
-      const cap = DEFAULT_ADVENTURE_RARITY_CAPS[rarity];
-      if ((adventureRarityCounts[rarity] ?? 0) > cap) {
-        return `Known Spells exceed the ${rarity} limit (${cap}).`;
+    if (!adventureRespawnTile) return 'Set a respawn tile in the realm editor.';
+    for (const seat of adventureSeatSummaries) {
+      if (!seat.avatar) return `Choose an Adventure avatar for Player ${seat.pid}.`;
+      if (seat.knownCount !== ADVENTURE_KNOWN_SIZE) {
+        return `Player ${seat.pid} Known Spells deck must contain exactly ${ADVENTURE_KNOWN_SIZE} cards.`;
+      }
+      for (const rarity of Object.keys(DEFAULT_ADVENTURE_RARITY_CAPS) as AdvRarity[]) {
+        const cap = DEFAULT_ADVENTURE_RARITY_CAPS[rarity];
+        if ((seat.rarityCounts[rarity] ?? 0) > cap) {
+          return `Player ${seat.pid} Known Spells exceed the ${rarity} limit (${cap}).`;
+        }
+      }
+      if (seat.equippedCount !== ADVENTURE_EQUIPPED_SIZE) {
+        return `Player ${seat.pid} must equip exactly ${ADVENTURE_EQUIPPED_SIZE} starting spells.`;
       }
     }
-    if (adventureDeckEquipped.length !== ADVENTURE_EQUIPPED_SIZE) return `Equip exactly ${ADVENTURE_EQUIPPED_SIZE} starting spells.`;
     return null;
   })();
   const adventureReady = !adventureValidationError;
@@ -64692,21 +68923,31 @@ function Landing({
   const landingStatusTitle = sessionMode === 'online' ? 'Multiplayer Staging' : 'Realm Staging';
   const landingStatusValue = canStart ? 'Ready' : sessionMode === 'online' ? 'Pending' : 'Setup';
   const landingStatusCopy = canStart
-    ? (sessionMode === 'online' ? 'The lobby can be entered now.' : 'Everything required to begin is in place.')
+    ? (sessionMode === 'online'
+        ? 'The lobby can be entered now.'
+        : playMode === 'adventure'
+          ? 'Your Adventure party and realm are ready.'
+          : 'Everything required to begin is in place.')
     : sessionMode === 'online'
       ? 'Finish identity, room, and deck confirmation before connecting.'
       : playMode === 'tutorial'
         ? 'The tutorial is ready whenever you are.'
-        : 'Set both decks and seat options before starting.';
+        : playMode === 'adventure'
+          ? 'Configure each Adventure player character, then finish the loadout and realm before starting.'
+          : 'Set both decks and seat options before starting.';
   const landingStatusChips = [
     `Session • ${sessionMode === 'online' ? 'Online' : 'Local'}`,
     `Format • ${landingFormatLabel}`,
     sessionMode === 'online'
       ? `Role • ${onlineRoleLabel}`
-      : `Seats • ${p1Type === 'cpu' || p2Type === 'cpu' ? 'Human / AI Mix' : 'Two Players'}`,
+      : playMode === 'adventure'
+        ? `Players • ${adventurePlayers} + Hostile AI`
+        : `Seats • ${p1Type === 'cpu' || p2Type === 'cpu' ? 'Human / AI Mix' : 'Two Players'}`,
     sessionMode === 'online'
       ? (activeRoomCode ? `Room • ${activeRoomCode}` : 'Room • Pending')
-      : (picks[1] && picks[2] ? 'Decks • Ready' : 'Decks • Choose'),
+      : playMode === 'adventure'
+        ? `Party • ${adventureSeatSummaries.filter((seat) => !!seat.avatar).length}/${adventurePlayers} ready`
+        : (picks[1] && picks[2] ? 'Decks • Ready' : 'Decks • Choose'),
   ];
   const landingChatButtonAttention = !landingChatOpen && landingChatUnread > 0;
   const landingChatButtonLabel = landingChatOpen
@@ -64778,21 +69019,25 @@ function Landing({
       };
     }
     if (playMode === 'adventure') {
+      const primaryLoadout = adventureSeatLoadouts[1];
+      const primaryAvatar = adventureSelectedAvatarBySeat[1];
       const p1Deck: Decks = {
         atlas: [],
-        spellbook: adventureDeckKnown.length > 0
-          ? adventureDeckKnown.map((card) => newCardInstance(card))
+        spellbook: primaryLoadout.known.length > 0
+          ? primaryLoadout.known.map((card) => newCardInstance(card))
           : [],
         collection: [],
       };
-      const p2BaseDeck = picks[2]?.decks ?? buildPreconDeck(profileToPrecon(cpuProfileId) ?? fallbackPrecon, availablePool);
-      const p2Resolved = normalizeDeck(p2BaseDeck);
-      const p2Deck: Decks = { atlas: [], spellbook: (p2BaseDeck.spellbook ?? []).slice(0, 5), collection: [] };
-      const p1Avatar = fallbackP1Avatar ?? avatars[0];
-      const p2Avatar = p2Resolved.avatar ?? fallbackP2Avatar ?? p1Avatar!;
+      const p1Avatar = primaryAvatar ?? avatars[0] ?? fallbackP1Avatar;
+      const hostileAvatar =
+        avatars.find((card) => card.name === 'Spellslinger')
+        ?? fallbackP2Avatar
+        ?? p1Avatar!;
+      const p2Deck: Decks = { atlas: [], spellbook: [], collection: [], avatar: hostileAvatar };
+      const p2Avatar = hostileAvatar ?? p1Avatar!;
       return {
         avatars: { 1: { card: p1Avatar! }, 2: { card: p2Avatar! } },
-        decks: { 1: p1Deck, 2: p2Deck },
+        decks: { 1: { ...p1Deck, avatar: p1Avatar ?? null }, 2: p2Deck },
       };
     }
     if (playMode === 'test') {
@@ -64910,7 +69155,7 @@ function Landing({
     }
 
     const setup = buildSetup();
-    if (playMode !== 'test') {
+    if (playMode !== 'test' && playMode !== 'adventure') {
       const pathfinderIssues: string[] = [];
       const duplicatorIssues: string[] = [];
       if (setup.avatars[1].card.name === 'Pathfinder') {
@@ -64973,24 +69218,41 @@ function Landing({
     }
     const actualOpponent: OpponentType =
       playMode === 'adventure'
-        ? 'solo'
+        ? 'cpu'
         : playMode === 'test' || playMode === 'tutorial'
           ? 'human'
           : opponent;
+    const localPlayerTypes: Record<PlayerId, PlayerTypeSetting> =
+      playMode === 'adventure'
+        ? { 1: 'human', 2: 'cpu' }
+        : { 1: p1Type, 2: p2Type };
     const params: StartParams = {
       setup,
       opponent: actualOpponent,
       cpuProfileId: actualOpponent === 'cpu' ? cpuProfileId : undefined,
-      playerTypes: { 1: p1Type, 2: p2Type },
+      playerTypes: localPlayerTypes,
       mode: playMode,
     };
     if (playMode === 'adventure' && adventureScenario) {
+      const primaryLoadout = adventureSeatLoadouts[1];
+      const adventureSeats: AdventureSeatStartSetup[] = adventureSeatSummaries
+        .map((seat) => {
+          if (!seat.avatar) return null;
+          return {
+            seatId: seat.pid,
+            avatar: structuredClone(seat.avatar),
+            known: seat.loadout.known.map((card) => structuredClone(card)),
+            equipped: seat.loadout.equipped.map((card) => structuredClone(card)),
+          };
+        })
+        .filter((seat): seat is AdventureSeatStartSetup => !!seat);
       params.adventure = {
         scenario: structuredClone(adventureScenario),
         coopPlayers: adventurePlayers,
         startTile: adventureStartTile ?? { x: 0, y: 0 },
-        known: adventureDeckKnown.map(card => structuredClone(card)),
-        equipped: adventureDeckEquipped.map(card => structuredClone(card)),
+        known: primaryLoadout.known.map(card => structuredClone(card)),
+        equipped: primaryLoadout.equipped.map(card => structuredClone(card)),
+        seats: adventureSeats,
       };
     }
     void onStart(params);
@@ -65124,15 +69386,24 @@ function Landing({
   }
 
   if (view === 'adventureDeck') {
+    const seatLoadout = adventureSeatLoadouts[adventureDeckSeat];
     return (
       <AdventureDeckBuilderView
-        initialKnown={adventureDeckKnown}
-        initialEquipped={adventureDeckEquipped}
+        seatLabel={`Player ${adventureDeckSeat}`}
+        initialKnown={seatLoadout.known}
+        initialEquipped={seatLoadout.equipped}
+        initialAvatarName={seatLoadout.avatarName}
+        initialPrecon={seatLoadout.preconId}
+        avatars={avatars}
         cardPool={cardsNoAv}
         rarityCaps={DEFAULT_ADVENTURE_RARITY_CAPS}
-        onSave={(known, equipped) => {
-          setAdventureDeckKnown(known);
-          setAdventureDeckEquipped(equipped);
+        onSave={(known, equipped, avatarName, preconName) => {
+          updateAdventureSeatLoadout(adventureDeckSeat, () => ({
+            preconId: preconName,
+            avatarName,
+            known,
+            equipped,
+          }));
           setView('main');
         }}
         onClose={() => setView('main')}
@@ -65362,8 +69633,160 @@ function Landing({
     flex: '1 1 0',
     opacity: disabled ? 0.38 : landingMode === mode ? 1 : 0.62,
   });
+  const renderAdventureSeatCard = (seat: typeof adventureSeatSummaries[number]) => {
+    const selectedAvatar = seat.avatar;
+    return (
+      <div
+        key={`adventure-seat-${seat.pid}`}
+        style={{
+          border: '1px solid rgba(77, 101, 137, 0.38)',
+          borderRadius: 12,
+          padding: 12,
+          background: 'rgba(10, 17, 28, 0.76)',
+          display: 'grid',
+          gap: 10,
+        }}
+      >
+        <div className="rowwrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+          <div className="title" style={{ fontSize: 16, margin: 0 }}>{`Player ${seat.pid}`}</div>
+          <span className="badge">{selectedAvatar ? 'Ready' : 'Choose Loadout'}</span>
+        </div>
+        <label className="small" style={{ display: 'grid', gap: 4 }}>
+          Adventure Archetype
+          <select
+            value={seat.loadout.preconId ?? ''}
+            onChange={(e) => {
+              const next = e.target.value as AdventurePreconName | '';
+              if (!next) {
+                updateAdventureSeatLoadout(seat.pid, (current) => ({ ...current, preconId: null }));
+                return;
+              }
+              applyAdventurePreconSelection(seat.pid, next as AdventurePreconName);
+            }}
+            style={{
+              background: 'rgba(247, 238, 224, 0.12)',
+              color: 'var(--zelda-ink)',
+              border: '1px solid rgba(149, 112, 78, 0.56)',
+              borderRadius: 6,
+              padding: '8px 10px',
+            }}
+          >
+            <option value="">Custom / Unchosen</option>
+            {adventurePreconNames.map((name) => (
+              <option key={`adventure-seat-${seat.pid}-${name}`} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div style={{ color: 'var(--zelda-muted)', fontSize: 12, lineHeight: 1.35 }}>
+          {seat.loadout.preconId
+            ? `${seat.loadout.preconId}: ${ADVENTURE_PRECONS[seat.loadout.preconId].description ?? 'Adventure archetype selected.'}`
+            : 'Choose an archetype or open the Adventure Deck Builder for a custom loadout.'}
+        </div>
+        <div className="rowwrap" style={{ gap: 12, alignItems: 'center', justifyContent: 'space-between' }}>
+          <div className="stack" style={{ gap: 6, alignItems: 'center' }}>
+            <span className="badge">Avatar</span>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setAdventureAvatarPickerSeat(seat.pid)}
+              style={{
+                padding: 0,
+                background: 'transparent',
+                border: 'none',
+                boxShadow: 'none',
+              }}
+              title={selectedAvatar ? `Change avatar from ${selectedAvatar.name}` : `Choose an Adventure avatar for Player ${seat.pid}`}
+            >
+              {selectedAvatar ? (
+                <MiniCard c={selectedAvatar} scale={1.2} enableHover />
+              ) : (
+                <div
+                  style={{
+                    width: 80,
+                    height: 108,
+                    borderRadius: 8,
+                    border: '1px solid rgba(149, 112, 78, 0.56)',
+                    background: 'rgba(17, 26, 42, 0.85)',
+                    display: 'grid',
+                    placeItems: 'center',
+                    color: 'var(--zelda-muted)',
+                    fontSize: 12,
+                    textAlign: 'center',
+                    padding: 8,
+                  }}
+                >
+                  Choose Avatar
+                </div>
+              )}
+            </button>
+          </div>
+          <div className="stack" style={{ gap: 6, flex: '1 1 180px', minWidth: 160 }}>
+            <div style={{ color: 'var(--zelda-muted)', fontSize: 12, lineHeight: 1.35 }}>
+              {selectedAvatar
+                ? `${selectedAvatar.name} selected. Click the card to change it.`
+                : 'Click the card slot to choose an Adventure avatar.'}
+            </div>
+            <div style={{ color: 'var(--zelda-muted)', fontSize: 12, lineHeight: 1.35 }}>
+              Known Spells: <strong>{seat.knownCount}</strong> / {ADVENTURE_KNOWN_SIZE} • Equipped: <strong>{seat.equippedCount}</strong> / {ADVENTURE_EQUIPPED_SIZE}
+            </div>
+            <div style={{ color: 'var(--zelda-muted)', fontSize: 12, lineHeight: 1.35 }}>
+              Selected loadout: {seat.archetypeName} • Avatar: {selectedAvatar?.name ?? 'Unchosen'}
+            </div>
+            <button
+              className="btn"
+              onClick={() => {
+                setAdventureDeckSeat(seat.pid);
+                setView('adventureDeck');
+              }}
+              style={{ ...emphasizedButtonStyle, padding: '6px 10px', minWidth: 156, width: 'fit-content' }}
+            >
+              Open Adventure Builder
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
+  const adventurePartySetupPanel = (
+    <div className="panel stack landing-subpanel landing-setup-panel">
+      <div className="landing-setup-panel__header">
+        <div className="stack" style={{ gap: 2 }}>
+          <div className="title" style={{ fontSize: '1.3em' }}>Adventure Party</div>
+        </div>
+        <span className="landing-status-pill">{`${adventurePlayers} Player${adventurePlayers === 1 ? '' : 's'}`}</span>
+      </div>
+      <div className="stack" style={{ gap: 8, width: '100%' }}>
+        <span className="badge">Player Character Count</span>
+        <div className="rowwrap" style={{ justifyContent: 'center', width: '100%' }}>
+          <div style={landingToggleShellStyle}>
+            {ADVENTURE_PLAYER_COUNT_OPTIONS.map((count) => (
+              <button
+                key={`adventure-player-count-${count}`}
+                className="btn"
+                onClick={() => setAdventurePlayers(count)}
+                style={landingToggleButtonStyle(adventurePlayers === count)}
+              >
+                {count}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div style={{ color: 'var(--zelda-muted)', fontSize: 12, textAlign: 'center', lineHeight: 1.35 }}>
+          Configure one Adventure deck and avatar per player-character seat. Adventure hotseat rotates through each player character before the hostile AI turn.
+        </div>
+        <div className="stack" style={{ gap: 10 }}>
+          {adventureSeatSummaries.map((seat) => renderAdventureSeatCard(seat))}
+        </div>
+      </div>
+    </div>
+  );
 
   const playerOneSetupPanel = canEditP1 ? (
+    playMode === 'adventure' && sessionMode !== 'online' ? (
+      adventurePartySetupPanel
+    ) : (
     <div className="panel stack landing-subpanel landing-setup-panel">
       <div className="landing-setup-panel__header">
         <div className="stack" style={{ gap: 2 }}>
@@ -65434,6 +69857,7 @@ function Landing({
         )}
       </div>
     </div>
+    )
   ) : (
     <div className="panel stack landing-subpanel landing-setup-panel">
       <div className="landing-setup-panel__header">
@@ -65550,37 +69974,9 @@ function Landing({
       )}
     </div>
   );
+  const showAdventureSingleSeat = sessionMode !== 'online' && playMode === 'adventure';
 
-  const modeContextPanel = playMode === 'adventure' ? (
-    <div className="panel stack landing-subpanel" style={{ gap: 8 }}>
-      <span className="landing-panel-kicker">Adventure Loadout</span>
-      <div className="title">Adventure Deck</div>
-      <div style={{ fontSize: 13, color: 'var(--zelda-muted)' }}>
-        Known Spells: <strong>{adventureDeckKnown.length}</strong> / {ADVENTURE_KNOWN_SIZE} • Equipped: <strong>{adventureDeckEquipped.length}</strong> / {ADVENTURE_EQUIPPED_SIZE}
-      </div>
-      <div className="rowwrap" style={{ gap: 8, justifyContent: 'center' }}>
-        <button
-          className="btn"
-          onClick={() => setView('adventureDeck')}
-          style={{ ...emphasizedButtonStyle, padding: '8px 12px', minWidth: 150, fontSize: 12 }}
-        >
-          Adventure Deck Builder
-        </button>
-        <button
-          className="btn"
-          onClick={() => setView('adventureEditor')}
-          style={{ ...emphasizedButtonStyle, padding: '8px 12px', minWidth: 120, fontSize: 12 }}
-        >
-          Realm Editor
-        </button>
-      </div>
-      {adventureValidationError && (
-        <div style={{ color: '#fca5a5', fontSize: 12 }}>
-          {adventureValidationError}
-        </div>
-      )}
-    </div>
-  ) : null;
+  const modeContextPanel = null;
   const landingChatPanel = (
     <div
       className="panel stack landing-subpanel landing-chat-panel"
@@ -65858,9 +70254,36 @@ function Landing({
           </div>
         ) : null}
 
-        <div className="stack landing-column landing-column--p2">
-          {playerTwoSetupPanel}
-        </div>
+        {!showAdventureSingleSeat ? (
+          <div className="stack landing-column landing-column--p2">
+            {playerTwoSetupPanel}
+          </div>
+        ) : playMode === 'adventure' ? (
+          <div className="stack landing-column landing-column--p2">
+            <AdventureSummaryPanel
+              scenario={adventureScenario}
+              scenarioPresets={ADVENTURE_SCENARIO_PRESETS}
+              playerCount={adventurePlayers}
+              seatSummaries={adventureSeatSummaries}
+              rarityCaps={DEFAULT_ADVENTURE_RARITY_CAPS}
+              validationError={adventureValidationError}
+              onOpenEditor={() => setView('adventureEditor')}
+              onQuickSave={handleSaveAdventureScenario}
+              onQuickLoad={handleLoadAdventureScenario}
+              onExport={handleExportAdventureScenario}
+              onImport={handleImportAdventureScenarioText}
+              onApplyPreset={handleApplyAdventureScenarioPreset}
+              onOpenDeck={() => {
+                setAdventureDeckSeat(1);
+                setView('adventureDeck');
+              }}
+              hasStart={!!adventureStartTile}
+              respawnTile={adventureRespawnTile}
+              className="landing-subpanel landing-setup-panel"
+              style={{ gap: 8 }}
+            />
+          </div>
+        ) : null}
 
         <div className="panel stack landing-command landing-board__command">
           <div className="landing-command__masthead">
@@ -66000,7 +70423,14 @@ function Landing({
                 {playMode !== 'test' && playMode !== 'tutorial' && (
                   <button
                     className="btn"
-                    onClick={() => (playMode === 'adventure' ? setView('adventureDeck') : openDeckBuilder(deckBuilderPid))}
+                    onClick={() => {
+                      if (playMode === 'adventure') {
+                        setAdventureDeckSeat(1);
+                        setView('adventureDeck');
+                        return;
+                      }
+                      openDeckBuilder(deckBuilderPid);
+                    }}
                     style={{ ...emphasizedButtonStyle, minWidth: 104, padding: '9px 10px' }}
                   >
                     Decks
@@ -66064,24 +70494,75 @@ function Landing({
 
       {isOnlineSelected && landingChatOpen ? landingChatPanel : null}
 
-      {playMode === 'adventure' && (
-        <AdventureSummaryPanel
-          scenario={adventureScenario}
-          knownCount={adventureDeckKnown.length}
-          equippedCount={adventureDeckEquipped.length}
-          rarityCounts={adventureRarityCounts}
-          rarityCaps={DEFAULT_ADVENTURE_RARITY_CAPS}
-          validationError={adventureValidationError}
-          onOpenEditor={() => setView('adventureEditor')}
-          onQuickSave={handleSaveAdventureScenario}
-          onQuickLoad={handleLoadAdventureScenario}
-          onExport={handleExportAdventureScenario}
-          onImport={handleImportAdventureScenarioText}
-          onOpenDeck={() => setView('adventureDeck')}
-          adventurePlayers={adventurePlayers}
-          onPlayersChange={setAdventurePlayers}
-          hasStart={!!adventureStartTile}
-        />
+      {playMode === 'adventure' && sessionMode !== 'online' && adventureAvatarPickerSeat != null && (
+        <ModalShell
+          title={`Choose Adventure Avatar — Player ${adventureAvatarPickerSeat}`}
+          onClose={() => setAdventureAvatarPickerSeat(null)}
+        >
+          <div className="stack" style={{ gap: 12, maxHeight: '70vh', overflowY: 'auto', paddingRight: 4 }}>
+            <div style={{ fontSize: 12, color: '#9fb0c2', lineHeight: 1.4 }}>
+              Click an avatar card to use it for this Adventure loadout.
+            </div>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(108px, 1fr))',
+                gap: 10,
+              }}
+            >
+              {avatars.map((avatar) => {
+                const active = adventureSelectedAvatarBySeat[adventureAvatarPickerSeat]?.name === avatar.name;
+                return (
+                  <button
+                    key={avatar.name}
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      updateAdventureSeatLoadout(adventureAvatarPickerSeat, (current) => ({
+                        ...current,
+                        avatarName: avatar.name,
+                      }));
+                      setAdventureAvatarPickerSeat(null);
+                    }}
+                    style={{
+                      padding: 8,
+                      minWidth: 0,
+                      borderRadius: 10,
+                      border: active ? '1px solid rgba(125, 211, 252, 0.8)' : '1px solid rgba(84, 104, 137, 0.44)',
+                      background: active ? 'rgba(17, 33, 47, 0.96)' : 'rgba(12, 20, 33, 0.92)',
+                      boxShadow: active ? '0 0 0 1px rgba(125, 211, 252, 0.22)' : undefined,
+                      display: 'grid',
+                      justifyItems: 'center',
+                      gap: 6,
+                    }}
+                    title={avatar.name}
+                  >
+                    <MiniCard c={avatar} scale={1.15} enableHover />
+                    <div style={{ fontSize: 12, color: active ? '#d8f0ff' : '#e5eefc', fontWeight: active ? 700 : 500 }}>
+                      {avatar.name}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+            {adventureSelectedAvatarBySeat[adventureAvatarPickerSeat] && (
+              <div className="rowwrap" style={{ justifyContent: 'center', gap: 8 }}>
+                <button
+                  className="btn"
+                  onClick={() => {
+                    updateAdventureSeatLoadout(adventureAvatarPickerSeat, (current) => ({
+                      ...current,
+                      avatarName: '',
+                    }));
+                    setAdventureAvatarPickerSeat(null);
+                  }}
+                >
+                  Clear Avatar
+                </button>
+              </div>
+            )}
+          </div>
+        </ModalShell>
       )}
 
       {serverSaveNotice && (
@@ -66554,9 +71035,17 @@ function Landing({
 
 type AdventureSummaryPanelProps = {
   scenario: AdventureScenario | null;
-  knownCount: number;
-  equippedCount: number;
-  rarityCounts: Record<AdvRarity, number>;
+  scenarioPresets: AdventureScenarioPreset[];
+  playerCount: AdventureSeatPid;
+  seatSummaries: Array<{
+    pid: AdventureSeatPid;
+    loadout: AdventureSeatLoadout;
+    avatar: Extract<Card, { kind: 'Avatar' }> | null;
+    knownCount: number;
+    equippedCount: number;
+    rarityCounts: Record<AdvRarity, number>;
+    archetypeName: string;
+  }>;
   rarityCaps: Record<AdvRarity, number>;
   validationError?: string | null;
   onOpenEditor: () => void;
@@ -66565,16 +71054,18 @@ type AdventureSummaryPanelProps = {
   onQuickLoad: () => void;
   onExport: () => void;
   onImport: (text: string) => void;
-  adventurePlayers: number;
-  onPlayersChange: (value: number) => void;
+  onApplyPreset: (presetId: string) => void;
   hasStart: boolean;
+  respawnTile: { x: number; y: number } | null;
+  className?: string;
+  style?: React.CSSProperties;
 };
 
 function AdventureSummaryPanel({
   scenario,
-  knownCount,
-  equippedCount,
-  rarityCounts,
+  scenarioPresets,
+  playerCount,
+  seatSummaries,
   rarityCaps,
   validationError,
   onOpenEditor,
@@ -66583,9 +71074,11 @@ function AdventureSummaryPanel({
   onQuickLoad,
   onExport,
   onImport,
-  adventurePlayers,
-  onPlayersChange,
+  onApplyPreset,
   hasStart,
+  respawnTile,
+  className,
+  style,
 }: AdventureSummaryPanelProps) {
   const fileInput = React.useRef<HTMLInputElement | null>(null);
   const handleImportClick = () => fileInput.current?.click();
@@ -66599,39 +71092,111 @@ function AdventureSummaryPanel({
   const summary = scenario
     ? `${scenario.size.w}×${scenario.size.h} • ${scenario.label}`
     : 'No realm configured';
+  const maxDays = resolveAdventureCampaignMaxDays(scenario?.campaign, playerCount);
+  const startTile = scenario ? findAdventureStartTile(scenario) : null;
+  const respawnTileNumber =
+    scenario && respawnTile
+      ? tileNumberFrom({ width: scenario.size.w }, respawnTile.x, respawnTile.y)
+      : null;
+  const respawnMatchesStart =
+    !!startTile &&
+    !!respawnTile &&
+    startTile.x === respawnTile.x &&
+    startTile.y === respawnTile.y;
   return (
-    <div className="panel stack" style={{ gap: 12 }}>
+    <div className={['panel', 'stack', className].filter(Boolean).join(' ')} style={{ gap: 12, ...(style ?? {}) }}>
       <div className="title">Adventure Realm</div>
       <div style={{ fontSize: 13, color: '#e5eefc' }}>{summary}</div>
       <div style={{ fontSize: 12, color: hasStart ? '#7dd3fc' : '#fca5a5' }}>
         {hasStart ? 'Starting tile set' : 'Select a starting tile in the editor'}
       </div>
+      <div style={{ fontSize: 12, color: respawnTile ? '#86efac' : '#fca5a5' }}>
+        {respawnTile
+          ? `Respawn tile set${respawnTileNumber != null ? ` • Tile ${respawnTileNumber}` : ''}${respawnMatchesStart ? ' (same as start)' : ''}`
+          : 'Select a respawn tile in the editor'}
+      </div>
       <div style={{ fontSize: 12, color: '#9fb0c2' }}>
-        Known Spells: <strong>{knownCount}</strong> / {ADVENTURE_KNOWN_SIZE} • Equipped: <strong>{equippedCount}</strong> / {ADVENTURE_EQUIPPED_SIZE}
+        Party Size: <strong>{playerCount}</strong> player character{playerCount === 1 ? '' : 's'}
       </div>
-      <div className="rowwrap" style={{ gap: 6 }}>
-        {(['Ordinary', 'Exceptional', 'Elite', 'Unique'] as AdvRarity[]).map(rarity => (
-          <div key={rarity} className="badge">
-            {rarity}: {(rarityCounts[rarity] ?? 0)} / {rarityCaps[rarity]}
-          </div>
-        ))}
+      <div style={{ fontSize: 12, color: '#9fb0c2' }}>
+        Campaign: <strong>{maxDays != null ? `${maxDays} day limit` : 'No day limit set'}</strong>
       </div>
-      <label className="small" style={{ opacity: 0.85 }}>
-        Players:&nbsp;
-        <select value={adventurePlayers} onChange={(e) => onPlayersChange(parseInt(e.target.value, 10) || 1)}>
-          {[1, 2, 3, 4].map((count) => (
-            <option key={count} value={count}>{count}</option>
+      <div className="stack" style={{ gap: 8 }}>
+        <div style={{ fontSize: 12, color: '#9fb0c2' }}>Party Loadouts</div>
+        <div className="stack" style={{ gap: 8 }}>
+          {seatSummaries.map((seat) => (
+            <div
+              key={`summary-seat-${seat.pid}`}
+              style={{
+                border: '1px solid #243247',
+                borderRadius: 10,
+                padding: '10px 12px',
+                background: 'rgba(11, 17, 22, 0.7)',
+                display: 'grid',
+                gap: 6,
+              }}
+            >
+              <div style={{ fontSize: 13, color: '#e5eefc', fontWeight: 700 }}>
+                {`Player ${seat.pid}`} • {seat.archetypeName}
+              </div>
+              <div style={{ fontSize: 12, color: '#9fb0c2' }}>
+                Avatar: <strong>{seat.avatar?.name ?? 'Unchosen'}</strong>
+              </div>
+              <div style={{ fontSize: 12, color: '#9fb0c2' }}>
+                Known Spells: <strong>{seat.knownCount}</strong> / {ADVENTURE_KNOWN_SIZE} • Equipped: <strong>{seat.equippedCount}</strong> / {ADVENTURE_EQUIPPED_SIZE}
+              </div>
+              <div className="rowwrap" style={{ gap: 6 }}>
+                {(['Ordinary', 'Exceptional', 'Elite', 'Unique'] as AdvRarity[]).map((rarity) => (
+                  <div key={`${seat.pid}-${rarity}`} className="badge">
+                    {rarity}: {(seat.rarityCounts[rarity] ?? 0)} / {rarityCaps[rarity]}
+                  </div>
+                ))}
+              </div>
+            </div>
           ))}
-        </select>
-      </label>
+        </div>
+      </div>
+      {scenarioPresets.length > 0 && (
+        <div className="stack" style={{ gap: 8 }}>
+          <div style={{ fontSize: 12, color: '#9fb0c2' }}>Built-In Scenarios</div>
+          <div className="stack" style={{ gap: 8 }}>
+            {scenarioPresets.map((preset) => (
+              <div
+                key={preset.id}
+                style={{
+                  border: '1px solid #243247',
+                  borderRadius: 10,
+                  padding: '10px 12px',
+                  background: 'rgba(11, 17, 22, 0.7)',
+                }}
+              >
+                <div className="rowwrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <div className="stack" style={{ gap: 4, minWidth: 0 }}>
+                    <div style={{ fontSize: 13, color: '#e5eefc', fontWeight: 700 }}>{preset.label}</div>
+                    <div style={{ fontSize: 12, color: '#9fb0c2' }}>
+                      {preset.size.w}×{preset.size.h}
+                      {preset.campaign?.maxDays ? ` • ${preset.campaign.maxDays} day limit` : ''}
+                      {preset.description ? ` • ${preset.description}` : ''}
+                    </div>
+                  </div>
+                  <button className="btn" onClick={() => onApplyPreset(preset.id)}>Load Preset</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      <div className="small" style={{ opacity: 0.85 }}>
+        Players: {playerCount}
+      </div>
       {validationError && (
         <div style={{ color: '#fca5a5', fontSize: 12 }}>
           {validationError}
         </div>
       )}
       <div className="rowwrap" style={{ gap: 8 }}>
-        <button className="btn" onClick={onOpenEditor}>Edit Realm</button>
-        <button className="btn" onClick={onOpenDeck}>Adventure Deck</button>
+        <button className="btn" onClick={onOpenEditor}>Realm Editor</button>
+        <button className="btn" onClick={onOpenDeck}>Adventure Deck Builder</button>
       </div>
       <div className="rowwrap" style={{ gap: 8, flexWrap: 'wrap' }}>
         <button className="btn" onClick={onQuickSave}>Save (Local)</button>
@@ -66647,7 +71212,7 @@ function AdventureSummaryPanel({
         />
       </div>
       <div style={{ fontSize: 12, color: '#9fb0c2' }}>
-        Use the editor to lay out tiles, encounters, and the mandatory starting position before launching your run.
+        Use the editor to lay out tiles, encounters, the starting tile, the respawn point, and the optional campaign day limit before launching your run.
       </div>
     </div>
   );
@@ -66707,12 +71272,17 @@ function AdventureEditorView({
   }
 
   const tileCount = scenario.size.w * scenario.size.h;
-  const selectedTile = selected ? scenario.tiles[advKey(selected.x, selected.y)] ?? { cards: [], fog: true, starting: false } : null;
+  const selectedTile = selected ? scenario.tiles[advKey(selected.x, selected.y)] ?? { cards: [], fog: true, entered: false, revealed: false, starting: false } : null;
+  const selectedTileNumber = selected ? tileNumberFrom({ width: scenario.size.w }, selected.x, selected.y) : null;
+  const p1Respawn = scenario.respawnTiles?.[1] ?? null;
+  const p2Respawn = scenario.respawnTiles?.[2] ?? null;
+  const selectedIsP1Respawn = !!selected && !!p1Respawn && p1Respawn.x === selected.x && p1Respawn.y === selected.y;
+  const selectedIsP2Respawn = !!selected && !!p2Respawn && p2Respawn.x === selected.x && p2Respawn.y === selected.y;
 
   const updateTile = (x: number, y: number, mutator: (tile: AdventureTile) => void) => {
     onUpdateScenario((draft) => {
       const key = advKey(x, y);
-      const tile = draft.tiles[key] ?? (draft.tiles[key] = { cards: [], fog: true, entered: false, starting: false });
+      const tile = draft.tiles[key] ?? (draft.tiles[key] = { cards: [], fog: true, entered: false, revealed: false, starting: false });
       mutator(tile);
     });
   };
@@ -66752,15 +71322,43 @@ function AdventureEditorView({
           <div className="title" style={{ marginBottom: 0 }}>Adventure Editor</div>
           <button className="btn" onClick={onClose}>Back to Landing</button>
         </div>
-        <label className="small" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-          Realm Name
-          <input
-            type="text"
-            value={scenario.label}
-            onChange={(e) => onSetScenario(prev => prev ? { ...prev, label: e.target.value } : prev)}
-            style={{ padding: 8, borderRadius: 6, border: '1px solid #283241', background: '#0b1116', color: '#e5eefc' }}
-          />
-        </label>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 220px', gap: 12 }}>
+          <label className="small" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            Realm Name
+            <input
+              type="text"
+              value={scenario.label}
+              onChange={(e) => onSetScenario(prev => prev ? { ...prev, label: e.target.value } : prev)}
+              style={{ padding: 8, borderRadius: 6, border: '1px solid #283241', background: '#0b1116', color: '#e5eefc' }}
+            />
+          </label>
+          <label className="small" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            Max Days
+            <input
+              type="number"
+              min={1}
+              step={1}
+              value={scenario.campaign?.maxDays ?? ''}
+              onChange={(e) => {
+                const raw = e.target.value;
+                const maxDays = raw.trim() === '' ? null : normalizeAdventureMaxDays(raw);
+                onSetScenario((prev) => {
+                  if (!prev) return prev;
+                  return {
+                    ...prev,
+                    campaign: {
+                      ...cloneAdventureScenarioCampaign(prev.campaign),
+                      maxDays,
+                    },
+                  };
+                });
+              }}
+              placeholder="Unlimited"
+              style={{ padding: 8, borderRadius: 6, border: '1px solid #283241', background: '#0b1116', color: '#e5eefc' }}
+            />
+            <span style={{ fontSize: 11, color: '#9fb0c2' }}>Blank leaves the campaign uncapped.</span>
+          </label>
+        </div>
         <div className="rowwrap" style={{ gap: 8, flexWrap: 'wrap' }}>
           {ADVENTURE_SIZE_OPTIONS.map((size) => {
             const active = scenario.size.w === size.w && scenario.size.h === size.h;
@@ -66785,6 +71383,8 @@ function AdventureEditorView({
                 const key = advKey(x, y);
                 const tile = scenario.tiles[key] || { cards: [], fog: true, starting: false };
                 const isSelected = selected?.x === x && selected?.y === y;
+                const isP1Respawn = p1Respawn?.x === x && p1Respawn?.y === y;
+                const isP2Respawn = p2Respawn?.x === x && p2Respawn?.y === y;
                 return (
                   <div
                     key={key}
@@ -66796,6 +71396,10 @@ function AdventureEditorView({
                       border: tile.starting ? '2px solid #7dd3fc' : '1px solid #2c3c57',
                       background: '#111a2a',
                       outline: isSelected ? '2px solid #fcd34d' : 'none',
+                      boxShadow: [
+                        isP1Respawn ? 'inset 0 0 0 2px rgba(134, 239, 172, 0.9)' : '',
+                        isP2Respawn ? 'inset 0 0 0 2px rgba(251, 191, 36, 0.88)' : '',
+                      ].filter(Boolean).join(', '),
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
@@ -66809,18 +71413,31 @@ function AdventureEditorView({
                     {tile.starting && (
                       <span style={{ position: 'absolute', bottom: 2, right: 4, fontSize: 9, color: '#7dd3fc' }}>START</span>
                     )}
+                    {isP1Respawn && (
+                      <span style={{ position: 'absolute', top: 2, left: 4, fontSize: 9, color: '#86efac', fontWeight: 700 }}>P1</span>
+                    )}
+                    {isP2Respawn && (
+                      <span style={{ position: 'absolute', top: 2, right: 4, fontSize: 9, color: '#fbbf24', fontWeight: 700 }}>P2</span>
+                    )}
                   </div>
                 );
               })}
             </div>
             <div className="small" style={{ opacity: 0.75, marginTop: 6 }}>
-              Click to edit. Turquoise border marks the starting tile.
+              Click to edit. Turquoise marks the start tile, green marks P1 respawn, and amber marks P2 respawn.
             </div>
           </div>
           <div style={{ border: '1px solid #203047', borderRadius: 10, padding: 8, maxHeight: 420, overflowY: 'auto' }}>
             {selected && selectedTile ? (
               <div className="stack" style={{ gap: 8 }}>
-                <div style={{ fontWeight: 700 }}>Tile {selected.x + 1},{selected.y + 1}</div>
+                <div style={{ fontWeight: 700 }}>
+                  Tile {selected.x + 1},{selected.y + 1}{selectedTileNumber != null ? ` • #${selectedTileNumber}` : ''}
+                </div>
+                <div className="rowwrap" style={{ gap: 6 }}>
+                  {selectedTile.starting && <span className="badge">Starting Tile</span>}
+                  {selectedIsP1Respawn && <span className="badge" style={{ background: 'rgba(22, 101, 52, 0.6)' }}>P1 Respawn</span>}
+                  {selectedIsP2Respawn && <span className="badge" style={{ background: 'rgba(146, 64, 14, 0.65)' }}>P2 Respawn</span>}
+                </div>
                 <button
                   className="btn"
                   onClick={() => {
@@ -66829,12 +71446,42 @@ function AdventureEditorView({
                         draft.tiles[key].starting = false;
                       }
                       const key = advKey(selected.x, selected.y);
-                      const tile = draft.tiles[key] ?? (draft.tiles[key] = { cards: [], fog: true, starting: false });
+                      const tile = draft.tiles[key] ?? (draft.tiles[key] = { cards: [], fog: true, entered: false, revealed: false, starting: false });
                       tile.starting = true;
+                      draft.respawnTiles = { ...(draft.respawnTiles ?? {}) };
+                      if (!draft.respawnTiles[1]) {
+                        draft.respawnTiles[1] = { x: selected.x, y: selected.y };
+                      }
                     });
                   }}
                 >
                   Set as Starting Tile
+                </button>
+                <button
+                  className="btn"
+                  onClick={() => {
+                    onUpdateScenario((draft) => {
+                      draft.respawnTiles = {
+                        ...(draft.respawnTiles ?? {}),
+                        1: { x: selected.x, y: selected.y },
+                      };
+                    });
+                  }}
+                >
+                  Set as P1 Respawn
+                </button>
+                <button
+                  className="btn"
+                  onClick={() => {
+                    onUpdateScenario((draft) => {
+                      draft.respawnTiles = {
+                        ...(draft.respawnTiles ?? {}),
+                        2: { x: selected.x, y: selected.y },
+                      };
+                    });
+                  }}
+                >
+                  Set as P2 Respawn
                 </button>
                 <div style={{ borderTop: '1px solid #2b3a55', paddingTop: 8, marginTop: 4, fontWeight: 700 }}>
                   Cards ({selectedTile.cards.length})
@@ -66945,8 +71592,13 @@ function AdventureEditorView({
             }}
           >
             <div className="rowwrap" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-              <div className="title" style={{ margin: 0 }}>
-                Adventure Map — {scenario.label || 'Untitled'} ({scenario.size.w}×{scenario.size.h})
+              <div className="stack" style={{ gap: 4 }}>
+                <div className="title" style={{ margin: 0 }}>
+                  Adventure Map — {scenario.label || 'Untitled'} ({scenario.size.w}×{scenario.size.h})
+                </div>
+                <div style={{ fontSize: 12, color: '#9fb0c2' }}>
+                  Campaign: {scenario.campaign?.maxDays ? `${scenario.campaign.maxDays} day limit` : 'No day limit set'}
+                </div>
               </div>
               <div className="rowwrap" style={{ gap: 8 }}>
                 <button className="btn" onClick={() => window.print?.()}>Print</button>
@@ -66972,6 +71624,8 @@ function AdventureEditorView({
                   const key = advKey(x, y);
                   const tile = scenario.tiles[key] || { cards: [], fog: true, starting: false };
                   const tileNum = tileNumberFrom({ width: scenario.size.w }, x, y);
+                  const isP1Respawn = p1Respawn?.x === x && p1Respawn?.y === y;
+                  const isP2Respawn = p2Respawn?.x === x && p2Respawn?.y === y;
                   const names = tile.cards.map(card => {
                     const label = card.name;
                     const face = card.faceDown ? ' (face-down)' : '';
@@ -66993,7 +71647,11 @@ function AdventureEditorView({
                     >
                       <div style={{ fontWeight: 700, color: '#e5eefc', display: 'flex', justifyContent: 'space-between' }}>
                         <span>Tile {tileNum}</span>
-                        {tile.starting && <span style={{ color: '#7dd3fc', fontSize: 12 }}>START</span>}
+                        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                          {isP1Respawn && <span style={{ color: '#86efac', fontSize: 12 }}>P1 RESP</span>}
+                          {isP2Respawn && <span style={{ color: '#fbbf24', fontSize: 12 }}>P2 RESP</span>}
+                          {tile.starting && <span style={{ color: '#7dd3fc', fontSize: 12 }}>START</span>}
+                        </div>
                       </div>
                       {names.length > 0 ? (
                         <div style={{ color: '#c7d3e8', fontSize: 12, lineHeight: 1.35, whiteSpace: 'pre-wrap' }}>
@@ -67023,10 +71681,17 @@ function AdventureEditorView({
                   const key = advKey(x, y);
                   const tile = scenario.tiles[key] || { cards: [], fog: true, starting: false };
                   const tileNum = tileNumberFrom({ width: scenario.size.w }, x, y);
+                  const flags = [
+                    tile.starting ? 'Start' : '',
+                    p1Respawn?.x === x && p1Respawn?.y === y ? 'P1 Respawn' : '',
+                    p2Respawn?.x === x && p2Respawn?.y === y ? 'P2 Respawn' : '',
+                  ].filter(Boolean);
                   const names = tile.cards.map(card => `${card.name}${card.faceDown ? ' (face-down)' : ''}`);
                   return (
                     <div key={`legend-${key}`} style={{ marginBottom: 6, color: '#c7d3e8', fontSize: 12, lineHeight: 1.4 }}>
-                      <strong style={{ color: '#e5eefc' }}>Tile {tileNum}{tile.starting ? ' (Start)' : ''}:</strong>{' '}
+                      <strong style={{ color: '#e5eefc' }}>
+                        Tile {tileNum}{flags.length > 0 ? ` (${flags.join(', ')})` : ''}:
+                      </strong>{' '}
                       {names.length > 0 ? names.join(', ') : '—'}
                     </div>
                   );
@@ -67041,17 +71706,30 @@ function AdventureEditorView({
 }
 
 type AdventureDeckBuilderViewProps = {
+  seatLabel?: string;
   initialKnown: Card[];
   initialEquipped: Card[];
+  initialAvatarName: string | null;
+  initialPrecon: AdventurePreconName | null;
+  avatars: Extract<Card, { kind: 'Avatar' }>[];
   cardPool: Card[];
   rarityCaps: Record<AdvRarity, number>;
-  onSave: (known: Card[], equipped: Card[]) => void;
+  onSave: (
+    known: Card[],
+    equipped: Card[],
+    avatarName: string,
+    preconName: AdventurePreconName | null,
+  ) => void;
   onClose: () => void;
 };
 
 function AdventureDeckBuilderView({
+  seatLabel,
   initialKnown,
   initialEquipped,
+  initialAvatarName,
+  initialPrecon,
+  avatars,
   cardPool,
   rarityCaps,
   onSave,
@@ -67060,7 +71738,13 @@ function AdventureDeckBuilderView({
   const [tab, setTab] = useState<'browse' | 'known' | 'equipped'>('browse');
   const [known, setKnown] = useState<Card[]>(() => initialKnown.map(c => structuredClone(c)));
   const [equipped, setEquipped] = useState<Card[]>(() => initialEquipped.map(c => structuredClone(c)));
+  const [selectedAvatarName, setSelectedAvatarName] = useState<string>(initialAvatarName ?? '');
+  const [selectedPrecon, setSelectedPrecon] = useState<AdventurePreconName | null>(initialPrecon);
   const adventurePrecons = useMemo(() => Object.keys(ADVENTURE_PRECONS) as AdventurePreconName[], []);
+  const selectedAvatar = useMemo(
+    () => findAdventureAvatarByName(avatars, selectedAvatarName),
+    [avatars, selectedAvatarName]
+  );
 
   const rarityCounts = useMemo(() => {
     const counts: Record<AdvRarity, number> = { Ordinary: 0, Exceptional: 0, Elite: 0, Unique: 0 };
@@ -67071,39 +71755,23 @@ function AdventureDeckBuilderView({
     return counts;
   }, [known]);
 
-  const cardsByName = useMemo(() => {
-    const map = new Map<string, Card[]>();
-    for (const card of cardPool) {
-      const key = card.name.toLowerCase();
-      const existing = map.get(key);
-      if (existing) existing.push(card);
-      else map.set(key, [card]);
-    }
-    return map;
-  }, [cardPool]);
-
-  const buildCardsFromSpecs = useCallback((specs: AdventureCardSpec[]): Card[] => {
-    const result: Card[] = [];
-    for (const spec of specs) {
-      const bucket = cardsByName.get(spec.name.toLowerCase());
-      if (!bucket || bucket.length === 0) continue;
-      const copies = spec.count ?? 1;
-      for (let i = 0; i < copies; i++) {
-        const base = bucket[i % bucket.length];
-        result.push(newCardInstance(base));
-      }
-    }
-    return result;
-  }, [cardsByName]);
-
   const applyAdventurePrecon = useCallback((name: AdventurePreconName) => {
     const precon = ADVENTURE_PRECONS[name];
     if (!precon) return;
-    const preconKnown = buildCardsFromSpecs(precon.known);
-    const preconEquipped = buildCardsFromSpecs(precon.equipped);
+    const preconKnown = buildAdventureCardsFromSpecs(cardPool, precon.known);
+    const preconEquipped = buildAdventureCardsFromSpecs(cardPool, precon.equipped);
     setKnown(preconKnown.slice(0, ADVENTURE_KNOWN_SIZE));
     setEquipped(preconEquipped.slice(0, ADVENTURE_EQUIPPED_SIZE));
-  }, [buildCardsFromSpecs]);
+    setSelectedPrecon(name);
+    const suggestedAvatarName =
+      'avatarName' in precon && typeof precon.avatarName === 'string'
+        ? precon.avatarName
+        : '';
+    if (!findAdventureAvatarByName(avatars, selectedAvatarName) && suggestedAvatarName) {
+      const suggested = findAdventureAvatarByName(avatars, suggestedAvatarName);
+      if (suggested) setSelectedAvatarName(suggested.name);
+    }
+  }, [avatars, cardPool, selectedAvatarName]);
 
   const addKnown = (card: Card) => {
     if (known.length >= ADVENTURE_KNOWN_SIZE) {
@@ -67134,9 +71802,17 @@ function AdventureDeckBuilderView({
 
   const removeKnown = (id: string) => setKnown(prev => prev.filter(card => card.id !== id));
   const removeEquipped = (id: string) => setEquipped(prev => prev.filter(card => card.id !== id));
-  const clearAll = () => { setKnown([]); setEquipped([]); };
+  const clearAll = () => {
+    setKnown([]);
+    setEquipped([]);
+    setSelectedPrecon(null);
+  };
 
   const handleSave = () => {
+    if (!selectedAvatar) {
+      alert('Choose an Adventure avatar before saving this loadout.');
+      return;
+    }
     if (known.length !== ADVENTURE_KNOWN_SIZE) {
       alert(`Known Spells must contain exactly ${ADVENTURE_KNOWN_SIZE} cards.`);
       return;
@@ -67145,7 +71821,12 @@ function AdventureDeckBuilderView({
       alert(`Equipped Spells must contain exactly ${ADVENTURE_EQUIPPED_SIZE} cards.`);
       return;
     }
-    onSave(known.map(c => structuredClone(c)), equipped.map(c => structuredClone(c)));
+    onSave(
+      known.map(c => structuredClone(c)),
+      equipped.map(c => structuredClone(c)),
+      selectedAvatar.name,
+      selectedPrecon,
+    );
   };
 
   const TabButton = ({ id, label }: { id: 'browse' | 'known' | 'equipped'; label: string }) => (
@@ -67158,12 +71839,39 @@ function AdventureDeckBuilderView({
     <div className="app" style={{ gap: 16, padding: 16 }}>
       <div className="panel stack" style={{ gridColumn: '1 / -1', gap: 16 }}>
         <div className="rowwrap" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-          <div className="title">Adventure Deck Builder</div>
+          <div className="title">{seatLabel ? `Adventure Deck Builder — ${seatLabel}` : 'Adventure Deck Builder'}</div>
           <button className="btn" onClick={onClose}>Back</button>
         </div>
         <div style={{ fontSize: 13, color: '#9fb0c2' }}>
           Build two piles: <strong>{ADVENTURE_KNOWN_SIZE}</strong> Known Spells (rarity-limited) and
           <strong> {ADVENTURE_EQUIPPED_SIZE}</strong> Equipped Spells (your starting hand).
+        </div>
+        <div className="stack" style={{ gap: 6 }}>
+          <span className="badge">Avatar</span>
+          <div className="rowwrap" style={{ gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+            <select
+              value={selectedAvatarName}
+              onChange={(e) => setSelectedAvatarName(e.target.value)}
+              style={{
+                minWidth: 220,
+                background: 'rgba(247, 238, 224, 0.12)',
+                color: 'var(--zelda-ink)',
+                border: '1px solid rgba(149, 112, 78, 0.56)',
+                borderRadius: 6,
+                padding: '8px 10px',
+              }}
+            >
+              <option value="">Choose Avatar</option>
+              {avatars.map((avatar) => (
+                <option key={avatar.name} value={avatar.name}>{avatar.name}</option>
+              ))}
+            </select>
+            {selectedAvatar ? (
+              <MiniCard c={selectedAvatar} scale={1.15} enableHover />
+            ) : (
+              <div style={{ color: '#9fb0c2', fontSize: 12 }}>No avatar selected yet.</div>
+            )}
+          </div>
         </div>
         <div className="stack" style={{ gap: 6 }}>
           <span className="badge">Archetypes</span>
@@ -67173,10 +71881,15 @@ function AdventureDeckBuilderView({
                 key={name}
                 className="btn"
                 onClick={() => applyAdventurePrecon(name)}
+                title={ADVENTURE_PRECONS[name].description}
+                style={{ opacity: selectedPrecon === name ? 1 : 0.75 }}
               >
                 {name}
               </button>
             ))}
+          </div>
+          <div style={{ fontSize: 12, color: '#9fb0c2' }}>
+            Current archetype: <strong>{selectedPrecon ?? 'Custom'}</strong>
           </div>
         </div>
         <div className="rowwrap" style={{ gap: 12 }}>
@@ -67190,7 +71903,7 @@ function AdventureDeckBuilderView({
               <button
                 className="btn"
                 onClick={handleSave}
-                disabled={known.length !== ADVENTURE_KNOWN_SIZE || equipped.length !== ADVENTURE_EQUIPPED_SIZE}
+                disabled={!selectedAvatar || known.length !== ADVENTURE_KNOWN_SIZE || equipped.length !== ADVENTURE_EQUIPPED_SIZE}
               >
                 Save Adventure Deck (Known {known.length}/{ADVENTURE_KNOWN_SIZE}, Equipped {equipped.length}/{ADVENTURE_EQUIPPED_SIZE})
               </button>
@@ -67283,8 +71996,8 @@ function Board({
       | { kind: 'artifact'; artifact: Artifact; anchor?: { x: number; y: number } }
   ) => void;
   avatarEmotes: Partial<Record<PlayerId, string>>;
-  adventureViewportMode: 'near' | 'far';
-  onAdventureViewportModeChange: (mode: 'near' | 'far') => void;
+  adventureViewportMode: AdventureViewportMode;
+  onAdventureViewportModeChange: (mode: AdventureViewportMode) => void;
   tutorialFocusUnitId?: string;
   tutorialFocusLabel?: string | null;
   portraitMode?: boolean;
@@ -67296,6 +72009,7 @@ function Board({
   const [hoverCarry, setHoverCarry] = useState<{ arts: Artifact[]; x: number; y: number } | null>(null)
   const [foregroundUnitId, setForegroundUnitId] = useState<string | null>(null);
   const [hoveredPendingTileKey, setHoveredPendingTileKey] = useState<string | null>(null);
+  const [selectedPendingDirectAttackKey, setSelectedPendingDirectAttackKey] = useState<string | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
   const [avatarTileScale, setAvatarTileScale] = useState(1);
   const [zoom, setZoom] = useState(1);
@@ -67319,6 +72033,7 @@ function Board({
     lastY: 0,
     moved: false,
   });
+
   const [isImpact, setIsImpact] = useState(false);
   const [isHitstop, setIsHitstop] = useState(false);
   const [shakeOffset, setShakeOffset] = useState({ x: 0, y: 0 });
@@ -67361,6 +72076,7 @@ function Board({
   const lastFxVisualEventIdRef = useRef(0);
   const impactTimerRef = useRef<number | null>(null);
   const hitstopTimerRef = useRef<number | null>(null);
+  const boardScrollRef = useRef<HTMLDivElement | null>(null);
   const clampValue = (value: number, max: number, min = 0) => Math.min(Math.max(value, min), Math.max(min, max));
   const MIN_ZOOM = 0.6;
   const MAX_ZOOM = 1.8;
@@ -67471,14 +72187,53 @@ function Board({
   const adventureRuntime = (game as any)._adventure as AdventureRuntime | undefined;
   const adventureActive = Boolean(adventureRuntime?.enabled);
   const adventureTiles = adventureRuntime?.enabled && adventureRuntime?.scenario ? adventureRuntime.scenario.tiles : null;
-  const adventureViewTiles = adventureActive ? (adventureViewportMode === 'far' ? 5 : 3) : null;
-  const VIEWPORT_COLUMNS = adventureActive ? (adventureViewTiles ?? game.width) : game.width;
-  const VIEWPORT_ROWS = adventureActive ? (adventureViewTiles ?? game.height) : game.height;
+  const resolveAdventureViewportAnchor = useCallback((pid: PlayerId): { x: number; y: number } | null => {
+    const avatar = game.avatars?.[pid];
+    const ax = Number((avatar as any)?.x);
+    const ay = Number((avatar as any)?.y);
+    const avatarRegion = (((avatar as any)?.region ?? 'surface') as Region);
+    if (avatar && !(avatar as any).inactive && avatarRegion === 'surface' && Number.isFinite(ax) && Number.isFinite(ay) && inside(game, ax, ay)) {
+      return { x: ax, y: ay };
+    }
+    if (adventureRuntime?.enabled) {
+      const hostilePid = (adventureRuntime.villain as PlayerId | undefined) ?? HOSTILE_VILLAIN_PID;
+      const visibleHostiles = adventureVisibleEnemyUnits(game, hostilePid)
+        .map((unit) => ({
+          unit,
+          x: Number((unit as any).x),
+          y: Number((unit as any).y),
+          region: (((unit as any).region ?? 'surface') as Region),
+        }))
+        .filter((entry) => entry.region === 'surface' && Number.isFinite(entry.x) && Number.isFinite(entry.y) && inside(game, entry.x, entry.y));
+      const preferred = visibleHostiles.find((entry) => {
+        const site = cellOf(game, entry.x, entry.y).site;
+        return !!site && site.controller != null && site.controller !== hostilePid;
+      }) ?? visibleHostiles[0];
+      if (preferred) return { x: preferred.x, y: preferred.y };
+    }
+    const fallback = game.avatars?.[1];
+    const fx = Number((fallback as any)?.x);
+    const fy = Number((fallback as any)?.y);
+    if (fallback && Number.isFinite(fx) && Number.isFinite(fy) && inside(game, fx, fy)) {
+      return { x: fx, y: fy };
+    }
+    return null;
+  }, [adventureRuntime, game]);
+  const adventureViewTiles = adventureActive ? adventureViewportTilesForMode(adventureViewportMode) : null;
   const fullBoardColumns = game.width;
   const fullBoardRows = game.height;
   const focusViewport = portraitMode && portraitBoardViewMode === 'focus3x3';
-  const boardColumns = focusViewport ? Math.min(3, fullBoardColumns) : fullBoardColumns;
-  const boardRows = focusViewport ? Math.min(3, fullBoardRows) : fullBoardRows;
+  const adventureWindowViewport = adventureActive && adventureViewTiles != null;
+  const boardColumns = focusViewport
+    ? Math.min(3, fullBoardColumns)
+    : adventureWindowViewport
+      ? Math.min(adventureViewTiles ?? fullBoardColumns, fullBoardColumns)
+      : fullBoardColumns;
+  const boardRows = focusViewport
+    ? Math.min(3, fullBoardRows)
+    : adventureWindowViewport
+      ? Math.min(adventureViewTiles ?? fullBoardRows, fullBoardRows)
+      : fullBoardRows;
   const maxFocusX = Math.max(0, fullBoardColumns - boardColumns);
   const maxFocusY = Math.max(0, fullBoardRows - boardRows);
   const boardTileHeightRatio = TAPPED_CARD_HEIGHT_RATIO;
@@ -67490,7 +72245,7 @@ function Board({
   const baseOffsetX = 0;
   const baseOffsetY = 0;
   const interactiveViewport = false;
-  const swipeViewport = focusViewport;
+  const swipeViewport = focusViewport || adventureWindowViewport;
   const pointerViewportEnabled = interactiveViewport || swipeViewport;
   const portraitPanSlackX = 0;
   const portraitPanSlackY = 0;
@@ -67522,20 +72277,25 @@ function Board({
     }
     return { x: sourceX, y: sourceY };
   };
+  const activeViewportOrigin = focusViewport
+    ? portraitFocusOrigin
+    : adventureWindowViewport
+      ? adventureViewportOrigin
+      : { x: 0, y: 0 };
   const mapGameCoordToOverlayPercent = useCallback((sx: number, sy: number) => {
     if (!Number.isFinite(sx) || !Number.isFinite(sy)) return null;
     const sourceX = Math.floor(sx);
     const sourceY = Math.floor(sy);
     if (!inside(game, sourceX, sourceY)) return null;
     const display = mapSourceToDisplay(sourceX, sourceY);
-    const localX = focusViewport ? display.x - portraitFocusOrigin.x : display.x;
-    const localY = focusViewport ? display.y - portraitFocusOrigin.y : display.y;
+    const localX = display.x - activeViewportOrigin.x;
+    const localY = display.y - activeViewportOrigin.y;
     if (localX < 0 || localY < 0 || localX >= boardColumns || localY >= boardRows) return null;
     return {
       x: ((localX + 0.5) / Math.max(1, boardColumns)) * 100,
       y: ((localY + 0.5) / Math.max(1, boardRows)) * 100,
     };
-  }, [boardColumns, boardRows, focusViewport, game, portraitFocusOrigin.x, portraitFocusOrigin.y, mapSourceToDisplay]);
+  }, [activeViewportOrigin.x, activeViewportOrigin.y, boardColumns, boardRows, game, mapSourceToDisplay]);
   useEffect(() => {
     const events = getFxEvents(game);
     if (!events || events.length === 0) return;
@@ -67783,6 +72543,24 @@ function Board({
       return nextX === prev.x && nextY === prev.y ? prev : { x: nextX, y: nextY };
     });
   };
+  const shiftAdventureWindow = (dx: number, dy: number) => {
+    if (!adventureWindowViewport) return;
+    if (!dx && !dy) return;
+    const maxAdventureX = Math.max(0, fullBoardColumns - boardColumns);
+    const maxAdventureY = Math.max(0, fullBoardRows - boardRows);
+    setAdventureViewportOrigin((prev) => {
+      const nextX = clampValue(prev.x + dx, maxAdventureX, 0);
+      const nextY = clampValue(prev.y + dy, maxAdventureY, 0);
+      return nextX === prev.x && nextY === prev.y ? prev : { x: nextX, y: nextY };
+    });
+  };
+  const shiftVisibleWindow = (dx: number, dy: number) => {
+    if (focusViewport) {
+      shiftFocusWindow(dx, dy);
+      return;
+    }
+    shiftAdventureWindow(dx, dy);
+  };
 
   useEffect(() => {
     if (!focusViewport) return;
@@ -67821,30 +72599,27 @@ function Board({
   }, [maxPanX, maxPanY, minPanX, minPanY]);
 
   useEffect(() => {
-    if (!adventureActive) {
+    if (!adventureActive || !adventureWindowViewport) {
       setAdventureViewportOrigin((prev) => (prev.x === 0 && prev.y === 0 ? prev : { x: 0, y: 0 }));
       return;
     }
-    const activePid = game.turn as PlayerId;
-    const av = game.avatars?.[activePid];
-    const ax = (av as any)?.x;
-    const ay = (av as any)?.y;
-    if (!Number.isFinite(ax) || !Number.isFinite(ay)) return;
+    const anchor = resolveAdventureViewportAnchor(game.turn as PlayerId);
+    if (!anchor) return;
     const size = adventureViewTiles ?? 3;
     const maxX = Math.max(0, game.width - size);
     const maxY = Math.max(0, game.height - size);
     const clamp = (v: number, max: number) => Math.min(Math.max(v, 0), max);
-    const chunkX = clamp(Math.floor(ax / size) * size, maxX);
-    const chunkY = clamp(Math.floor(ay / size) * size, maxY);
+    const originX = clamp(anchor.x - Math.floor(size / 2), maxX);
+    const originY = clamp(anchor.y - Math.floor(size / 2), maxY);
     setAdventureViewportOrigin((prev) => {
       const needsUpdate =
-        prev.x !== chunkX ||
-        prev.y !== chunkY ||
+        prev.x !== originX ||
+        prev.y !== originY ||
         prev.x > maxX ||
         prev.y > maxY;
-      return needsUpdate ? { x: chunkX, y: chunkY } : prev;
+      return needsUpdate ? { x: originX, y: originY } : prev;
     });
-  }, [adventureActive, adventureViewTiles, game.turn, game.avatars, game.width, game.height]);
+  }, [adventureActive, adventureViewTiles, adventureWindowViewport, game.turn, game.avatars, game.width, game.height, resolveAdventureViewportAnchor]);
 
   useEffect(() => {
     setZoom(1);
@@ -67873,6 +72648,24 @@ function Board({
       x: clampValue(prev.x + deltaX, maxPanX, minPanX),
       y: clampValue(prev.y + deltaY, maxPanY, minPanY),
     }));
+  };
+  const scrollBoardBy = (deltaY: number) => {
+    const shell = boardScrollRef.current;
+    if (!shell) return false;
+    const maxScrollTop = Math.max(0, shell.scrollHeight - shell.clientHeight);
+    if (maxScrollTop <= 0) return false;
+    const nextScrollTop = clampValue(shell.scrollTop + deltaY, maxScrollTop, 0);
+    if (Math.abs(nextScrollTop - shell.scrollTop) < 0.5) return false;
+    shell.scrollTop = nextScrollTop;
+    return true;
+  };
+  const scrollBoardToEdge = (edge: 'start' | 'end') => {
+    const shell = boardScrollRef.current;
+    if (!shell) return false;
+    const target = edge === 'start' ? 0 : Math.max(0, shell.scrollHeight - shell.clientHeight);
+    if (Math.abs(target - shell.scrollTop) < 0.5) return false;
+    shell.scrollTop = target;
+    return true;
   };
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!pointerViewportEnabled) return;
@@ -67933,8 +72726,8 @@ function Board({
       const absY = Math.abs(dy);
       const SWIPE_THRESHOLD = 26;
       if (Math.max(absX, absY) >= SWIPE_THRESHOLD) {
-        if (absX >= absY) shiftFocusWindow(dx > 0 ? -1 : 1, 0);
-        else shiftFocusWindow(0, dy > 0 ? -1 : 1);
+        if (absX >= absY) shiftVisibleWindow(dx > 0 ? -1 : 1, 0);
+        else shiftVisibleWindow(0, dy > 0 ? -1 : 1);
       }
     }
     dragRef.current = { active: false, startX: 0, startY: 0, panStartX: 0, panStartY: 0 };
@@ -67946,16 +72739,21 @@ function Board({
     }
   };
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (!pointerViewportEnabled) return;
-    e.preventDefault();
     if (swipeViewport) {
+      e.preventDefault();
       const absX = Math.abs(e.deltaX);
       const absY = Math.abs(e.deltaY);
       if (Math.max(absX, absY) < 8) return;
-      if (absX >= absY) shiftFocusWindow(e.deltaX > 0 ? 1 : -1, 0);
-      else shiftFocusWindow(0, e.deltaY > 0 ? 1 : -1);
+      if (absX >= absY) shiftVisibleWindow(e.deltaX > 0 ? 1 : -1, 0);
+      else shiftVisibleWindow(0, e.deltaY > 0 ? 1 : -1);
       return;
     }
+    if (!interactiveViewport && Math.abs(e.deltaY) > 0.5 && scrollBoardBy(e.deltaY)) {
+      e.preventDefault();
+      return;
+    }
+    if (!interactiveViewport) return;
+    e.preventDefault();
     setPan({
       x: clampValue(pan.x + e.deltaX, maxPanX, minPanX),
       y: clampValue(pan.y + e.deltaY, maxPanY, minPanY),
@@ -68001,8 +72799,8 @@ function Board({
     const absY = Math.abs(dy);
     const SWIPE_THRESHOLD = 26;
     if (Math.max(absX, absY) >= SWIPE_THRESHOLD) {
-      if (absX >= absY) shiftFocusWindow(dx > 0 ? -1 : 1, 0);
-      else shiftFocusWindow(0, dy > 0 ? -1 : 1);
+      if (absX >= absY) shiftVisibleWindow(dx > 0 ? -1 : 1, 0);
+      else shiftVisibleWindow(0, dy > 0 ? -1 : 1);
       e.preventDefault();
     }
     touchSwipeRef.current.active = false;
@@ -68012,7 +72810,7 @@ function Board({
   };
   const handleZoomIn = () => {
     if (adventureActive) {
-      onAdventureViewportModeChange('near');
+      onAdventureViewportModeChange(cycleAdventureViewportMode(adventureViewportMode, 1));
       setUserZoomed(true);
       setZoom(1);
       return;
@@ -68026,7 +72824,7 @@ function Board({
 
   const handleZoomOut = () => {
     if (adventureActive) {
-      onAdventureViewportModeChange('far');
+      onAdventureViewportModeChange(cycleAdventureViewportMode(adventureViewportMode, -1));
       setUserZoomed(true);
       setZoom(1);
       return;
@@ -68040,7 +72838,7 @@ function Board({
 
   const handleZoomReset = () => {
     if (adventureActive) {
-      onAdventureViewportModeChange('near');
+      onAdventureViewportModeChange('full');
       setZoom(1);
       setPan({ x: 0, y: 0 });
       setUserZoomed(false);
@@ -68051,16 +72849,16 @@ function Board({
   };
 
   const canZoomIn = adventureActive
-    ? adventureViewportMode !== 'near'
+    ? cycleAdventureViewportMode(adventureViewportMode, 1) !== adventureViewportMode
     : zoom < MAX_ZOOM - 0.01;
   const canZoomOut = adventureActive
-    ? adventureViewportMode !== 'far'
+    ? cycleAdventureViewportMode(adventureViewportMode, -1) !== adventureViewportMode
     : zoom > MIN_ZOOM + 0.01;
   const zoomReadout = adventureActive
-    ? (adventureViewportMode === 'near' ? 'Near' : 'Far')
+    ? (ADVENTURE_VIEW_MODE_OPTIONS.find((entry) => entry.mode === adventureViewportMode)?.label ?? adventureViewportMode)
     : `${Math.round(zoom * 100)}%`;
   const zoomShortcutsTitle = adventureActive
-    ? 'Hotkeys: + near, - far, 0 reset'
+    ? 'Hotkeys: + tighter view, - wider view, 0 full board'
     : 'Hotkeys: + / - / 0';
 
   useEffect(() => {
@@ -68089,11 +72887,64 @@ function Board({
       if (key === '0' || code === 'Digit0' || code === 'Numpad0') {
         event.preventDefault();
         handleZoomReset();
+        return;
+      }
+      if (swipeViewport) {
+        if (key === 'ArrowDown') {
+          shiftVisibleWindow(0, 1);
+          event.preventDefault();
+          return;
+        }
+        if (key === 'ArrowUp') {
+          shiftVisibleWindow(0, -1);
+          event.preventDefault();
+          return;
+        }
+        if (key === 'ArrowLeft') {
+          shiftVisibleWindow(-1, 0);
+          event.preventDefault();
+          return;
+        }
+        if (key === 'ArrowRight') {
+          shiftVisibleWindow(1, 0);
+          event.preventDefault();
+          return;
+        }
+        if (key === 'Home' && adventureWindowViewport) {
+          setAdventureViewportOrigin({ x: 0, y: 0 });
+          event.preventDefault();
+          return;
+        }
+      } else if (!pointerViewportEnabled) {
+        if (key === 'ArrowDown') {
+          if (scrollBoardBy(Math.max(48, tileHeightPx * 1.5))) event.preventDefault();
+          return;
+        }
+        if (key === 'ArrowUp') {
+          if (scrollBoardBy(-Math.max(48, tileHeightPx * 1.5))) event.preventDefault();
+          return;
+        }
+        if (key === 'PageDown' || key === ' ') {
+          if (scrollBoardBy(Math.max(120, viewportSize.height * 0.82))) event.preventDefault();
+          return;
+        }
+        if (key === 'PageUp') {
+          if (scrollBoardBy(-Math.max(120, viewportSize.height * 0.82))) event.preventDefault();
+          return;
+        }
+        if (key === 'Home') {
+          if (scrollBoardToEdge('start')) event.preventDefault();
+          return;
+        }
+        if (key === 'End') {
+          if (scrollBoardToEdge('end')) event.preventDefault();
+          return;
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleZoomIn, handleZoomOut, handleZoomReset]);
+  }, [adventureActive, adventureWindowViewport, handleZoomIn, handleZoomOut, handleZoomReset, pointerViewportEnabled, scrollBoardBy, scrollBoardToEdge, shiftVisibleWindow, swipeViewport, tileHeightPx, viewportSize.height]);
 
   // Auto-fit board on non-interactive layouts.
   useEffect(() => {
@@ -68111,16 +72962,16 @@ function Board({
   }, [boardContentWidth, boardContentHeight, viewportSize.width, viewportSize.height, userZoomed, interactiveViewport]);
 
   useEffect(() => {
-    if (!adventureActive) return;
+    if (!adventureActive || !interactiveViewport) return;
     if (!tileWidthPx || !tileHeightPx || !viewportSize.width || !viewportSize.height) return;
     const targetPan = {
       x:
         baseOffsetX +
-        ((adventureViewportOrigin.x + (VIEWPORT_COLUMNS - 1) / 2) + 0.5) * tileWidthPx * zoom -
+        ((adventureViewportOrigin.x + (boardColumns - 1) / 2) + 0.5) * tileWidthPx * zoom -
         (viewportSize.width / 2),
       y:
         baseOffsetY +
-        ((adventureViewportOrigin.y + (VIEWPORT_ROWS - 1) / 2) + 0.5) * tileHeightPx * zoom -
+        ((adventureViewportOrigin.y + (boardRows - 1) / 2) + 0.5) * tileHeightPx * zoom -
         (viewportSize.height / 2),
     };
     setPan((prev) => {
@@ -68135,8 +72986,9 @@ function Board({
     adventureViewportOrigin,
     baseOffsetX,
     baseOffsetY,
-    VIEWPORT_COLUMNS,
-    VIEWPORT_ROWS,
+    boardColumns,
+    boardRows,
+    interactiveViewport,
     tileWidthPx,
     tileHeightPx,
     viewportSize.width,
@@ -68473,6 +73325,7 @@ function Board({
       key: string;
       unitId: string;
       unitName: string;
+      unitLabel: string;
       destination: { x: number; y: number; region: Region };
       anchor: { x: number; y: number };
     }>;
@@ -68484,6 +73337,7 @@ function Board({
       key: string;
       unitId: string;
       unitName: string;
+      unitLabelBase: string;
       destination: { x: number; y: number; region: Region };
       anchor: { x: number; y: number };
     }> = [];
@@ -68530,14 +73384,42 @@ function Board({
             key,
             unitId,
             unitName: enemy.name ?? 'Unit',
+            unitLabelBase: attackTargetUnitLabel(game, enemy),
             destination: { x: option.x, y: option.y, region: option.region },
             anchor,
           });
         }
       }
     }
-    return out;
+    const duplicateCounts = new Map<string, number>();
+    for (const entry of out) {
+      duplicateCounts.set(entry.unitLabelBase, (duplicateCounts.get(entry.unitLabelBase) ?? 0) + 1);
+    }
+    const seenLabels = new Map<string, number>();
+    return out.map((entry) => {
+      const index = (seenLabels.get(entry.unitLabelBase) ?? 0) + 1;
+      seenLabels.set(entry.unitLabelBase, index);
+      const duplicateCount = duplicateCounts.get(entry.unitLabelBase) ?? 0;
+      return {
+        key: entry.key,
+        unitId: entry.unitId,
+        unitName: entry.unitName,
+        unitLabel: duplicateCount > 1 ? `${entry.unitLabelBase} #${index}` : entry.unitLabelBase,
+        destination: entry.destination,
+        anchor: entry.anchor,
+      };
+    });
   }, [pendingMoveData, game, mapUnitAnchorToOverlayPercent]);
+  useEffect(() => {
+    if (!pendingMoveData || pendingMoveData.pending.forceAbstain || pendingMoveDirectAttackOptions.length === 0) {
+      setSelectedPendingDirectAttackKey(null);
+    } else if (
+      selectedPendingDirectAttackKey &&
+      !pendingMoveDirectAttackOptions.some((option) => option.key === selectedPendingDirectAttackKey)
+    ) {
+      setSelectedPendingDirectAttackKey(null);
+    }
+  }, [pendingMoveData, pendingMoveDirectAttackOptions, selectedPendingDirectAttackKey]);
   const pendingSourceActionAnchor = useMemo(() => {
     if (!pendingMoveData || !pendingSourcePoint) return null;
     const clampX = (value: number) => Math.min(95, Math.max(5, value));
@@ -68633,6 +73515,8 @@ function Board({
     ['--so-board-shake-x' as any]: `${reducedMotion ? 0 : shakeOffset.x}px`,
     ['--so-board-shake-y' as any]: `${reducedMotion ? 0 : shakeOffset.y}px`,
     ['--so-board-scale' as any]: `${isImpact && !reducedMotion ? 1.018 : 1}`,
+    minHeight: '100%',
+    height: adventureWindowViewport ? '100%' : 'auto',
   }
 
   return (
@@ -68641,23 +73525,36 @@ function Board({
       data-reduced-motion={reducedMotion ? 'true' : 'false'}
       style={{ ['--so-board-safe-bottom' as any]: `${Math.max(0, bottomInset)}px` }}
     >
+      <div
+        ref={boardScrollRef}
+        className="so-board-scroll-shell"
+        onWheel={handleWheel}
+        style={{
+          touchAction: swipeViewport ? 'none' : 'pan-y pinch-zoom',
+        }}
+      >
       <div className={boardStageClass} style={boardStageStyle}>
         <div
         className="board-viewport"
         ref={viewportRef}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={endDrag}
-        onPointerCancel={endDrag}
-        onPointerLeave={endDrag}
-        onWheel={handleWheel}
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        onTouchCancel={handleTouchCancel}
+        onPointerDown={pointerViewportEnabled ? handlePointerDown : undefined}
+        onPointerMove={pointerViewportEnabled ? handlePointerMove : undefined}
+        onPointerUp={pointerViewportEnabled ? endDrag : undefined}
+        onPointerCancel={pointerViewportEnabled ? endDrag : undefined}
+        onPointerLeave={pointerViewportEnabled ? endDrag : undefined}
+        onTouchStart={swipeViewport ? handleTouchStart : undefined}
+        onTouchMove={swipeViewport ? handleTouchMove : undefined}
+        onTouchEnd={swipeViewport ? handleTouchEnd : undefined}
+        onTouchCancel={swipeViewport ? handleTouchCancel : undefined}
         style={{
           position: 'relative',
           aspectRatio: viewportAspect,
+          width: adventureWindowViewport ? 'auto' : '100%',
+          height: adventureWindowViewport ? '100%' : undefined,
+          maxWidth: '100%',
+          maxHeight: '100%',
+          margin: adventureWindowViewport ? '0 auto' : undefined,
+          display: 'block',
           alignItems: 'center',
           justifyContent: 'center',
           touchAction: pointerViewportEnabled ? 'none' : 'auto',
@@ -68681,8 +73578,8 @@ function Board({
         >
           {Array.from({ length: boardRows }).map((_, rowIndex) =>
             Array.from({ length: boardColumns }).map((_, colIndex) => {
-              const displayX = focusViewport ? portraitFocusOrigin.x + colIndex : colIndex;
-              const displayY = focusViewport ? portraitFocusOrigin.y + rowIndex : rowIndex;
+              const displayX = activeViewportOrigin.x + colIndex;
+              const displayY = activeViewportOrigin.y + rowIndex;
               const sourcePos = mapDisplayToSource(displayX, displayY);
               const x = sourcePos.x;
               const y = sourcePos.y;
@@ -68815,17 +73712,45 @@ function Board({
                 style={{
                   left: `${option.anchor.x}%`,
                   top: `${Math.max(4, option.anchor.y - 6)}%`,
+                  zIndex: selectedPendingDirectAttackKey === option.key ? 6 : 1,
+                  boxShadow:
+                    selectedPendingDirectAttackKey === option.key
+                      ? '0 0 0 2px rgba(248, 196, 113, 0.88), 0 12px 24px rgba(0, 0, 0, 0.52)'
+                      : undefined,
+                  borderColor:
+                    selectedPendingDirectAttackKey === option.key
+                      ? 'rgba(248, 196, 113, 0.95)'
+                      : undefined,
+                  background:
+                    selectedPendingDirectAttackKey === option.key
+                      ? 'linear-gradient(180deg, rgba(118, 35, 49, 0.98), rgba(76, 19, 31, 0.98))'
+                      : undefined,
                 }}
-                onClick={(event) => {
+                onPointerEnter={() => {
+                  setForegroundUnitId(option.unitId);
+                }}
+                onPointerLeave={() => {
+                  if (selectedPendingDirectAttackKey !== option.key) {
+                    setForegroundUnitId((current) => (current === option.unitId ? null : current));
+                  }
+                }}
+                onClick={async (event) => {
                   event.stopPropagation();
-                  void onCellClick(option.destination.x, option.destination.y, {
-                    pendingMoveIntent: 'attack',
-                    pendingMoveTargetUnitId: option.unitId,
-                  });
+                  setSelectedPendingDirectAttackKey(option.key);
+                  setForegroundUnitId(option.unitId);
+                  try {
+                    await onCellClick(option.destination.x, option.destination.y, {
+                      pendingMoveIntent: 'attack',
+                      pendingMoveTargetUnitId: option.unitId,
+                    });
+                  } finally {
+                    setSelectedPendingDirectAttackKey((current) => (current === option.key ? null : current));
+                    setForegroundUnitId((current) => (current === option.unitId ? null : current));
+                  }
                 }}
-                title={`Move and attack ${option.unitName}`}
+                title={`Move and attack ${option.unitLabel}`}
               >
-                Attack Unit
+                {option.unitLabel}
               </button>
             ))}
           </div>
@@ -68936,38 +73861,65 @@ function Board({
             }}
             title={zoomShortcutsTitle}
           >
-            {zoomReadout}
+            {adventureActive ? 'View' : zoomReadout}
           </div>
-          <div className="so-board-zoom-row" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <button
-              className="btn so-board-zoom-btn"
-              onClick={handleZoomOut}
-              disabled={!canZoomOut}
-              title={adventureActive ? 'Set board to far view (-)' : 'Zoom out (-)'}
-              style={{ minWidth: 30, padding: '4px 6px', lineHeight: 1 }}
+          {adventureActive ? (
+            <select
+              value={adventureViewportMode}
+              onChange={(event) => onAdventureViewportModeChange(event.target.value as AdventureViewportMode)}
+              title="Choose the Adventure board view"
+              style={{
+                minWidth: 84,
+                padding: '4px 8px',
+                borderRadius: 8,
+                border: '1px solid rgba(84, 104, 137, 0.56)',
+                background: 'rgba(16, 24, 36, 0.96)',
+                color: '#f3e7d3',
+                fontSize: 12,
+                fontWeight: 700,
+              }}
             >
-              -
-            </button>
-            <button
-              className="btn so-board-zoom-btn"
-              onClick={handleZoomIn}
-              disabled={!canZoomIn}
-              title={adventureActive ? 'Set board to near view (+)' : 'Zoom in (+)'}
-              style={{ minWidth: 30, padding: '4px 6px', lineHeight: 1 }}
-            >
-              +
-            </button>
-          </div>
-          <button
-            className="btn so-board-zoom-btn so-board-zoom-reset"
-            onClick={handleZoomReset}
-            title={adventureActive ? 'Reset to near view (0)' : 'Reset board zoom (0)'}
-            style={{ minWidth: 60, padding: '3px 8px', lineHeight: 1.1 }}
-          >
-            Reset
-          </button>
+              {ADVENTURE_VIEW_MODE_OPTIONS.map((option) => (
+                <option key={option.mode} value={option.mode}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <>
+              <div className="so-board-zoom-row" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <button
+                  className="btn so-board-zoom-btn"
+                  onClick={handleZoomOut}
+                  disabled={!canZoomOut}
+                  title="Zoom out (-)"
+                  style={{ minWidth: 30, padding: '4px 6px', lineHeight: 1 }}
+                >
+                  -
+                </button>
+                <button
+                  className="btn so-board-zoom-btn"
+                  onClick={handleZoomIn}
+                  disabled={!canZoomIn}
+                  title="Zoom in (+)"
+                  style={{ minWidth: 30, padding: '4px 6px', lineHeight: 1 }}
+                >
+                  +
+                </button>
+              </div>
+              <button
+                className="btn so-board-zoom-btn so-board-zoom-reset"
+                onClick={handleZoomReset}
+                title="Reset board zoom (0)"
+                style={{ minWidth: 60, padding: '3px 8px', lineHeight: 1.1 }}
+              >
+                Reset
+              </button>
+            </>
+          )}
         </div>
         </div>
+      </div>
       </div>
       {hoverCarry && hoverCarry.arts.length > 0 && (
         <div
@@ -69099,27 +74051,35 @@ function BoardCell({
   const forceCellTargeting = hasPendingBoardAction || hasPendingSpellTargeting
   const hasPlacementPreview = placementPreviewTiles ? placementPreviewTiles.has(previewKey) : false;
   const anchoredAuras = aurasAtAnchor.get(anchorKey) ?? []
-  const renderUnits = cell.units.filter((unit) => {
+  const adventureFogged = Boolean(adventureTile?.fog);
+  const visibleUnits = adventureFogged
+    ? []
+    : cell.units.filter((unit) => {
+        if ((unit as any).size2x2 && isMountainGiantName(unit.name)) {
+          return (unit as any).x === x && (unit as any).y === y;
+        }
+        return true;
+      });
+  const renderUnits = visibleUnits.filter((unit) => {
     if ((unit as any).size2x2 && isMountainGiantName(unit.name)) {
       return (unit as any).x === x && (unit as any).y === y;
     }
     return true;
   });
   const avatarsAtCell = renderUnits.filter(unit => unit.kind === 'Avatar');
-  const adventureFogged = false;
   const adventureEntered = adventureTile?.entered ?? false;
-  const adventureCardCount = adventureTile?.cards?.length ?? 0;
+  const adventureCardCount = adventureEntered ? (adventureTile?.cards?.length ?? 0) : 0;
   const adventureBadgeLabel =
     adventureCardCount > 0
-      ? (adventureFogged && adventureTile?.cards?.some(card => card.faceDown)
-          ? '??'
+      ? (adventureFogged
+          ? '?'
           : String(adventureCardCount))
       : null;
   const adventureFinal = adventureTile?.cards?.some(card => card.finalEncounter);
-  const adventureSiteCard = adventureTile
+  const adventureSiteCard = !adventureFogged && adventureTile
     ? adventureTile.cards.find(card => !card.faceDown && adventureStubIsSite(card))
     : undefined;
-  const adventureFaceDownSite = adventureTile
+  const adventureFaceDownSite = !adventureFogged && adventureTile
     ? adventureTile.cards.find(card => adventureStubIsSite(card) && card.faceDown !== false)
     : undefined;
   const adventureSiteTemplate = adventureSiteCard
@@ -69148,7 +74108,11 @@ function BoardCell({
   const siteHasWard = Boolean(site && isWarded(site));
   const cellStyle: React.CSSProperties = {
     position: 'relative',
-    background: adventureTile ? 'linear-gradient(135deg,#101a24,#18253b)' : undefined,
+    background: adventureTile
+      ? (adventureFogged
+          ? 'linear-gradient(135deg, rgba(8,12,18,0.96), rgba(11,17,24,0.98))'
+          : 'linear-gradient(135deg,#101a24,#18253b)')
+      : undefined,
     border: adventureTile ? '1px solid #2a3c57' : undefined,
     borderRadius: adventureTile ? 10 : undefined,
     overflow: adventureTile ? 'hidden' : undefined,
@@ -69159,19 +74123,19 @@ function BoardCell({
   if (siteHighlight) {
     cellStyle.border = '1px solid #32cd32';
   }
-  const canRevealFaceDown = Boolean(adventureTile?.entered);
+  const canRevealFaceDown = Boolean(adventureTile?.entered && !adventureFogged);
   const faceDownCards = canRevealFaceDown && adventureTile
     ? adventureTile.cards.filter(card => card.faceDown)
     : [];
-  const adventureFaceUpLoot = adventureTile
+  const adventureFaceUpLoot = !adventureFogged && adventureEntered && adventureTile
     ? adventureTile.cards.filter(card => !card.faceDown && !adventureStubIsSite(card))
     : [];
   const faceDownCardWidth = BOARD_AVATAR_W * avatarTileScale * AVATAR_DISPLAY_SCALE;
   const faceDownCardHeight = BOARD_AVATAR_H * avatarTileScale * AVATAR_DISPLAY_SCALE;
   const UNIT_SIZE_PCT = 30;
-  const looseArtifacts = cell.artifacts.filter(
+  const looseArtifacts = (adventureFogged ? [] : cell.artifacts.filter(
     a => !a.carriedBy && (a.region ?? 'surface') === game.viewRegion
-  );
+  ));
   const pieceCount = renderUnits.length + looseArtifacts.length;
   const unitSprites = renderUnits.map((u, i) => {
     const pos = layoutFn(i, pieceCount)
@@ -69279,6 +74243,10 @@ function BoardCell({
           : 0;
       // Keep the selected unit above all other tile occupants (avatars, artifacts, site cards).
       style.zIndex = Math.max(currentZ, 1200);
+      const focusGlow = '0 0 0 2px rgba(248, 196, 113, 0.94), 0 0 20px rgba(248, 196, 113, 0.52)';
+      style.boxShadow = style.boxShadow ? `${style.boxShadow}, ${focusGlow}` : focusGlow;
+      style.border = style.border ?? `${cardBorderWidth}px solid rgba(248, 196, 113, 0.95)`;
+      style.borderRadius = 12;
     }
     const tutorialFocus = !!unitId && !!tutorialFocusUnitId && unitId === tutorialFocusUnitId;
     if (tutorialFocus) {
@@ -69304,11 +74272,16 @@ function BoardCell({
     const avatarInfo = isAvatar
       ? {
           life: (u as Avatar).life,
-          mana: Math.max(0, Math.floor(game.mana[(u as Avatar).player as PlayerId] ?? 0)),
-          threshold: threshold(game, (u as Avatar).player as PlayerId),
+          mana: displayedManaForAvatar(game, u as Avatar),
+          threshold: displayedThresholdForAvatar(game, u as Avatar),
         }
       : null
-    return { unit: u, className, style, powerWithAura, carriedArts, avatarInfo, hasWard, tutorialFocus }
+    const woundDamage = !isAvatar ? Math.max(0, Number((u as Token).damage ?? 0)) : 0;
+    const remainingHealth =
+      !isAvatar && inView && woundDamage > 0
+        ? Math.max(0, unitThresholdHPPlus(game, u) - woundDamage)
+        : null;
+    return { unit: u, className, style, powerWithAura, carriedArts, avatarInfo, hasWard, tutorialFocus, remainingHealth }
   })
   const artifactSprites = looseArtifacts.map((art, i) => {
     const pos = layoutFn(renderUnits.length + i, pieceCount);
@@ -69421,7 +74394,7 @@ function BoardCell({
           />
         </div>
       )}
-      {site && (
+      {site && !adventureFogged && (
         <SiteInCell
           site={site}
           rotateCard90={true}
@@ -69440,7 +74413,7 @@ function BoardCell({
         />
       )}
 
-      {!site && pseudoAdventureSite && (
+      {!site && !adventureFogged && pseudoAdventureSite && (
         <SiteInCell
           site={pseudoAdventureSite}
           rotateCard90={true}
@@ -69466,7 +74439,7 @@ function BoardCell({
         </div>
       )}
 
-      {renderAuraOverlay(x, y)}
+      {!adventureFogged && renderAuraOverlay(x, y)}
 
       {(tileHasImpactFx || tileHasUndeadFx || tileHasDestroyFx) && (
         <div className="so-tile-fx-layer" aria-hidden="true">
@@ -69511,7 +74484,7 @@ function BoardCell({
         </div>
       )}
 
-      {anchoredAuras.length > 0 && game.viewRegion === 'surface' && (
+      {!adventureFogged && anchoredAuras.length > 0 && game.viewRegion === 'surface' && (
         <AuraSpriteStack auras={anchoredAuras} />
       )}
 
@@ -69664,7 +74637,7 @@ function BoardCell({
         </div>
       )}
 
-      {adventureTile?.starting && (
+      {adventureTile?.starting && !adventureFogged && (
         <div
           style={{
             position: 'absolute',
@@ -69685,7 +74658,30 @@ function BoardCell({
         </div>
       )}
 
-      <div style={{ position: 'absolute', left: 4, bottom: 4, fontSize: 10, opacity: 0.6, pointerEvents: 'none', userSelect: 'none' }}>
+      {adventureFogged && (
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            background: 'linear-gradient(180deg, rgba(3,6,10,0.86), rgba(7,12,18,0.95))',
+            boxShadow: 'inset 0 0 0 1px rgba(148,163,184,0.12)',
+            pointerEvents: 'none',
+            zIndex: 26,
+          }}
+        >
+          <div
+            style={{
+              position: 'absolute',
+              inset: '18% 14%',
+              borderRadius: 12,
+              border: '1px dashed rgba(125, 211, 252, 0.18)',
+              background: 'radial-gradient(circle at 50% 50%, rgba(30,41,59,0.45), rgba(2,6,12,0.08))',
+            }}
+          />
+        </div>
+      )}
+
+      <div style={{ position: 'absolute', left: 4, bottom: 4, fontSize: 10, opacity: 0.6, pointerEvents: 'none', userSelect: 'none', zIndex: 30 }}>
         {tileLabelNumber ?? tileNumberFrom(game, x, y)}
       </div>
 
@@ -69715,6 +74711,7 @@ function BoardCell({
           carriedArts={sprite.carriedArts}
           setHoverCarry={setHoverCarry}
           avatarInfo={sprite.avatarInfo}
+          remainingHealth={sprite.remainingHealth}
           chatBubble={sprite.unit.kind === 'Avatar' ? (avatarEmotes[(sprite.unit as Avatar).player] ?? null) : null}
           hasWard={sprite.hasWard}
           setForegroundUnitId={setForegroundUnitId}
@@ -69837,6 +74834,7 @@ function BoardUnitSprite({
   carriedArts,
   setHoverCarry,
   avatarInfo,
+  remainingHealth,
   chatBubble,
   hasWard,
   setForegroundUnitId,
@@ -69859,6 +74857,7 @@ function BoardUnitSprite({
   carriedArts: Artifact[]
   setHoverCarry: React.Dispatch<React.SetStateAction<{ arts: Artifact[]; x: number; y: number } | null>>
   avatarInfo: AvatarInfo | null
+  remainingHealth: number | null
   chatBubble: string | null
   hasWard: boolean
   setForegroundUnitId: React.Dispatch<React.SetStateAction<string | null>>
@@ -69897,6 +74896,11 @@ function BoardUnitSprite({
     e.stopPropagation()
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const anchor = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    if (latest && (latest as any)._adventure?.enabled && (unit.player as PlayerId | undefined) === 1) {
+      if (!adventureSeatMayActThisTurn(latest, unit, 1 as PlayerId)) {
+        return;
+      }
+    }
     if (unit.kind === 'Avatar') onPrimaryAction({ kind: 'avatar', pid: (unit as Avatar).player, anchor })
     else onPrimaryAction({ kind: 'unit', unit: unit as Token, anchor })
   }
@@ -69982,6 +74986,36 @@ function BoardUnitSprite({
       onBlur={suppressPointer ? undefined : handleBlur}
     >
       <UnitOnBoard u={unit} showPower={powerWithAura} />
+
+      {!isAvatar && remainingHealth != null && remainingHealth > 0 && (
+        <div
+          style={{
+            position: 'absolute',
+            left: '50%',
+            top: '50%',
+            transform: isTapped ? 'translate(-50%, -50%) rotate(-90deg)' : 'translate(-50%, -50%)',
+            minWidth: portraitMode ? 16 : 20,
+            height: portraitMode ? 16 : 20,
+            padding: portraitMode ? '0 4px' : '0 6px',
+            borderRadius: 999,
+            background: 'rgba(78, 13, 13, 0.92)',
+            border: '1px solid rgba(248, 113, 113, 0.9)',
+            color: '#fff4f4',
+            fontSize: portraitMode ? 10 : 12,
+            fontWeight: 800,
+            lineHeight: 1,
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            boxShadow: '0 6px 16px rgba(0,0,0,0.42)',
+            pointerEvents: 'none',
+            zIndex: 22,
+          }}
+          title={`Remaining health: ${remainingHealth}`}
+        >
+          {remainingHealth}
+        </div>
+      )}
 
       {showMinionBadges && (
         <>
@@ -70540,7 +75574,7 @@ function HandCountPanel({ game, players }: { game: Game; players: PlayerId[] }) 
 
 function AdventureMiniMap({ game, mode, onToggleMode }: {
   game: Game;
-  mode: 'near' | 'far';
+  mode: AdventureViewportMode;
   onToggleMode: () => void;
 }) {
   const adventureRuntime = (game as any)._adventure as AdventureRuntime | undefined;
@@ -70550,6 +75584,7 @@ function AdventureMiniMap({ game, mode, onToggleMode }: {
   const mapHeightPx = game.width > 0 ? Math.max(110, (mapWidthPx * game.height) / Math.max(1, game.width)) : 120;
   const dots = [1, 2].map((pid) => {
     const av = game.avatars?.[pid as PlayerId];
+    if (!av || (av as any).inactive || ((av as any).region ?? 'surface') !== 'surface') return null;
     const ax = (av as any)?.x;
     const ay = (av as any)?.y;
     if (!Number.isFinite(ax) || !Number.isFinite(ay)) return null;
@@ -70603,7 +75638,7 @@ function AdventureMiniMap({ game, mode, onToggleMode }: {
           style={{ padding: '4px 8px', fontSize: 11 }}
           onClick={onToggleMode}
         >
-          {mode === 'near' ? 'Show 5×5' : 'Show 3×3'}
+          Next View
         </button>
       </div>
     </div>
@@ -72484,8 +77519,10 @@ function destroyArtifact(g: Game, art: Artifact, opts?: { log?: string; draw?: {
   if (!ref) return
   const koscheiOwner = (ref as any)._koscheiOwner as PlayerId | undefined;
   if (!g.winner && koscheiOwner != null && /^Koschei's Egg$/i.test(ref.name ?? '')) {
-    g.winner = koscheiOwner === 1 ? 2 : 1;
-    g.log.unshift(`Koschei's Egg leaves the realm — Player ${g.winner} wins!`);
+    const winner = (koscheiOwner === 1 ? 2 : 1) as PlayerId;
+    if (setWinner(g, winner, 'alternate-win')) {
+      g.log.unshift(`Koschei's Egg leaves the realm — Player ${winner} wins!`);
+    }
   }
   const deathritePos = getArtifactCurrentPosition(g, ref);
   const deathriteOwner = artifactOwnerPid(ref);
@@ -72736,6 +77773,9 @@ function syncCarryableArtifactController(g: Game, art: Artifact): void {
   }
   const prev = art.player;
   if (!artifactIsCarryable(art)) {
+    if ((g as any)._adventure?.enabled && (artifactOwnerPid(art) ?? art.player) === 1) {
+      assignAdventureArtifactToSeat(art, adventureArtifactSeatId(g, art) ?? activeAdventureSeatId(g));
+    }
     art.player = artifactOwnerPid(art);
     if (prev !== art.player) refreshManaForAll(g);
     return;
@@ -72743,7 +77783,13 @@ function syncCarryableArtifactController(g: Game, art: Artifact): void {
   if (art.carriedBy) {
     const located = findTokenOnBoard(g, art.carriedBy);
     art.player = located?.token.player ?? null;
+    if (art.player === 1 && located) {
+      assignAdventureArtifactToSeat(art, adventureEntitySeatId(located.token));
+    }
   } else {
+    if ((g as any)._adventure?.enabled && (artifactOwnerPid(art) ?? art.player) === 1) {
+      assignAdventureArtifactToSeat(art, adventureArtifactSeatId(g, art) ?? activeAdventureSeatId(g));
+    }
     art.player = null;
   }
   if (prev !== art.player) refreshManaForAll(g);
@@ -73402,19 +78448,21 @@ function findRoyalBodyguard(g: Game, pid: PlayerId, x: number, y: number, region
   return null;
 }
 
-function playerHasArtifact(g: Game, pid: PlayerId, name: string): boolean {
+function playerHasArtifact(g: Game, pid: PlayerId, name: string, opts?: { seatId?: AdventureSeatPid | null }): boolean {
   return g.artifacts.some(a => {
     if (a.name !== name) return false;
     if (artifactIsCarryable(a)) {
       if (!a.carriedBy) return false;
       const located = findTokenOnBoard(g, a.carriedBy);
-      return located?.token.player === pid;
+      if (!located || located.token.player !== pid) return false;
+      return adventureFriendlySeatMatchesSeatScope(g, pid, adventureArtifactSeatId(g, a), opts?.seatId);
     }
-    return artifactOwnerPid(a) === pid;
+    if (artifactOwnerPid(a) !== pid) return false;
+    return adventureFriendlySeatMatchesSeatScope(g, pid, adventureArtifactSeatId(g, a), opts?.seatId);
   });
 }
 
-function countArtifactsByName(g: Game, pid: PlayerId, name: string): number {
+function countArtifactsByName(g: Game, pid: PlayerId, name: string, opts?: { seatId?: AdventureSeatPid | null }): number {
   let total = 0;
   for (const art of g.artifacts) {
     if (art.name !== name) continue;
@@ -73422,10 +78470,14 @@ function countArtifactsByName(g: Game, pid: PlayerId, name: string): number {
     if (artifactIsCarryable(art)) {
       if (!art.carriedBy) continue;
       const located = findTokenOnBoard(g, art.carriedBy);
-      if (located && located.token.player === pid) total += 1;
+      if (located && located.token.player === pid && adventureFriendlySeatMatchesSeatScope(g, pid, adventureArtifactSeatId(g, art), opts?.seatId)) {
+        total += 1;
+      }
       continue;
     }
-    if (artifactOwnerPid(art) === pid) total += 1;
+    if (artifactOwnerPid(art) === pid && adventureFriendlySeatMatchesSeatScope(g, pid, adventureArtifactSeatId(g, art), opts?.seatId)) {
+      total += 1;
+    }
   }
   return total;
 }
@@ -74161,8 +79213,8 @@ function listEligibleDefendersByMovement(g: Game, defenderPid: PlayerId, x: numb
 function resolveWaypointPortalSecondClick(g: Game, x: number, y: number) {
   const st = (g as any)._pendingWaypointPortal as { pid: PlayerId; a: { x:number; y:number } } | undefined;
   if (!st) return;
-  const cell = cellOf(g, x, y);
-  if (!cell.site) { g.log.unshift('Waypoint Portal: site B must be a site.'); return; }
+  const site = adventureRevealedSiteAt(g, st.pid, x, y, false);
+  if (!site) { g.log.unshift('Waypoint Portal: site B must be a site.'); return; }
   if (st.a.x === x && st.a.y === y) { g.log.unshift('Waypoint Portal: pick a different site for site B.'); return; }
 
   (g as any)._waypointPortals ??= [];
@@ -74270,11 +79322,15 @@ function resolveBlinkClick(g: Game, x: number, y: number) {
 
   const cell = cellOf(g, x, y);
   const r = (unit as any).region as Region;
+  let site = adventureRevealedSiteAt(g, pid, x, y, false);
+  if (r !== 'void' && !cell.site && site) {
+    site = adventureRevealedSiteAt(g, pid, x, y, true) ?? site;
+  }
 
-  if (r === 'surface'     && !cell.site)                         { g.log.unshift('Blink: surface destination requires a site.'); return; }
-  if (r === 'underground' && !(cell.site && !isSiteWater(g, cell.site, x, y))) { g.log.unshift('Blink: choose a land site underground.'); return; }
-  if (r === 'underwater'  && !(cell.site &&  isSiteWater(g, cell.site, x, y))) { g.log.unshift('Blink: choose a water site underwater.'); return; }
-  if (r === 'void'        &&  cell.site)                         { g.log.unshift('Blink: void destination must be in the void.'); return; }
+  if (r === 'surface'     && !site)                         { g.log.unshift('Blink: surface destination requires a site.'); return; }
+  if (r === 'underground' && !(site && !isSiteWater(g, site, x, y))) { g.log.unshift('Blink: choose a land site underground.'); return; }
+  if (r === 'underwater'  && !(site &&  isSiteWater(g, site, x, y))) { g.log.unshift('Blink: choose a water site underwater.'); return; }
+  if (r === 'void'        &&  site)                         { g.log.unshift('Blink: void destination must be in the void.'); return; }
 
   const prev = cellOf(g, from.x, from.y);
   prev.units = prev.units.filter(u => u.id !== unit.id);
@@ -74395,6 +79451,18 @@ async function maybeHandleWitherwingRescues(
   }
 
   return survivors;
+}
+
+function attackTargetUnitLabel(g: Game, u: Unit): string {
+  const name = u.name ?? 'Unit';
+  if (u.kind === 'Avatar') {
+    const life = Math.max(0, (u as Avatar).life ?? 0);
+    return `${name} ${life} life`;
+  }
+  const total = Math.max(0, unitThresholdHPPlus(g, u));
+  const currentDamage = Math.max(0, (u as Token).damage ?? 0);
+  const remaining = Math.max(0, total - currentDamage);
+  return `${name} ${remaining}/${total}`;
 }
 
 async function resolveMoveAndAttack(
@@ -74549,7 +79617,7 @@ async function resolveMoveAndAttack(
   const site = g.board[to.y][to.x].site
   const siteIsDome = !!site && /^Dome of Osiros$/i.test(site.name)
   const putridPresenceNearby = putridPresenceAllowsSubsurfaceAttack(g, to.x, to.y);
-  let hereEnemies = hereUnits.filter(u => u.player !== pid)
+  let hereEnemies = hereUnits.filter(u => adventureUnitCountsAsEnemyFor(g, pid, u))
   if (siteIsDome && site && site.controller !== pid) {
     hereEnemies = []
   }
@@ -74779,7 +79847,7 @@ async function resolveMoveAndAttack(
 
   const toLabel = (c: AttackChoice, i: number) =>
     c.kind === 'unit'
-      ? `${i + 1}) Unit: ${c.u.name} @ (${(c.u as any).x + 1},${(c.u as any).y + 1})`
+      ? `${i + 1}) Unit: ${attackTargetUnitLabel(g, c.u)} @ (${(c.u as any).x + 1},${(c.u as any).y + 1})`
       : c.kind === 'site'
         ? `${i + 1}) Attack Site`
         : c.kind === 'artifact'
@@ -74872,6 +79940,7 @@ async function resolveMoveAndAttack(
   };
   const estimateCpuChoiceScore = (candidate: AttackChoice): number => {
     const attackerHp = estimateRemainingHp(unit);
+    const adventureEnemyTurn = isAdventureEnemyController(g, pid);
     if (candidate.kind === 'none') return forcingTvinnax ? -9999 : 0;
 
     if (candidate.kind === 'site') {
@@ -74879,6 +79948,9 @@ async function resolveMoveAndAttack(
       const incoming = estimateIncomingFromDefenders(defenderPid, true);
       const likelyDie = incoming >= attackerHp && incoming > 0;
       let score = canSiege ? 9 : 2;
+      if (adventureEnemyTurn && site?.controller != null && site.controller !== pid) {
+        score = canSiege ? 30 : 18;
+      }
       if (likelyDie) score -= 7;
       return score;
     }
@@ -74993,6 +80065,33 @@ async function resolveMoveAndAttack(
     }
     requestGameSync?.();
     return;
+  }
+
+  if (!cpuAttacker && !cpuForcing && choice.kind !== 'none') {
+    const targetLabel =
+      choice.kind === 'unit'
+        ? attackTargetUnitLabel(g, choice.u)
+        : choice.kind === 'site'
+          ? (site?.name ?? 'the site')
+          : (choice.art.name ?? 'the artifact');
+    const confirmed = await uiConfirmForPid(pid, {
+      title: `${unit.name} — Confirm Attack`,
+      message: formatTileText(
+        g,
+        choice.kind === 'unit'
+          ? `Attack ${targetLabel} at (${to.x + 1}, ${to.y + 1})?`
+          : choice.kind === 'site'
+            ? `Attack ${targetLabel} at (${to.x + 1}, ${to.y + 1})?`
+            : `Attack ${targetLabel} at (${to.x + 1}, ${to.y + 1})?`
+      ),
+      confirmLabel: 'Attack',
+      cancelLabel: 'Cancel',
+    });
+    if (!confirmed) {
+      g.log.unshift(`${unit.name} cancels the attack.`);
+      requestGameSync?.();
+      return;
+    }
   }
 
   if (choice.kind === 'unit') {
@@ -76514,54 +81613,7 @@ function pickUpArtifacts(g: Game, pid: PlayerId, unitId: string) {
     refreshManaForAll(g);
   }
 
-  // Adventure mode: allow picking up face-up friendly cards as "equippable" (adds to hand).
-  const adv: AdventureRuntime | undefined = (g as any)._adventure;
-  let cardsAdded = 0;
-  if (adv?.enabled && adv.scenario) {
-    const key = advKey(ux, uy);
-    const tile = adv.scenario.tiles[key];
-    if (tile && Array.isArray(tile.cards) && tile.cards.length > 0) {
-      const hostilePresent = tile.cards.some(c => (c.alignment ?? 'neutral') === 'hostile');
-      if (!hostilePresent) {
-        const takeable = tile.cards.filter(
-          c =>
-            !c.faceDown &&
-            (c.alignment ?? 'neutral') !== 'hostile' &&
-            !adventureStubIsSite(c)
-        );
-        if (takeable.length > 0) {
-          let added = 0;
-          for (const stub of takeable) {
-            // Skip anything already claimed or marked as cast into play.
-            if ((stub as any)._claimed || (stub as any)._casted) continue;
-            const base = stub.card ?? getCardTemplateByName(stub.name);
-            if (!base) continue;
-            const inst = newCardInstance(base);
-            if (inst.kind === 'Site') {
-              // Sites cannot be picked up into hand; they must be played normally.
-              continue;
-            } else {
-              g.handSpells[pid].push(inst);
-            }
-            added += 1;
-            (stub as any)._claimed = true;
-          }
-          if (added > 0) {
-            tile.cards = tile.cards.filter(c => !(c as any)._claimed);
-            g.log.unshift(`${u.name} collects ${added} card(s) from the realm into hand.`);
-            cardsAdded += added;
-          } else {
-            g.log.unshift(`${u.name} finds no eligible cards to collect here.`);
-          }
-        } else {
-          g.log.unshift(`${u.name} finds no eligible cards to collect here.`);
-        }
-      } else {
-        g.log.unshift(`${u.name} cannot pick up cards while hostile foes are present here.`);
-      }
-    }
-  }
-  if (count === 0 && stolen === 0 && cardsAdded === 0) {
+  if (count === 0 && stolen === 0) {
     g.log.unshift(`${u.name} finds nothing to pick up.`);
   }
   refreshUnitArtifactPassives(g, u)
@@ -78609,6 +83661,7 @@ function HandOverlayCard({
   onHoverChange,
   playSfx,
 }: HandOverlayCardProps) {
+  const hoverPreviewsBlocked = React.useContext(HoverPreviewBlockContext)
   const hostRef = useRef<HTMLDivElement | null>(null)
   const rejectTimerRef = useRef<number | null>(null)
   const [isHovered, setIsHovered] = useState(false)
@@ -78841,7 +83894,12 @@ function HandOverlayCard({
       )
     : null
   const tooltipPortal =
-    isHovered && !drag.started && typeof document !== 'undefined' && typeof window !== 'undefined' && hostRef.current
+    !hoverPreviewsBlocked &&
+    isHovered &&
+    !drag.started &&
+    typeof document !== 'undefined' &&
+    typeof window !== 'undefined' &&
+    hostRef.current
       ? (() => {
           const rect = hostRef.current!.getBoundingClientRect()
           const maxWidth = Math.min(460, Math.max(260, window.innerWidth - 24))
@@ -78960,6 +84018,7 @@ function PersistentHandCard({
   isBoardDropPoint,
   onDropToBoard,
 }: PersistentHandCardProps) {
+  const hoverPreviewsBlocked = React.useContext(HoverPreviewBlockContext)
   const hostRef = useRef<HTMLDivElement | null>(null)
   const rejectTimerRef = useRef<number | null>(null)
   const [isHovered, setIsHovered] = useState(false)
@@ -79201,7 +84260,12 @@ function PersistentHandCard({
       )
     : null
   const tooltipPortal =
-    isHovered && !drag.started && typeof document !== 'undefined' && typeof window !== 'undefined' && hostRef.current
+    !hoverPreviewsBlocked &&
+    isHovered &&
+    !drag.started &&
+    typeof document !== 'undefined' &&
+    typeof window !== 'undefined' &&
+    hostRef.current
       ? (() => {
           const rect = hostRef.current!.getBoundingClientRect()
           const maxWidth = Math.min(460, Math.max(260, window.innerWidth - 24))
@@ -79311,7 +84375,7 @@ type PersistentHandBarProps = {
   onInspectCard: (card: Card) => void
   isBoardDropPoint: (x: number, y: number) => boolean
   onDropToBoard: (card: Card, point: { x: number; y: number }) => Promise<boolean> | boolean
-  avatarVitals: Array<{ pid: PlayerId; life: number; power: number; mana: number; active: boolean }>
+  avatarVitals: Array<{ pid: PlayerId; label: string; life: number; power: number; mana: number; active: boolean }>
 }
 
 type PersistentUnitHandCardRef = {
@@ -79431,7 +84495,7 @@ function PersistentHandBar({
                 stat.active ? 'is-active' : '',
               ].filter(Boolean).join(' ')}
             >
-              <span className="pid-label">{`P${stat.pid}`}</span>
+              <span className="pid-label">{stat.label}</span>
               <span>{ICON.life} {stat.life}</span>
               <span>{ICON.power} {stat.power}</span>
               <span>{ICON.mana ?? '🔮'} {stat.mana}</span>
@@ -79784,7 +84848,7 @@ function Hands({
                       if (pendingUnit && typeof pendingUnit.cardId === 'string') {
                         prev = pendingUnit.cardId as string
                       }
-                      (game as any)._pendingUnitMode = { pid, cardId: card.id, region: 'surface', source: 'hand' }
+                      setPendingUnitBoardAction(game, { pid, cardId: card.id, region: 'surface', source: 'hand' })
                       if (prev !== card.id) {
                         game.log.unshift(`P${pid} selects ${card.name} — click a legal location to place it.`)
                         actionTaken = true

@@ -107,6 +107,7 @@ export type SpellHostHelpers = {
 
   // Optional: let spells refresh artifact passives after forced drops
   refreshUnitArtifactPassives?: (g: any, unit: any) => void;
+  resolveAdventureTargetSite?: (g: any, pid: any, x: number, y: number, materialize?: boolean) => any;
 };
 
 // …rest of spells.ts unchanged (getSpellAbility, registerSpells, provideSpellHostHelpers, etc.)

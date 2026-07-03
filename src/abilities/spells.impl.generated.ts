@@ -574,6 +574,15 @@ function cellOfBoard(g: any, x: number, y: number): any {
   if (h && typeof h.cellOf === 'function') return h.cellOf(g, x, y);
   return g.board[y][x];
 }
+function siteAtSpellTarget(g: any, pid: any, x: number, y: number, materialize = false): any {
+  const cell = cellOfBoard(g, x, y);
+  if (cell?.site) return cell.site;
+  const helpers = getSpellHostHelpers() as any;
+  if (helpers && typeof helpers.resolveAdventureTargetSite === 'function') {
+    return helpers.resolveAdventureTargetSite(g, pid, x, y, materialize);
+  }
+  return null;
+}
 function damage(g: any, u: any, amount: number, opts?: { sourceElement?: string }): void {
   const h = getSpellHostHelpers() as any;
   if (h && typeof h.damageUnit === 'function') { h.damageUnit(g, u, amount, opts); return; }
@@ -1315,8 +1324,8 @@ export function installGeneratedSpells(): void {
         if (params.kind !== 'click') return;
         const g: any = ctx.state;
         const pid: any = ctx.pid;
-        const cell = g.board?.[params.y]?.[params.x];
-        if (!cell?.site || cell.site.rubble || isSiteWaterLocal(g, cell.site, params.x, params.y)) {
+        const site = siteAtSpellTarget(g, pid, params.x, params.y, false);
+        if (!site || site.rubble || isSiteWaterLocal(g, site, params.x, params.y)) {
           pushLog(g, 'Minecart Madness requires selecting a land site.');
           return;
         }
@@ -2338,8 +2347,8 @@ registerSpells([
       if (!caster) { pushLog(g, 'Stone Rain fizzles — no caster found.'); return; }
       const dist = _chebyshev((caster as any).x ?? 0, (caster as any).y ?? 0, params.x, params.y);
       if (dist > 2) { pushLog(g, 'Stone Rain must target within two steps.'); return; }
-      const cell = cellOfBoard(g, params.x, params.y);
-      if (!cell?.site || cell.site.rubble) { pushLog(g, 'Stone Rain targets a site.'); return; }
+      const site = siteAtSpellTarget(g, pid, params.x, params.y, false);
+      if (!site || site.rubble) { pushLog(g, 'Stone Rain targets a site.'); return; }
       const siteCount =
         (g.handAtlas?.[pid]?.length ?? 0) +
         ((g.handSpells?.[pid] ?? []).filter((c: any) => c?.kind === 'Site').length);
@@ -2474,8 +2483,8 @@ registerSpells([
     const g: any = ctx.state;
     const pid: any = ctx.pid;
 
-    const cell = g.board?.[params.y]?.[params.x];
-    if (!cell?.site) { g.log.unshift('Waypoint Portal: choose a site.'); return; }
+    const site = siteAtSpellTarget(g, pid, params.x, params.y, false);
+    if (!site) { g.log.unshift('Waypoint Portal: choose a site.'); return; }
 
     // First click: remember site A
     if (!g._pendingWaypointPortal || g._pendingWaypointPortal.pid !== pid) {
@@ -2488,7 +2497,7 @@ registerSpells([
     const a = g._pendingWaypointPortal.a;
     const b = { x: params.x, y: params.y };
     if (a.x === b.x && a.y === b.y) { g.log.unshift('Waypoint Portal: pick a different site for site B.'); return; }
-    if (!g.board?.[b.y]?.[b.x]?.site) { g.log.unshift('Waypoint Portal: site B must be a site.'); return; }
+    if (!siteAtSpellTarget(g, pid, b.x, b.y, false)) { g.log.unshift('Waypoint Portal: site B must be a site.'); return; }
 
     g._waypointPortals ??= [];
     g._waypointPortals.push({ a, b, expiresTurn: g.turn });
@@ -3691,7 +3700,7 @@ registerSpells([
     const dist = Math.max(Math.abs(caster.x - params.x), Math.abs(caster.y - params.y));
     if (dist > 2) { pushLog(g, 'Boil: target out of range (2).'); return; }
     const cell = cellOfBoard(g, params.x, params.y);
-    const site = cell.site;
+    const site = siteAtSpellTarget(g, pid, params.x, params.y, false);
     if (!site || !site.isWater) { pushLog(g, 'Boil requires a water site.'); return; }
     const victims = (cell.units || []).filter((u: any) => u.kind !== 'Avatar' && (u.region === 'surface' || u.region === 'underwater'));
     if (!victims.length) { pushLog(g, 'Boil: no minions occupying the water site.'); return; }
@@ -3817,8 +3826,8 @@ registerSpells([
     const pid: any = ctx.pid;
     const caster = findCaster(g, pid);
     if (!caster) { pushLog(g, 'Teleport fizzles — no caster found.'); return; }
-    const cell = cellOfBoard(g, params.x, params.y);
-    if (!cell?.site) { pushLog(g, 'Teleport requires a site destination.'); return; }
+    let site = siteAtSpellTarget(g, pid, params.x, params.y, true);
+    if (!site) { pushLog(g, 'Teleport requires a site destination.'); return; }
     const allies: Array<any> = [];
     for (let y = 0; y < g.height; y++) for (let x = 0; x < g.width; x++) {
       for (const u of cellOfBoard(g, x, y).units || []) {
@@ -3831,7 +3840,8 @@ registerSpells([
 
     const performTeleport = (original: any) => {
       const destCell = cellOfBoard(g, params.x, params.y);
-      if (!destCell?.site) { pushLog(g, 'Teleport fizzles — destination is no longer a site.'); if (requestSync) requestSync(); return; }
+      const destSite = siteAtSpellTarget(g, pid, params.x, params.y, true);
+      if (!destSite) { pushLog(g, 'Teleport fizzles — destination is no longer a site.'); if (requestSync) requestSync(); return; }
       let unit = original;
       const id = (original as any)?.id;
       if (id) {
@@ -3971,7 +3981,8 @@ registerSpells([
     }
     const d = _chebyshev(caster.x, caster.y, target.x, target.y);
     if (d !== 1) { pushLog(g, 'Fire Harpoons: target must be adjacent to the caster.'); return false; }
-    if (!cell?.site || !cell.site.isWater) { pushLog(g, 'Fire Harpoons requires the minion to be atop a water site.'); return false; }
+    const site = siteAtSpellTarget(g, pid, params.x, params.y, false);
+    if (!site || !site.isWater) { pushLog(g, 'Fire Harpoons requires the minion to be atop a water site.'); return false; }
     damage(g, target, 1);
     _moveUnitTo(g, target, caster.x, caster.y, caster.region ?? target.region);
     pushLog(g, `Fire Harpoons drags ${target.name} to the caster.`);
@@ -3988,7 +3999,8 @@ registerSpells([
     if (params.kind !== 'click') return;
     const g: any = ctx.state;
     const cell = cellOfBoard(g, params.x, params.y);
-    if (!cell?.site || !cell.site.isWater) { pushLog(g, 'Drown requires a water site.'); return false; }
+    const site = siteAtSpellTarget(g, ctx.pid, params.x, params.y, false);
+    if (!site || !site.isWater) { pushLog(g, 'Drown requires a water site.'); return false; }
     const units = cell.units?.filter((u: any) => u.region === 'surface' && u.kind !== 'Avatar') || [];
     const artifacts = (cell.artifacts || []).filter((a: any) => !a.carriedBy && a.region === 'surface');
     if (!units.length && !artifacts.length) { pushLog(g, 'Drown finds nothing on the surface.'); return false; }
@@ -4295,7 +4307,8 @@ registerSpells([
     const g: any = ctx.state;
     const pid: any = ctx.pid;
     const cell = cellOfBoard(g, params.x, params.y);
-    if (!cell?.site || !cell.site.isWater) { pushLog(g, 'Riptide requires a water site.'); return; }
+    const site = siteAtSpellTarget(g, pid, params.x, params.y, false);
+    if (!site || !site.isWater) { pushLog(g, 'Riptide requires a water site.'); return; }
     const adj: Array<{ x: number; y: number }> = [[1,0],[-1,0],[0,1],[0,-1]]
       .map(([dx, dy]) => ({ x: params.x + dx, y: params.y + dy }))
       .filter(p => insideBoard(g, p.x, p.y));
@@ -4486,8 +4499,8 @@ registerSpells([
       pushLog(g, 'Wildfire can only ignite a nearby site.');
       return;
     }
-    const cell = cellOfBoard(g, params.x, params.y);
-    if (!cell?.site || cell.site.rubble) {
+    const site = siteAtSpellTarget(g, pid, params.x, params.y, false);
+    if (!site || site.rubble) {
       pushLog(g, 'Wildfire must ignite atop a standing site.');
       return;
     }
@@ -4823,7 +4836,8 @@ registerSpells([
     const g: any = ctx.state;
     const pid: any = ctx.pid;
     const cell = cellOfBoard(g, params.x, params.y);
-    if (!cell.site || cell.site.controller !== pid) { pushLog(g, 'Cast into Exile: target a site you control.'); return; }
+    const site = siteAtSpellTarget(g, pid, params.x, params.y, false);
+    if (!site || site.controller !== pid) { pushLog(g, 'Cast into Exile: target a site you control.'); return; }
     const units = cell.units?.filter((u: any) => u.kind !== 'Avatar') || [];
     if (!units.length) { pushLog(g, 'Cast into Exile: no minions present.'); return; }
     let target = units[0];
@@ -5198,7 +5212,8 @@ registerSpells([
     if (params.kind !== 'click') return;
     const g: any = ctx.state;
     const cell = cellOfBoard(g, params.x, params.y);
-    if (!cell?.site || !cell.site.isWater) { pushLog(g, 'Stormy Seas requires a water site.'); return; }
+    const site = siteAtSpellTarget(g, ctx.pid, params.x, params.y, false);
+    if (!site || !site.isWater) { pushLog(g, 'Stormy Seas requires a water site.'); return; }
     let moved = 0;
     let drowned = 0;
     for (const unit of [...(cell.units || [])]) {
@@ -5344,7 +5359,8 @@ registerSpells([
       return;
     }
     const cell = cellOfBoard(g, params.x, params.y);
-    if (!cell?.site || cell.site.rubble) {
+    const site = siteAtSpellTarget(g, pid, params.x, params.y, false);
+    if (!site || site.rubble) {
       pushLog(g, 'Upwelling: choose a standing site.');
       return;
     }
@@ -5522,8 +5538,8 @@ registerSpells([
         return;
       }
 
-      const startCell = cellOfBoard(g, params.x, params.y);
-      if (!startCell?.site || !isSiteWaterLocal(g, startCell.site, params.x, params.y)) {
+      const startSite = siteAtSpellTarget(g, pid, params.x, params.y, false);
+      if (!startSite || !isSiteWaterLocal(g, startSite, params.x, params.y)) {
         pushLog(g, 'Marine Voyage must target a site within a body of water.');
         return;
       }

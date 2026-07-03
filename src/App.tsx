@@ -1752,6 +1752,9 @@ const adventureVisibleEnemyUnits = (g: Game, pid: PlayerId): Unit[] => {
   return out;
 };
 
+const adventureVisibleEnemyUnitsForViewer = (g: Game, pid: PlayerId, viewerPid: PlayerId): Unit[] =>
+  adventureVisibleEnemyUnits(g, pid).filter((unit) => !unitHiddenByStealthFromPlayer(g, unit, viewerPid));
+
 const adventureEnemyAvatarIsVisible = (g: Game, pid: PlayerId): boolean => {
   if (!isAdventureEnemyController(g, pid)) return true;
   const avatar = g.avatars[pid];
@@ -1830,6 +1833,45 @@ function adventureRevealedSiteAt(
   };
   if (site.rubble) applyRubbleCardDetails(site);
   return site;
+}
+
+function resolveAdventureActionTargetSite(
+  g: Game,
+  pid: PlayerId,
+  x: number,
+  y: number,
+  opts?: { materialize?: boolean },
+): Site | null {
+  if (!inside(g, x, y)) return null;
+  const direct = cellOf(g, x, y).site;
+  if (direct) return direct;
+  return adventureRevealedSiteAt(g, pid, x, y, opts?.materialize === true);
+}
+
+function siteControlledForPlacement(
+  g: Game,
+  pid: PlayerId,
+  site: Site | null | undefined,
+): boolean {
+  if (!site || site.rubble) return false;
+  if (site.controller === pid) return true;
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  if (!adv?.enabled) return false;
+  if (pid === 1 && !isAdventureEnemyController(g, pid)) {
+    return site.controller === 1;
+  }
+  return false;
+}
+
+function unitHiddenByStealthFromPlayer(
+  _g: Game,
+  unit: Unit,
+  viewerPid: PlayerId | null | undefined,
+): boolean {
+  if (viewerPid == null) return false;
+  if (unit.kind === 'Avatar') return false;
+  if (unit.player === viewerPid) return false;
+  return !!(unit as Token).stealth;
 }
 
 const getCardTemplateByName = (name: string): Card | null => {
@@ -10108,7 +10150,10 @@ async function cpuTryMoveFallback(g: Game, pid: PlayerId): Promise<boolean> {
     const sorted = [...deduped].sort((a, b) => {
       const score = (pos: { x: number; y: number; region: Region }) => {
         const cell = cellOf(g, pos.x, pos.y);
-        const enemyUnits = unitArrayAtRegion(g, pos.x, pos.y, pos.region).filter(v => v.player !== pid).length;
+        const enemyUnits = unitArrayAtRegion(g, pos.x, pos.y, pos.region)
+          .filter(v => v.player !== pid)
+          .filter(v => !unitHiddenByStealthFromPlayer(g, v, pid))
+          .length;
         const enemySite = cell.site && cell.site.controller === enemyPid ? 1 : 0;
         const avatarDist =
           enemyAvatar && Number.isFinite((enemyAvatar as any).x) && Number.isFinite((enemyAvatar as any).y)
@@ -11362,6 +11407,7 @@ const enemyTargetingBlocked = (g: Game, target: Unit, sourcePid: PlayerId | unde
   if (spellCtx && isThingInIceFrozen(target)) return true;
   if (spellCtx && earlOfIvoryTowersProtected(g, target) && isOrdinaryCardName(spellCtx.name)) return true;
   if (token.player === sourcePid) return false;
+  if (unitHiddenByStealthFromPlayer(g, target, sourcePid)) return true;
   if (/^Failed Mutation$/i.test(token.name ?? '')) return true;
   if (isWardedEffective(g, target)) return true;
   return (token as any)._varmintProtected === true;
@@ -21712,7 +21758,17 @@ function castCraterize(g: Game, pid: PlayerId, x: number, y: number): void {
 
 function castLightningBolt(g: Game, pid: PlayerId, x: number, y: number) {
   const list = unitArrayAtRegion(g, x, y, g.viewRegion)
-  if (list.length === 0) { g.log.unshift('No unit at target location in the selected region.'); return }
+    .filter((unit) => !unitHiddenByStealthFromPlayer(g, unit, pid))
+    .filter((unit) => !enemyTargetingBlocked(g, unit, pid));
+  if (list.length === 0) {
+    const site = resolveAdventureActionTargetSite(g, pid, x, y, { materialize: false });
+    if (site) {
+      g.log.unshift(`Lightning Bolt finds no visible target at ${site.name}.`);
+    } else {
+      g.log.unshift('No unit at target location in the selected region.');
+    }
+    return;
+  }
   const rawIdx = pickRandomIndex(g, list.length, {
     context: 'Lightning Bolt',
     labels: list.map(u => `${u.name} (P${u.player})`),
@@ -41325,7 +41381,7 @@ function canSummonHere(g: Game, pid: PlayerId, x: number, y: number, region: Reg
       if (!av) return false;
       return av.x === x && av.y === y && av.region === region;
     }
-    const site = cell.site
+    const site = resolveAdventureActionTargetSite(g, pid, x, y, { materialize: false })
     if (!site || site.rubble) return false
     if (noMansLandBlocksSummon(g, x, y)) return false
     if (card && cardHasSubtype(card, 'Evil') && crucifixAtLocation(g, x, y, region)) return false
@@ -41339,7 +41395,7 @@ function canSummonHere(g: Game, pid: PlayerId, x: number, y: number, region: Reg
       const rarity = String((site as any)?.rarity ?? '').toLowerCase();
       if (rarity === 'elite' || rarity === 'unique') return true;
     }
-    if (site.controller === pid) return true
+    if (siteControlledForPlacement(g, pid, site)) return true
     if (card && (/^Saracen Raiders$/i.test(card.name ?? '') || /^Saracen Scout$/i.test(card.name ?? ''))) {
       const enemiesHere = unitArrayAtRegion(g, x, y, 'surface').some(u => u.player !== pid);
       if (!enemiesHere) return true;
@@ -41364,9 +41420,15 @@ function canSummonHere(g: Game, pid: PlayerId, x: number, y: number, region: Reg
     }
     return false
   }
-  if (region === 'underground') return !!cell.site && !isSiteWater(g, cell.site, x, y) && cell.site.controller === pid
-  if (region === 'underwater') return !!cell.site && isSiteWater(g, cell.site, x, y) && cell.site.controller === pid
-  if (region === 'void') return !cell.site
+  if (region === 'underground') {
+    const site = resolveAdventureActionTargetSite(g, pid, x, y, { materialize: false });
+    return !!site && !isSiteWater(g, site, x, y) && siteControlledForPlacement(g, pid, site)
+  }
+  if (region === 'underwater') {
+    const site = resolveAdventureActionTargetSite(g, pid, x, y, { materialize: false });
+    return !!site && isSiteWater(g, site, x, y) && siteControlledForPlacement(g, pid, site)
+  }
+  if (region === 'void') return !resolveAdventureActionTargetSite(g, pid, x, y, { materialize: false })
   return false
 }
 
@@ -43186,6 +43248,7 @@ async function beginCastFromHand(g: Game, pid: PlayerId, cardId: string) {
   else if (card.kind === 'ArtifactCard') {
     if (card.name === 'Iron Shackles') g.log.unshift(`P${pid} prepares Iron Shackles — click an enemy minion to bind.`)
     else if (/^Just a Rock$/i.test(card.name ?? '')) g.log.unshift(`P${pid} prepares Just a Rock — click a unit carrying an artifact.`)
+    else if ((g as any)._adventure?.enabled && pid === 1) g.log.unshift(`P${pid} prepares ${card.name} — click any player-controlled surface site.`)
     else g.log.unshift(`P${pid} prepares ${card.name} — click a surface site you control.`)
   }
 }
@@ -43565,6 +43628,16 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
   if (!card) {
     delete (g as any)._pendingPlay;
     return;
+  }
+
+  if (card.kind !== 'Unit') {
+    const advTile = adventureTileFrom(g, x, y);
+    if (advTile?.fog) {
+      g.log.unshift('Adventure: clicked spell and artifact targets must be visible.');
+      requestGameSync?.();
+      return;
+    }
+    resolveAdventureActionTargetSite(g, pid, x, y, { materialize: true });
   }
 
   if (card.kind === 'Spell') {
@@ -44179,8 +44252,8 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
     }
 
     const onSurfaceICtrl = (xx: number, yy: number) => {
-      const s = cellOf(g, xx, yy).site
-      return s && s.controller === pid
+      const s = resolveAdventureActionTargetSite(g, pid, xx, yy, { materialize: false });
+      return siteControlledForPlacement(g, pid, s);
     }
 
     let targetUnit: Unit | null = null
@@ -44217,7 +44290,7 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
         targetUnit = pool[idx]
       }
     } else {
-      const conjureSite = cellOf(g, x, y).site;
+      const conjureSite = resolveAdventureActionTargetSite(g, pid, x, y, { materialize: false });
       const atForge = isDwarvenForgeSite(conjureSite);
       const weaponOrArmorCard = cardIsWeaponOrArmor(card);
       const requiresCarrierPlacement = !onSurfaceICtrl(x, y) && !(atForge && weaponOrArmorCard);
@@ -44246,13 +44319,15 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
         };
         const canCarry = artifactIsCarryable(carryPreview);
         if (!canCarry || friendlySurfaceUnits.length === 0) {
-          g.log.unshift('Artifact must be conjured at surface of a site you control.');
+          g.log.unshift((g as any)._adventure?.enabled && pid === 1
+            ? 'Artifact must be conjured at the surface of a player-controlled site.'
+            : 'Artifact must be conjured at surface of a site you control.');
           return;
         }
       }
     }
 
-    const conjureSite = cellOf(g, x, y).site;
+    const conjureSite = resolveAdventureActionTargetSite(g, pid, x, y, { materialize: false });
     const atForge = isDwarvenForgeSite(conjureSite);
     const weaponOrArmorCard = cardIsWeaponOrArmor(card);
     const requiresCarrierPlacement = !onSurfaceICtrl(x, y) && !(atForge && weaponOrArmorCard);
@@ -44468,7 +44543,9 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
 
       if (requiresCarrierPlacement) {
         if (!canCarryHere) {
-          g.log.unshift('Artifact must be conjured at surface of a site you control.');
+          g.log.unshift((g as any)._adventure?.enabled && pid === 1
+            ? 'Artifact must be conjured at the surface of a player-controlled site.'
+            : 'Artifact must be conjured at surface of a site you control.');
           delete (g as any)._pendingPlay;
           requestGameSync?.();
           return;
@@ -72197,7 +72274,7 @@ function Board({
     }
     if (adventureRuntime?.enabled) {
       const hostilePid = (adventureRuntime.villain as PlayerId | undefined) ?? HOSTILE_VILLAIN_PID;
-      const visibleHostiles = adventureVisibleEnemyUnits(game, hostilePid)
+      const visibleHostiles = adventureVisibleEnemyUnitsForViewer(game, hostilePid, 1 as PlayerId)
         .map((unit) => ({
           unit,
           x: Number((unit as any).x),
@@ -79617,7 +79694,9 @@ async function resolveMoveAndAttack(
   const site = g.board[to.y][to.x].site
   const siteIsDome = !!site && /^Dome of Osiros$/i.test(site.name)
   const putridPresenceNearby = putridPresenceAllowsSubsurfaceAttack(g, to.x, to.y);
-  let hereEnemies = hereUnits.filter(u => adventureUnitCountsAsEnemyFor(g, pid, u))
+  let hereEnemies = hereUnits
+    .filter(u => adventureUnitCountsAsEnemyFor(g, pid, u))
+    .filter(u => !unitHiddenByStealthFromPlayer(g, u, pid))
   if (siteIsDome && site && site.controller !== pid) {
     hereEnemies = []
   }
@@ -79698,6 +79777,7 @@ async function resolveMoveAndAttack(
       u.player === defenderPid &&
       !(u as any)._cannotDefend &&
       canTapToPay(g, u) &&
+      !unitHiddenByStealthFromPlayer(g, u, pid) &&
       canThisIntercept(u)
     );
     if (interceptables.length === 0) return false;
@@ -80158,10 +80238,12 @@ async function resolveMoveAndAttack(
         }
       }
     }
-    const allEligible = listEligibleDefendersByMovement(g, defenderPid, to.x, to.y, to.region);
+    const allEligible = listEligibleDefendersByMovement(g, defenderPid, to.x, to.y, to.region)
+      .filter(u => !unitHiddenByStealthFromPlayer(g, u, pid));
     const tileDefenders = g.board[to.y][to.x].units.filter(u =>
       u.player === defenderPid &&
       u.region === to.region &&
+      !unitHiddenByStealthFromPlayer(g, u, pid) &&
       canDefendAtBattleLocation(u, to.x, to.y, to.region, { siteAttack: choice.kind === 'site' }) &&
       canTapToPay(g, u)
     );
@@ -80267,6 +80349,7 @@ async function resolveMoveAndAttack(
       return (
         u.player === defenderPid &&
         u.region === to.region &&
+        !unitHiddenByStealthFromPlayer(g, u, pid) &&
         canDefendAtBattleLocation(u, to.x, to.y, to.region, { siteAttack: choice.kind === 'site' }) &&
         ((unitId != null && defendingIds.has(unitId)) || canTapToPay(g, u))
       );

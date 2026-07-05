@@ -3145,15 +3145,46 @@ registerSpells([
     const g: any = ctx.state;
     const pid: any = ctx.pid;
     const region = g.viewRegion;
-    const unit = unitsAtTileInRegion(g, params.x, params.y, region).find(
-      (u: any) => u.player === pid && u.kind !== 'Avatar'
+    const helpers = getSpellHostHelpers() as any;
+    const selectOne = typeof helpers?.selectOne === 'function' ? helpers.selectOne : null;
+    const requestSync = typeof helpers?.requestGameSync === 'function' ? helpers.requestGameSync : null;
+    const allies = unitsAtTileInRegion(g, params.x, params.y, region).filter(
+      (u: any) => u.player === pid
     );
-    if (!unit) { pushLog(g, 'Blaze: target a friendly minion.'); return; }
-    unit.movementPlus = (unit.movementPlus ?? 0) + 2;
-    (unit as any)._madDashBonus = ((unit as any)._madDashBonus ?? 0) + 2;
-    (unit as any)._madDashTurn = g.turn;
-    (unit as any)._blazeActive = { pid, turn: g.turn, damage: 2 };
-    pushLog(g, `${unit.name} ignites with Blaze — +2 movement, cannot be intercepted, and scorches its path.`);
+    if (!allies.length) { pushLog(g, 'Blaze: target a friendly ally.'); return; }
+
+    const applyBlaze = (unit: any) => {
+      unit.movementPlus = (unit.movementPlus ?? 0) + 2;
+      (unit as any)._madDashBonus = ((unit as any)._madDashBonus ?? 0) + 2;
+      (unit as any)._madDashTurn = g.turn;
+      (unit as any)._blazeActive = { pid, turn: g.turn, damage: 2 };
+      pushLog(g, `${unit.name} ignites with Blaze — +2 movement, cannot be intercepted, and scorches its path.`);
+      if (requestSync) requestSync();
+    };
+
+    if (allies.length === 1 || !selectOne) {
+      applyBlaze(allies[0]);
+      return;
+    }
+
+    void (async () => {
+      const choice = await selectOne({
+        title: 'Blaze',
+        message: 'Choose an allied unit to ignite.',
+        options: allies.map((u: any, i: number) => ({
+          label: `${u.name} (P${u.player})`,
+          value: i,
+        })),
+        allowCancel: true,
+        cancelLabel: 'Cancel',
+      });
+      if (choice == null || choice < 0 || choice >= allies.length) {
+        pushLog(g, 'Blaze is cancelled.');
+        if (requestSync) requestSync();
+        return;
+      }
+      applyBlaze(allies[choice]);
+    })();
   },
 },
 

@@ -3,10 +3,11 @@
 ## What is now implemented in app code
 - `src/App.tsx` now uses a webp-first image fallback chain.
 - Production defaults now use Cloudflare image resizing with `format=webp`.
-- Image optimization is no longer limited to `/assets/Images/*`; all raster assets under `/assets/*` are eligible.
+- Capacitor-native CDN rewriting is intentionally limited to `/assets/Images/*` so small UI assets stay bundled locally.
 - Card/hand/hover/deck/showcase image renderers now use fallback-aware loading, so missing webp files fall back to png/jpg automatically.
 - Optional CDN origin support is wired through `VITE_ASSET_CDN_BASE_URL` (no gameplay logic changes required).
 - Cloudflare deploy scripts now target a dedicated asset-origin Pages project: `https://drawaspell-assets.pages.dev`.
+- `scripts/generate-art-pack-manifest.mjs` emits `public/assets/image-pack-manifest.json` so native apps know which card-art files can be downloaded on demand.
 
 ## Production env settings
 File: `.env.production`
@@ -23,6 +24,22 @@ VITE_ASSET_CDN_BASE_URL=https://drawaspell-assets.pages.dev
 - `npm run cf:assets:deploy` publishes `public/assets/**` to the `drawaspell-assets` Pages project.
 - `npm run cf:pages:deploy` builds the app with `VITE_ASSET_CDN_BASE_URL=https://drawaspell-assets.pages.dev`, prunes mirrored `public/assets/**` files from `dist`, and deploys only the app shell/runtime bundle to `drawaspell`.
 - `npm run cf:deploy:all` runs the asset publish followed by the app publish for first-time setup or bulk asset updates.
+
+## Capacitor native build flow
+- `npm run build:cap` now builds with:
+  - `VITE_BUILD_TARGET=cap`
+  - `VITE_ASSET_CDN_SCOPE=images`
+- In that mode, only `/assets/Images/*` is rewritten to the CDN origin. Small bundled assets such as deck backs, element icons, banner/logo art, and selected UI reward images remain local in the app package.
+- `scripts/prune-capacitor-bundle-assets.mjs` removes `dist/assets/Images` after the build so the heavy card-art directory is not copied into iOS or Android bundles.
+- `npm run cap:sync`, `npm run cap:sync:ios`, and `npm run cap:sync:android` now rebuild the native bundle before syncing, so Capacitor always picks up the pruned output.
+
+## Result for iOS / Android
+- Card art and other large assets under `/assets/Images/*` load from Cloudflare at runtime.
+- Essential fallback UI assets remain bundled locally.
+- Native install size drops without changing gameplay data, scenarios, or card logic.
+- Native Settings now include an optional "Download Art Pack" action that caches `/assets/Images/*` into the app sandbox using Capacitor Filesystem + File Transfer.
+- Downloaded card art is preferred automatically over the CDN until the user removes the local cache.
+- iOS now includes `ios/App/App/PrivacyInfo.xcprivacy` for the Filesystem timestamp access reason required by Apple.
 
 ## Recommended Cloudflare setup
 1. Keep `drawaspell.com` proxied (orange cloud) in Cloudflare DNS.

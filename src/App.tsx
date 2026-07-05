@@ -34,6 +34,17 @@ import { MOTION, useReducedMotionPreference } from './ui/motion'
 import { computeDeckStats, type DeckEntry, type CardIndex, type DeckStats } from './brewing/computeDeckStats'
 import { simulateDraws, type SimulationResult } from './brewing/simulateDraws'
 import { suggestFromStats } from './brewing/suggest'
+import {
+  downloadNativeArtPack,
+  isNativeArtPackSupported,
+  loadNativeArtPackManifest,
+  readNativeArtPackInstallMeta,
+  refreshNativeArtPackRuntime,
+  removeNativeArtPack,
+  resolveNativeArtPackSrc,
+  type NativeArtPackManifest,
+  type NativeArtPackProgress,
+} from './nativeArtPack'
 import type {
   MpGmAction,
   MpGmRealmTarget,
@@ -102,6 +113,18 @@ const DEFAULT_RUBBLE_IMAGE = '/assets/Images/bet-rubble-bt-s.png';
 type UiLayoutMode = 'landscape' | 'portrait';
 type PortraitBoardViewMode = 'full' | 'focus3x3';
 type AdventureViewportMode = 'full' | '9x9' | '7x7' | '5x5' | '3x3';
+type NativeArtPackUiState = {
+  supported: boolean;
+  cdnConfigured: boolean;
+  manifest: NativeArtPackManifest | null;
+  installed: boolean;
+  installedVersion: string | null;
+  updateAvailable: boolean;
+  busy: 'idle' | 'downloading' | 'removing';
+  progress: NativeArtPackProgress | null;
+  notice: string | null;
+  error: string | null;
+};
 type PortraitDrawerTabId =
   | 'chat'
   | 'log'
@@ -157,6 +180,14 @@ function readStoredSoundEnabled(): boolean {
   } catch {
     return true;
   }
+}
+
+function formatByteCountCompact(bytes: number): string {
+  const value = Math.max(0, Number(bytes) || 0);
+  if (value >= 1024 * 1024 * 1024) return `${(value / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+  if (value >= 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+  if (value >= 1024) return `${(value / 1024).toFixed(1)} KB`;
+  return `${value} B`;
 }
 
 let rubbleCardMeta: { text?: string; image?: string } = {};
@@ -439,8 +470,11 @@ type AdventureCardStub = {
   rarity?: AdvRarity;
   region?: Region;
   faceDown?: boolean;
+  lootDrop?: boolean;
   alignment?: Alignment;
   finalEncounter?: boolean;
+  lootTable?: string[];
+  merchantWares?: string[];
   card?: Card;
   resolved?: boolean;
 };
@@ -566,7 +600,7 @@ type AdventureScriptedWaveState = {
   rewardSeatId: AdventureSeatPid | null;
   rewardClaimed: boolean;
 };
-type AdventureBluecapState = {
+type AdventureMerchantState = {
   unitId: string | null;
   spawnedDay: number | null;
   arrivedDay: number | null;
@@ -583,16 +617,37 @@ type AdventureSandWormState = {
   turnsRemaining: number;
   surfacedUnitIds: string[];
 };
+type HuntVoidLordWizardQuestStage = 'unstarted' | 'q1_active' | 'q2_to_axela' | 'q3_active' | 'q3_complete';
+type HuntVoidLordWizardQuestState = {
+  stage: HuntVoidLordWizardQuestStage;
+  startedBySeat: AdventureSeatPid | null;
+  spectralStalkerReportedBySeat: AdventureSeatPid | null;
+  axelaBriefedBySeat: AdventureSeatPid | null;
+  q3CompletedBySeat: AdventureSeatPid | null;
+  q3StartedDay: number | null;
+  q3SampleNames: string[];
+};
 type HuntVoidLordStoryRuntime = {
   pirateShip: AdventurePirateShipState;
   sandWorms: AdventureSandWormState;
   skeletonWave: AdventureScriptedWaveState;
-  bluecapKnockers: AdventureBluecapState;
+  bluecapKnockers: AdventureMerchantState;
+  gneissgnathGnomes: AdventureMerchantState;
+  wizardQuest: HuntVoidLordWizardQuestState;
   templarsFriendly: boolean;
   chapterIntroShown: boolean;
 };
 type AdventureStoryRuntime = {
   huntVoidLord?: HuntVoidLordStoryRuntime;
+};
+type AdventureQuestTrackerStatus = 'active' | 'urgent' | 'complete' | 'info';
+type AdventureQuestTrackerEntry = {
+  id: string;
+  title: string;
+  status: AdventureQuestTrackerStatus;
+  summary: string;
+  detail?: string;
+  progress?: string;
 };
 const HOSTILE_VILLAIN_PID = 2 as PlayerId;
 
@@ -709,6 +764,21 @@ const buildHuntVoidLordStoryRuntime = (): HuntVoidLordStoryRuntime => ({
     arrivedDay: null,
     inventory: [],
   },
+  gneissgnathGnomes: {
+    unitId: null,
+    spawnedDay: null,
+    arrivedDay: null,
+    inventory: [],
+  },
+  wizardQuest: {
+    stage: 'unstarted',
+    startedBySeat: null,
+    spectralStalkerReportedBySeat: null,
+    axelaBriefedBySeat: null,
+    q3CompletedBySeat: null,
+    q3StartedDay: null,
+    q3SampleNames: [],
+  },
   templarsFriendly: false,
   chapterIntroShown: false,
 });
@@ -722,7 +792,137 @@ const ensureHuntVoidLordStoryRuntime = (adv: AdventureRuntime): HuntVoidLordStor
   if (adv.scenario?.presetId !== 'hunt-void-lord-spellslinger') return null;
   const story = ensureAdventureStoryRuntime(adv);
   story.huntVoidLord ??= buildHuntVoidLordStoryRuntime();
+  story.huntVoidLord.wizardQuest ??= {
+    stage: 'unstarted',
+    startedBySeat: null,
+    spectralStalkerReportedBySeat: null,
+    axelaBriefedBySeat: null,
+    q3CompletedBySeat: null,
+    q3StartedDay: null,
+    q3SampleNames: [],
+  };
+  story.huntVoidLord.wizardQuest.q3SampleNames = Array.isArray(story.huntVoidLord.wizardQuest.q3SampleNames)
+    ? story.huntVoidLord.wizardQuest.q3SampleNames
+    : [];
   return story.huntVoidLord;
+};
+
+const buildAdventureQuestTrackerEntries = (
+  g: Game,
+  dayStatus?: AdventureDayStatus | null,
+): AdventureQuestTrackerEntry[] => {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  if (!adv?.enabled) return [];
+
+  const entries: AdventureQuestTrackerEntry[] = [];
+  const campaign = adv.campaign ?? buildAdventureCampaignRuntime(adv.scenario?.campaign, adv.coopPlayers);
+  const maxDays = dayStatus?.maxDays ?? campaign.maxDays ?? null;
+  const remaining = dayStatus?.remainingAfterToday ?? (maxDays != null ? Math.max(0, maxDays - campaign.day) : null);
+  const mainDetails: string[] = [];
+  if (maxDays != null) {
+    mainDetails.push(
+      `Day ${dayStatus?.day ?? campaign.day} of ${maxDays}. ${remaining ?? 0} day${remaining === 1 ? '' : 's'} remain after today.`
+    );
+  } else {
+    mainDetails.push(`Day ${dayStatus?.day ?? campaign.day}. No campaign day limit is currently set.`);
+  }
+  if (campaign.alternateWinLabel) {
+    mainDetails.push(`Alternate victory: ${campaign.alternateWinLabel}.`);
+  }
+  entries.push({
+    id: 'main-objective',
+    title: 'Main Objective',
+    status: dayStatus?.finalDay ? 'urgent' : 'active',
+    summary: 'Defeat the enemy Avatar before the campaign ends.',
+    detail: mainDetails.join(' '),
+    progress: maxDays != null ? `Day ${dayStatus?.day ?? campaign.day}/${maxDays}` : `Day ${dayStatus?.day ?? campaign.day}`,
+  });
+
+  if (adventureScenarioPresetId(g, adv) !== 'hunt-void-lord-spellslinger') {
+    return entries;
+  }
+
+  const story = adv.story?.huntVoidLord ?? buildHuntVoidLordStoryRuntime();
+  const wizardQuest = story.wizardQuest ?? buildHuntVoidLordStoryRuntime().wizardQuest;
+  const wave = story.skeletonWave ?? buildHuntVoidLordStoryRuntime().skeletonWave;
+  const hasSpectralStalker = huntVoidLordQuestHasSpectralStalker(g, 1 as PlayerId);
+
+  if (wizardQuest.stage === 'q1_active') {
+    entries.push({
+      id: 'wizard-q1',
+      title: "Max's Inquiry",
+      status: hasSpectralStalker ? 'urgent' : 'active',
+      summary: hasSpectralStalker
+        ? 'Return the Spectral Stalker to Max at the Beacon.'
+        : 'Recover tangible evidence from the eastern void rift for Max at the Beacon.',
+      detail: hasSpectralStalker
+        ? 'Max wants to pass the specimen to his mentor in Cloud City after inspecting it.'
+        : 'A void creature specimen should be enough to prove the rifts are spawning new threats.',
+    });
+  } else if (wizardQuest.stage === 'q2_to_axela') {
+    entries.push({
+      id: 'wizard-q2',
+      title: 'Deliver the Specimen',
+      status: 'urgent',
+      summary: 'Take the Spectral Stalker to Axela in Cloud City.',
+      detail: 'Max believes Axela is better equipped to study the void corruption safely.',
+    });
+  } else if (wizardQuest.stage === 'q3_active') {
+    const sampleCount = wizardQuest.q3SampleNames.length;
+    const sampleRemaining = Math.max(0, HUNT_VOID_Q3_SAMPLE_TARGET - sampleCount);
+    entries.push({
+      id: 'wizard-q3',
+      title: "Axela's Research",
+      status: sampleRemaining <= 1 ? 'urgent' : 'active',
+      summary:
+        sampleRemaining > 0
+          ? `Bring Axela ${sampleRemaining} more different Voidwalk specimen${sampleRemaining === 1 ? '' : 's'}.`
+          : 'Return to Axela with the remaining evidence.',
+      detail:
+        wizardQuest.q3SampleNames.length > 0
+          ? `Samples secured: ${wizardQuest.q3SampleNames.join(', ')}.`
+          : 'Spectral Stalker delivered. Axela now wants three additional unique Voidwalk creatures.',
+      progress: `${sampleCount}/${HUNT_VOID_Q3_SAMPLE_TARGET} gathered`,
+    });
+  }
+
+  if (wave.active || (wave.spawnedCount > 0 && wave.defeatedCount > 0 && wave.defeatedCount < wave.spawnedCount)) {
+    const targetCount = Math.max(1, wave.spawnedCount || 4);
+    entries.push({
+      id: 'skeleton-wave',
+      title: 'Restless Dead',
+      status: wave.defeatedCount > 0 ? 'urgent' : 'active',
+      summary: 'Destroy the roaming Skeletons before they overwhelm the northern route.',
+      detail: 'If every Skeleton is defeated, the Sirian Templars at the Holy Ground should hear of it.',
+      progress: `${Math.min(wave.defeatedCount, targetCount)}/${targetCount} defeated`,
+    });
+  } else if (wave.completedDay != null && !story.templarsFriendly) {
+    entries.push({
+      id: 'templar-report',
+      title: 'Report the Undead',
+      status: 'active',
+      summary: 'Bring word of the undead outbreak to the Sirian Templars at the Holy Ground.',
+      detail: 'They may know what the rising dead means for the realm.',
+    });
+  } else if (story.templarsFriendly && !wave.rewardClaimed) {
+    entries.push({
+      id: 'templar-audience',
+      title: 'Audience at Holy Ground',
+      status: 'active',
+      summary: 'Speak with the Sirian Templars at the Holy Ground.',
+      detail: 'They promised a reward and a new lead after hearing of the undead.',
+    });
+  } else if (story.templarsFriendly) {
+    entries.push({
+      id: 'missing-manuscript',
+      title: 'Missing Manuscript',
+      status: 'active',
+      summary: 'Recover the stolen manuscript taken from the Holy Ground.',
+      detail: 'The Sirian Templars also want reports of any undead you uncover elsewhere in the realm.',
+    });
+  }
+
+  return entries;
 };
 
 const adventureCoordKey = (x: number, y: number): string => `${x},${y}`;
@@ -781,6 +981,11 @@ const ensureAdventureSiteMaterialized = (g: Game, x: number, y: number): Site | 
   return cell.site ?? null;
 };
 
+const adventureScenarioUnitImageSrc = (name: string, image?: string | null): string | undefined => {
+  if (/^Skeleton$/i.test(name.trim())) return '/assets/skelly_1.png';
+  return normalizeAssetSrc(image) ?? image ?? undefined;
+};
+
 const adventureSpawnScenarioUnit = (
   g: Game,
   opts: {
@@ -792,6 +997,8 @@ const adventureSpawnScenarioUnit = (
     alignment?: Alignment;
     scenarioTag?: string;
     allowedTileKeys?: string[] | null;
+    lootTable?: string[] | null;
+    merchantWares?: string[] | null;
     summonedThisTurn?: boolean;
   },
 ): Token | null => {
@@ -827,7 +1034,7 @@ const adventureSpawnScenarioUnit = (
     carrying: [],
     summonedThisTurn: opts.summonedThisTurn ?? !(template as any).charge,
     ...(template.size2x2 ? { size2x2: true } : {}),
-    image: template.image,
+    image: adventureScenarioUnitImageSrc(template.name, template.image),
     subTypes: template.subTypes ? [...template.subTypes] : undefined,
     provides: (template as any).provides ? [...((template as any).provides as Elem[])] : undefined,
     providesGeneric: (template as any).providesGeneric,
@@ -844,6 +1051,14 @@ const adventureSpawnScenarioUnit = (
   }
   if (opts.allowedTileKeys && opts.allowedTileKeys.length > 0) {
     (token as any)._adventureAllowedTileKeys = [...opts.allowedTileKeys];
+  }
+  const lootTable = normalizeAdventureCardNameList(opts.lootTable);
+  if (lootTable) {
+    (token as any)._adventureLootTable = [...lootTable];
+  }
+  const merchantWares = normalizeAdventureCardNameList(opts.merchantWares);
+  if (merchantWares) {
+    (token as any)._adventureMerchantWares = [...merchantWares];
   }
   const cell = cellOf(g, opts.x, opts.y);
   cell.units.push(token);
@@ -872,6 +1087,120 @@ const normalizeAdventureText = (value: unknown): string | null => {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : null;
+};
+
+const escapeRegExp = (value: string): string =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const ADVENTURE_LOOT_ALLOWED_KINDS = new Set<string>([
+  'Spell',
+  'Unit',
+  'ArtifactCard',
+  'Artifact',
+  'Relic',
+  'Monument',
+  'AuraCard',
+]);
+
+const ADVENTURE_MERCHANT_ALLOWED_KINDS = new Set<string>([
+  'Spell',
+  'Unit',
+  'ArtifactCard',
+  'Artifact',
+  'Relic',
+  'Monument',
+  'AuraCard',
+]);
+
+const normalizeAdventureCardNameList = (value: unknown): string[] | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  const names = value
+    .map((entry) => normalizeAdventureText(entry))
+    .filter((entry): entry is string => !!entry);
+  return names.length > 0 ? names : undefined;
+};
+
+const parseAdventureCardNameListInput = (value: string): string[] => {
+  const entries = value
+    .split(/\r?\n|,/g)
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  const expanded: string[] = [];
+  for (const entry of entries) {
+    let count = 1;
+    let name = entry;
+    const suffixCount = entry.match(/^(.*?)(?:\s+x(\d+))$/i);
+    if (suffixCount) {
+      name = suffixCount[1]?.trim() ?? entry;
+      count = Math.max(1, parseInt(suffixCount[2] ?? '1', 10) || 1);
+    } else {
+      const prefixCount = entry.match(/^(\d+)\s+(.+)$/);
+      if (prefixCount) {
+        count = Math.max(1, parseInt(prefixCount[1] ?? '1', 10) || 1);
+        name = prefixCount[2]?.trim() ?? entry;
+      }
+    }
+    if (!name) continue;
+    for (let i = 0; i < count; i += 1) expanded.push(name);
+  }
+  return expanded;
+};
+
+const parseAdventureCardNameListCell = (value: string): string[] | undefined => {
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = JSON.parse(trimmed);
+    const normalized = normalizeAdventureCardNameList(parsed);
+    if (normalized) return normalized;
+  } catch {}
+  const fallback = parseAdventureCardNameListInput(trimmed)
+    .map((entry) => normalizeAdventureText(entry))
+    .filter((entry): entry is string => !!entry);
+  return fallback.length > 0 ? fallback : undefined;
+};
+
+const adventureCardNameListSummary = (names: string[] | null | undefined, limit = 3): string => {
+  const list = normalizeAdventureCardNameList(names);
+  if (!list || list.length === 0) return 'None';
+  const counts = new Map<string, number>();
+  for (const name of list) counts.set(name, (counts.get(name) ?? 0) + 1);
+  const parts = Array.from(counts.entries()).map(([name, count]) => `${name}${count > 1 ? ` x${count}` : ''}`);
+  const shown = parts.slice(0, limit);
+  return parts.length > limit ? `${shown.join(', ')} +${parts.length - limit} more` : shown.join(', ');
+};
+
+const adventureCardKindAllowedForLoot = (kind: string | null | undefined): boolean =>
+  !!kind && ADVENTURE_LOOT_ALLOWED_KINDS.has(kind);
+
+const adventureCardKindAllowedForMerchant = (kind: string | null | undefined): boolean =>
+  !!kind && ADVENTURE_MERCHANT_ALLOWED_KINDS.has(kind);
+
+const resolveAdventureCardNameListInput = (
+  value: string,
+  opts: { mode: 'loot' | 'merchant' },
+): { names: string[]; missing: string[]; invalid: string[] } => {
+  const rawNames = parseAdventureCardNameListInput(value);
+  const names: string[] = [];
+  const missing: string[] = [];
+  const invalid: string[] = [];
+  for (const rawName of rawNames) {
+    const template = getCardTemplateByName(rawName);
+    if (!template) {
+      missing.push(rawName);
+      continue;
+    }
+    const allowed =
+      opts.mode === 'loot'
+        ? adventureCardKindAllowedForLoot(template.kind)
+        : adventureCardKindAllowedForMerchant(template.kind);
+    if (!allowed) {
+      invalid.push(`${template.name} (${template.kind})`);
+      continue;
+    }
+    names.push(template.name);
+  }
+  return { names, missing, invalid };
 };
 
 const normalizeAdventureAchievementReward = (
@@ -1024,6 +1353,17 @@ const findAdventurePartySeat = (
 ): AdventurePartySeatRuntime | null => {
   const adv: AdventureRuntime | undefined = (g as any)._adventure;
   return adv?.party?.seats.find((seat) => seat.seatId === seatId) ?? null;
+};
+
+const actingAvatarForPlayer = (
+  g: Game,
+  pid: PlayerId,
+  opts?: { seatId?: AdventureSeatPid | null },
+): Avatar | null => {
+  const direct = g.avatars[pid] ?? null;
+  const seatScope = resolveAdventureFriendlySeatScope(g, pid, opts?.seatId);
+  if (seatScope == null) return direct;
+  return findAdventurePartySeat(g, seatScope)?.avatar ?? direct;
 };
 
 const ensureAdventureSeatClaimStore = (adv: AdventureRuntime): Record<string, AdventureSeatPid | null> => {
@@ -1554,7 +1894,7 @@ const adventureQuickActionLabel = (action: AdventureQuickActionType): string => 
     case 'claim':
       return 'Claim Site';
     case 'learn':
-      return 'Learn Spell';
+      return 'Retrieve Loot';
     case 'draw':
       return 'Draw Spell';
     case 'search':
@@ -1635,7 +1975,7 @@ async function confirmAndUseAdventureQuickAction(
       <div style={{ display: 'grid', gap: 8 }}>
         <div>{opts.message}</div>
         <div style={{ fontSize: 12, opacity: 0.86 }}>
-          Warning: you may choose only one of Claim Site, Learn Spell, Draw Spell, or Search Area this turn.
+          Warning: you may choose only one of Claim Site, Retrieve Loot, Draw Spell, or Search Area this turn.
         </div>
       </div>
     ),
@@ -1778,6 +2118,15 @@ const adventureTileHasHiddenAtlas = (_tile: AdventureTile | null | undefined) =>
 
 const adventureStubIsSite = (stub: AdventureCardStub): boolean => adventureStubKind(stub) === 'Site';
 
+const adventureStubIsLootDrop = (stub: AdventureCardStub): boolean => stub.lootDrop === true;
+
+const adventureStubRegion = (stub: AdventureCardStub): Region => ((stub.region ?? 'surface') as Region);
+
+const adventureStubStartsHidden = (stub: AdventureCardStub): boolean => {
+  const region = adventureStubRegion(stub);
+  return region === 'underground' || region === 'underwater' || region === 'void';
+};
+
 const adventurePresetEncounterRegion = (
   presetId: string,
   stubName: string,
@@ -1905,17 +2254,17 @@ const codexImageForName = (name: string): string | undefined => {
   const template = getCardTemplateByName(name);
   const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
   const guesses = [
-    `/assets/Images/${slug}.webp`,
-    `/assets/Images/${slug}.jpg`,
     `/assets/Images/${slug}.png`,
-    `/assets/images/${slug}.webp`,
-    `/assets/images/${slug}.jpg`,
+    `/assets/Images/${slug}.jpg`,
+    `/assets/Images/${slug}.webp`,
     `/assets/images/${slug}.png`,
-    `/assets/${slug}.webp`,
-    `/assets/${slug}.jpg`,
+    `/assets/images/${slug}.jpg`,
+    `/assets/images/${slug}.webp`,
     `/assets/${slug}.png`,
-    '/assets/Images/art-queen_guinevere-b-s.webp',
+    `/assets/${slug}.jpg`,
+    `/assets/${slug}.webp`,
     '/assets/Images/art-queen_guinevere-b-s.png',
+    '/assets/Images/art-queen_guinevere-b-s.webp',
   ];
   const explicitSlug = lookupSlug(name);
   const options = buildAssetFallbacks(
@@ -2133,6 +2482,10 @@ function isRubbleSite(site: Site | null | undefined): boolean {
 }
 
 const hydrateAdventureCardStub = (stub: AdventureCardStub) => {
+  stub.lootTable = normalizeAdventureCardNameList(stub.lootTable);
+  stub.merchantWares = normalizeAdventureCardNameList(stub.merchantWares);
+  stub.lootDrop = stub.lootDrop === true ? true : undefined;
+  if (stub.lootDrop) stub.faceDown = true;
   if (!stub.card) {
     const template = getCardTemplateByName(stub.name);
     if (template) stub.card = template;
@@ -2211,8 +2564,14 @@ function materializeAdventureHostileAvatar(
 }
 
 const hydrateAdventureScenario = (sc: AdventureScenario) => {
+  applyHuntVoidLordScenarioOverrides(sc);
   Object.values(sc.tiles).forEach(tile => {
-    tile.cards.forEach(stub => hydrateAdventureCardStub(stub));
+    tile.cards.forEach(stub => {
+      hydrateAdventureCardStub(stub);
+      if (!stub.resolved && adventureStubStartsHidden(stub)) {
+        stub.faceDown = true;
+      }
+    });
   });
   sc.campaign = cloneAdventureScenarioCampaign(sc.campaign);
 };
@@ -2300,10 +2659,6 @@ const placeAdventureSiteFromStub = (g: Game, pid: PlayerId, x: number, y: number
   }
   if (wasVoid) surfaceVoidwalkersAt(g, x, y);
   stub.resolved = true;
-  if (!isAdventureEnemyController(g, genesisPid)) {
-    villageFootSoldierGenesis(g, genesisPid, x, y, site.name);
-  }
-  runSiteGenesis(g, genesisPid, x, y, card);
   g.log?.unshift?.(`An ancient site, ${site.name}, emerges at ${tileLabel(g, x, y)}.`);
 }
 
@@ -2311,6 +2666,44 @@ const DEFAULT_ADVENTURE_RARITY_CAPS: Record<AdvRarity, number> = { Ordinary: 4, 
 const ADVENTURE_KNOWN_SIZE = 10;
 const ADVENTURE_EQUIPPED_SIZE = 3;
 const ADVENTURE_HAND_LIMIT = 7;
+const adventureShortPreconKnownSize = (
+  preconId?: AdventurePreconName | null,
+): number | null => {
+  if (!preconId) return null;
+  const precon = ADVENTURE_PRECONS[preconId];
+  if (!precon) return null;
+  const size = Math.max(0, precon.known.length);
+  return size > 0 && size < ADVENTURE_KNOWN_SIZE ? size : null;
+};
+
+const adventureKnownCountIsValid = (
+  preconId: AdventurePreconName | null | undefined,
+  count: number,
+): boolean => {
+  const normalized = Math.max(0, Math.floor(Number(count) || 0));
+  if (normalized === ADVENTURE_KNOWN_SIZE) return true;
+  const shortSize = adventureShortPreconKnownSize(preconId);
+  return shortSize != null ? normalized === shortSize : normalized === ADVENTURE_KNOWN_SIZE;
+};
+
+const adventureKnownCountDisplayTarget = (
+  preconId: AdventurePreconName | null | undefined,
+  count: number,
+): number => {
+  const shortSize = adventureShortPreconKnownSize(preconId);
+  if (shortSize == null) return ADVENTURE_KNOWN_SIZE;
+  return Math.max(0, Math.floor(Number(count) || 0)) === ADVENTURE_KNOWN_SIZE ? ADVENTURE_KNOWN_SIZE : shortSize;
+};
+
+const adventureKnownCountRequirementText = (
+  preconId: AdventurePreconName | null | undefined,
+): string => {
+  const shortSize = adventureShortPreconKnownSize(preconId);
+  return shortSize != null
+    ? `${shortSize} cards for ${preconId} or the full ${ADVENTURE_KNOWN_SIZE}-card build`
+    : `exactly ${ADVENTURE_KNOWN_SIZE} cards`;
+};
+
 type AdventureSeatLoadout = {
   preconId: AdventurePreconName | null;
   avatarName: string;
@@ -2575,6 +2968,7 @@ function adventureHostileUnitsAtCell(g: Game, x: number, y: number): Token[] {
   const hostile: Token[] = [];
   for (const unit of cell.units) {
     if (unit.kind === 'Avatar') continue;
+    if (adventureNpcDisposition(unit) === 'neutral') continue;
     if (!(unit as any)._adventureHostile) continue;
     const id = String((unit as any).id ?? '');
     if (id && seen.has(id)) continue;
@@ -2646,6 +3040,34 @@ function adventureClaimStateForAvatar(
   };
 }
 
+function triggerAdventureClaimGenesis(
+  g: Game,
+  pid: PlayerId,
+  x: number,
+  y: number,
+  site: Site,
+): void {
+  if (isAdventureEnemyController(g, pid)) return;
+  const template = ((site as any)._srcCard ?? getCardTemplateByName(site.name)) as Card | undefined;
+  if (!template || template.kind !== 'Site') return;
+
+  villageFootSoldierGenesis(g, pid, x, y, site.name);
+
+  if (template.siteGenesis === 'TOWER_SINGLETON') {
+    const count = sitesControlled(g, pid).filter((controlled) => controlled.name === site.name).length;
+    if (LONE_TOWER_NAMES.some((name) => name.toLowerCase() === site.name.toLowerCase())) {
+      handleTowerSingletonBonus(g, pid, site.name, count);
+    } else if (count === 1) {
+      gainMana(g, pid, 1);
+      g.log.unshift(`${site.name} — Genesis: Singleton bonus, gain (1) this turn.`);
+    } else {
+      g.log.unshift(`${site.name} — Genesis: Multiple copies, no mana bonus.`);
+    }
+  }
+
+  runSiteGenesis(g, pid, x, y, template);
+}
+
 function claimAdventureSite(g: Game, pid: PlayerId): boolean {
   const adv: AdventureRuntime | undefined = (g as any)._adventure;
   if (!adv?.enabled) {
@@ -2712,6 +3134,7 @@ function claimAdventureSite(g: Game, pid: PlayerId): boolean {
       previousController == null ? '.' : ` from P${previousController}.`
     }`
   );
+  triggerAdventureClaimGenesis(g, pid, ax, ay, site);
   return true;
 }
 
@@ -2946,12 +3369,12 @@ function adventureLearnableCardsForAvatar(
   }
   const cards = tile.cards.filter(
     (stub) =>
-      !stub.faceDown &&
+      (adventureStubIsLootDrop(stub) || !stub.faceDown) &&
       (stub.alignment ?? 'neutral') !== 'hostile' &&
       !adventureStubIsSite(stub)
   );
   if (cards.length === 0) {
-    return { canLearn: false, reason: 'No learnable spellbook cards are available here.', cards: [], tile };
+    return { canLearn: false, reason: 'No learnable or lootable cards are available here.', cards: [], tile };
   }
   const hand = g.handSpells[pid] ?? [];
   if (hand.length >= ADVENTURE_HAND_LIMIT) {
@@ -2962,12 +3385,16 @@ function adventureLearnableCardsForAvatar(
       tile,
     };
   }
+  const lootPresent = cards.some(adventureStubIsLootDrop);
   return {
     canLearn: true,
-    reason:
-      cards.length === 1
-        ? `Learn ${cards[0].name}.`
-        : `Learn one of ${cards.length} available spellbook cards.`,
+    reason: lootPresent
+      ? cards.length === 1
+        ? 'Loot the reward here.'
+        : `Retrieve one of ${cards.length} rewards here.`
+      : cards.length === 1
+        ? `Retrieve ${cards[0].name}.`
+        : `Retrieve one of ${cards.length} available rewards.`,
     cards,
     tile,
   };
@@ -2981,15 +3408,21 @@ async function learnAdventureCardAtAvatarTile(g: Game, pid: PlayerId): Promise<b
   }
   const adv: AdventureRuntime | undefined = (g as any)._adventure;
   if (!adv?.enabled || !adv.scenario) {
-    g.log.unshift('Adventure: Learn Spell is only available during Adventure Mode.');
+    g.log.unshift('Adventure: Retrieve Loot is only available during Adventure Mode.');
     return false;
   }
+  const lootingReward = state.cards.some(adventureStubIsLootDrop);
 
   let chosen = state.cards[0];
   if (state.cards.length > 1) {
     const pickedId = await uiSelectOneForPid<string>(pid, {
-      title: 'Learn Spell',
-      message: formatTileText(g, 'Choose one spellbook card to learn.'),
+      title: 'Retrieve Loot',
+      message: formatTileText(
+        g,
+        lootingReward
+          ? 'Choose one reward to loot into your hand.'
+          : 'Choose one available reward to retrieve into your hand.',
+      ),
       options: state.cards.map((stub) => ({
         label: stub.name,
         description: adventureStubKind(stub) ?? undefined,
@@ -2999,7 +3432,7 @@ async function learnAdventureCardAtAvatarTile(g: Game, pid: PlayerId): Promise<b
       cancelLabel: 'Cancel',
     });
     if (pickedId == null) {
-      g.log.unshift('[Adventure] Learn Spell cancelled.');
+      g.log.unshift('[Adventure] Retrieve Loot cancelled.');
       return false;
     }
     const refreshed = state.tile.cards.find((stub) => stub.id === pickedId);
@@ -3026,7 +3459,9 @@ async function learnAdventureCardAtAvatarTile(g: Game, pid: PlayerId): Promise<b
   state.tile.cards = state.tile.cards.filter((stub) => stub.id !== chosen.id);
   adv.inventory[pid] ??= [];
   adv.inventory[pid].push(chosen);
-  g.log.unshift(`[Adventure] ${g.avatars[pid]?.name ?? `P${pid}`} learns ${instance.name}.`);
+  g.log.unshift(
+    `[Adventure] ${g.avatars[pid]?.name ?? `P${pid}`} retrieves ${instance.name}.`
+  );
   return true;
 }
 
@@ -3087,6 +3522,8 @@ function adventureScenarioToCSV(sc: AdventureScenario): string {
     'alignment',
     'faceDown',
     'finalEncounter',
+    'lootTable',
+    'merchantWares',
   ].join(',');
   const rows: string[] = [];
   const campaign = cloneAdventureScenarioCampaign(sc.campaign);
@@ -3120,6 +3557,8 @@ function adventureScenarioToCSV(sc: AdventureScenario): string {
           card?.alignment ?? '',
           card?.faceDown ? '1' : '0',
           card?.finalEncounter ? '1' : '0',
+          card?.lootTable && card.lootTable.length > 0 ? JSON.stringify(card.lootTable) : '',
+          card?.merchantWares && card.merchantWares.length > 0 ? JSON.stringify(card.merchantWares) : '',
         ];
         rows.push(values.map(v => `"${String(v).replace(/"/g, '""')}"`).join(','));
       }
@@ -3177,6 +3616,8 @@ function parseAdventureScenarioCSV(csv: string): AdventureScenario | null {
   const respawnP2Idx = idx('respawnp2');
   const faceDownIdx = idx('facedown');
   const finalIdx = idx('finalencounter');
+  const lootTableIdx = idx('loottable');
+  const merchantWaresIdx = idx('merchantwares');
 
   let parsedLabel = 'Imported Adventure';
   let parsedW = 0;
@@ -3238,6 +3679,8 @@ function parseAdventureScenarioCSV(csv: string): AdventureScenario | null {
         alignment: alignmentIdx >= 0 ? (cells[alignmentIdx] as Alignment ?? 'neutral') : undefined,
         faceDown: faceDownIdx >= 0 ? cells[faceDownIdx] === '1' : false,
         finalEncounter: finalIdx >= 0 ? cells[finalIdx] === '1' : false,
+        lootTable: lootTableIdx >= 0 ? parseAdventureCardNameListCell(cells[lootTableIdx] ?? '') : undefined,
+        merchantWares: merchantWaresIdx >= 0 ? parseAdventureCardNameListCell(cells[merchantWaresIdx] ?? '') : undefined,
       };
       tile.cards.push(card);
     }
@@ -3263,6 +3706,21 @@ function cardRarityForAdventure(card: Card): AdvRarity {
   }
   return 'Ordinary';
 }
+
+const adventureRewardStubFromCard = (
+  card: Card,
+  opts?: { faceDown?: boolean; lootDrop?: boolean },
+): AdventureCardStub => ({
+  id: `adv_${uid()}`,
+  name: card.name ?? 'Unknown Card',
+  kind: card.kind,
+  rarity: cardRarityForAdventure(card),
+  faceDown: opts?.faceDown ?? false,
+  lootDrop: opts?.lootDrop === true,
+  alignment: 'neutral',
+  finalEncounter: false,
+  card: structuredClone(card),
+});
 
 function buildAdventureCardsFromSpecs(cardPool: Card[], specs: AdventureCardSpec[]): Card[] {
   const cardsByName = new Map<string, Card[]>();
@@ -3303,6 +3761,296 @@ function normalizeAdventurePresetCardName(name: string): string {
   const cleaned = name.trim().replace(/\s+/g, ' ');
   return ADVENTURE_PRESET_CARD_NAME_ALIASES[cleaned.toLowerCase()] ?? cleaned;
 }
+
+const huntVoidLordPresetNpcAlignmentForName = (name: string): Alignment | null => {
+  if (/^(Sirian Templar|Doomsday Prophet)$/i.test(name)) return 'neutral';
+  if (/^(Apprentice Wizard|Grandmaster Wizard)$/i.test(name)) return 'friendly';
+  return null;
+};
+
+const HUNT_VOID_MAX_TILE = tileCoordsFromNumber(10, 82)!;
+const HUNT_VOID_AXELA_TILE = tileCoordsFromNumber(10, 7)!;
+const HUNT_VOID_HARPIES_TILE = tileCoordsFromNumber(10, 90)!;
+const HUNT_VOID_SPECTRAL_STALKER_TILE = tileCoordsFromNumber(10, 94)!;
+const HUNT_VOID_PHASE_ASSASSIN_TILE = tileCoordsFromNumber(10, 16)!;
+const HUNT_VOID_PEREGRINE_TILE = tileCoordsFromNumber(10, 55)!;
+const HUNT_VOID_GYRE_TILE = tileCoordsFromNumber(10, 57)!;
+const HUNT_VOID_PUDGE_TILE = tileCoordsFromNumber(10, 66)!;
+const HUNT_VOID_LIGHTHOUSE_TILE = tileCoordsFromNumber(10, 86)!;
+const HUNT_VOID_BOTTOMLESS_PIT_TILE = tileCoordsFromNumber(10, 48)!;
+const HUNT_VOID_MAX_MERCHANT_WARES = ['Zap!', 'Lightning Bolt'];
+const HUNT_VOID_AXELA_MERCHANT_WARES = ['Ball Lightning', 'Arc Lightning', 'Teleport', 'Fade'];
+const HUNT_VOID_HARPY_LOOT = Array.from({ length: 7 }, () => "Ferryman's Coin");
+const HUNT_VOID_Q3_SAMPLE_TARGET = 3;
+
+const describeAdventureCardinalDirection = (
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+): string => {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  if (dx === 0 && dy === 0) return 'right here';
+  if (Math.abs(dy) >= Math.abs(dx)) return dy < 0 ? 'to the north' : 'to the south';
+  return dx > 0 ? 'to the east' : 'to the west';
+};
+
+const ensureAdventureScenarioTile = (
+  scenario: AdventureScenario,
+  x: number,
+  y: number,
+): AdventureTile =>
+  scenario.tiles[advKey(x, y)] ?? (scenario.tiles[advKey(x, y)] = {
+    cards: [],
+    fog: false,
+    entered: false,
+    revealed: false,
+    starting: false,
+  });
+
+const ensureAdventureScenarioUnitStub = (
+  scenario: AdventureScenario,
+  x: number,
+  y: number,
+  name: string,
+  opts?: {
+    alignment?: Alignment;
+    merchantWares?: string[];
+    lootTable?: string[];
+    faceDown?: boolean;
+  },
+): AdventureCardStub | null => {
+  const tile = ensureAdventureScenarioTile(scenario, x, y);
+  const normalizedTarget = normalizeAdventurePresetCardName(name).toLowerCase();
+  let stub =
+    tile.cards.find((entry) => normalizeAdventurePresetCardName(entry.name ?? '').toLowerCase() === normalizedTarget) ??
+    null;
+  const template = getCardTemplateByName(name);
+  if ((!template || template.kind !== 'Unit') && !stub) return null;
+  if (!stub) {
+    stub = {
+      id: `adv_${uid()}`,
+      name: template?.name ?? name,
+      kind: template?.kind ?? 'Unit',
+      rarity: template ? cardRarityForAdventure(template) : undefined,
+      alignment: opts?.alignment ?? 'neutral',
+      faceDown: opts?.faceDown ?? false,
+      card: template ?? undefined,
+    };
+    tile.cards.push(stub);
+  }
+  if (template) {
+    stub.name = template.name;
+    stub.kind = template.kind;
+    stub.rarity = cardRarityForAdventure(template);
+    stub.card = template;
+  }
+  if (opts?.alignment) stub.alignment = opts.alignment;
+  if (opts?.faceDown != null) stub.faceDown = opts.faceDown;
+  stub.merchantWares = opts?.merchantWares ? [...opts.merchantWares] : stub.merchantWares;
+  stub.lootTable = opts?.lootTable ? [...opts.lootTable] : stub.lootTable;
+  return stub;
+};
+
+const adventureScenarioMatchingUnitStubs = (
+  scenario: AdventureScenario,
+  x: number,
+  y: number,
+  name: string,
+): AdventureCardStub[] => {
+  const tile = ensureAdventureScenarioTile(scenario, x, y);
+  const normalizedTarget = normalizeAdventurePresetCardName(name).toLowerCase();
+  return tile.cards.filter((entry) => {
+    if (adventureStubIsSite(entry)) return false;
+    return normalizeAdventurePresetCardName(entry.name ?? '').toLowerCase() === normalizedTarget;
+  });
+};
+
+const removeAdventureScenarioStubsByName = (
+  scenario: AdventureScenario,
+  x: number,
+  y: number,
+  name: string,
+  removeCount?: number,
+): void => {
+  const tile = ensureAdventureScenarioTile(scenario, x, y);
+  const normalizedTarget = normalizeAdventurePresetCardName(name).toLowerCase();
+  let remaining = removeCount == null ? Number.POSITIVE_INFINITY : Math.max(0, removeCount);
+  tile.cards = tile.cards.filter((entry) => {
+    if (remaining <= 0) return true;
+    if (adventureStubIsSite(entry)) return true;
+    if (normalizeAdventurePresetCardName(entry.name ?? '').toLowerCase() !== normalizedTarget) return true;
+    remaining -= 1;
+    return false;
+  });
+};
+
+const limitAdventureScenarioUnitStubCount = (
+  scenario: AdventureScenario,
+  x: number,
+  y: number,
+  name: string,
+  maxCount: number,
+): void => {
+  const tile = ensureAdventureScenarioTile(scenario, x, y);
+  const normalizedTarget = normalizeAdventurePresetCardName(name).toLowerCase();
+  let kept = 0;
+  tile.cards = tile.cards.filter((entry) => {
+    if (adventureStubIsSite(entry)) return true;
+    if (normalizeAdventurePresetCardName(entry.name ?? '').toLowerCase() !== normalizedTarget) return true;
+    if (kept < maxCount) {
+      kept += 1;
+      return true;
+    }
+    return false;
+  });
+};
+
+const setAdventureScenarioLootForUnitStubs = (
+  scenario: AdventureScenario,
+  x: number,
+  y: number,
+  name: string,
+  lootTable: string[],
+  opts?: { alignment?: Alignment; faceDown?: boolean },
+): void => {
+  const matches = adventureScenarioMatchingUnitStubs(scenario, x, y, name);
+  for (const stub of matches) {
+    stub.lootTable = [...lootTable];
+    if (opts?.alignment) stub.alignment = opts.alignment;
+    if (opts?.faceDown != null) stub.faceDown = opts.faceDown;
+  }
+};
+
+const applyHuntVoidLordScenarioOverrides = (scenario: AdventureScenario): void => {
+  if (scenario.presetId !== 'hunt-void-lord-spellslinger') return;
+  ensureAdventureScenarioUnitStub(
+    scenario,
+    HUNT_VOID_MAX_TILE.x,
+    HUNT_VOID_MAX_TILE.y,
+    'Apprentice Wizard',
+    {
+      alignment: 'friendly',
+      merchantWares: HUNT_VOID_MAX_MERCHANT_WARES,
+      faceDown: false,
+    },
+  );
+  ensureAdventureScenarioUnitStub(
+    scenario,
+    HUNT_VOID_AXELA_TILE.x,
+    HUNT_VOID_AXELA_TILE.y,
+    'Grandmaster Wizard',
+    {
+      alignment: 'friendly',
+      merchantWares: HUNT_VOID_AXELA_MERCHANT_WARES,
+      faceDown: false,
+    },
+  );
+  ensureAdventureScenarioUnitStub(
+    scenario,
+    HUNT_VOID_HARPIES_TILE.x,
+    HUNT_VOID_HARPIES_TILE.y,
+    'Clamor of Harpies',
+    {
+      alignment: 'hostile',
+      lootTable: HUNT_VOID_HARPY_LOOT,
+      faceDown: false,
+    },
+  );
+  ensureAdventureScenarioUnitStub(
+    scenario,
+    HUNT_VOID_SPECTRAL_STALKER_TILE.x,
+    HUNT_VOID_SPECTRAL_STALKER_TILE.y,
+    'Spectral Stalker',
+    {
+      alignment: 'hostile',
+      lootTable: ['Spectral Stalker'],
+      faceDown: false,
+    },
+  );
+  setAdventureScenarioLootForUnitStubs(
+    scenario,
+    HUNT_VOID_PEREGRINE_TILE.x,
+    HUNT_VOID_PEREGRINE_TILE.y,
+    'Peregrine Apparition',
+    ['Peregrine Apparition'],
+    { alignment: 'hostile', faceDown: false },
+  );
+  ensureAdventureScenarioUnitStub(
+    scenario,
+    HUNT_VOID_PHASE_ASSASSIN_TILE.x,
+    HUNT_VOID_PHASE_ASSASSIN_TILE.y,
+    'Phase Assassin',
+    {
+      alignment: 'hostile',
+      lootTable: ['Phase Assassin'],
+      faceDown: false,
+    },
+  );
+  removeAdventureScenarioStubsByName(
+    scenario,
+    HUNT_VOID_GYRE_TILE.x,
+    HUNT_VOID_GYRE_TILE.y,
+    'Nightmare',
+  );
+  limitAdventureScenarioUnitStubCount(
+    scenario,
+    HUNT_VOID_GYRE_TILE.x,
+    HUNT_VOID_GYRE_TILE.y,
+    'Gyre Hippogriffs',
+    1,
+  );
+  removeAdventureScenarioStubsByName(
+    scenario,
+    HUNT_VOID_PUDGE_TILE.x,
+    HUNT_VOID_PUDGE_TILE.y,
+    'Poisonous Dagger',
+  );
+  ensureAdventureScenarioUnitStub(
+    scenario,
+    HUNT_VOID_PUDGE_TILE.x,
+    HUNT_VOID_PUDGE_TILE.y,
+    'Pudge Butcher',
+    {
+      alignment: 'hostile',
+      lootTable: ['Meat Hook'],
+      faceDown: false,
+    },
+  );
+  removeAdventureScenarioStubsByName(
+    scenario,
+    HUNT_VOID_LIGHTHOUSE_TILE.x,
+    HUNT_VOID_LIGHTHOUSE_TILE.y,
+    'Thunderstorm',
+  );
+  removeAdventureScenarioStubsByName(
+    scenario,
+    HUNT_VOID_LIGHTHOUSE_TILE.x,
+    HUNT_VOID_LIGHTHOUSE_TILE.y,
+    'Phantom Steed',
+  );
+  ensureAdventureScenarioUnitStub(
+    scenario,
+    HUNT_VOID_BOTTOMLESS_PIT_TILE.x,
+    HUNT_VOID_BOTTOMLESS_PIT_TILE.y,
+    'Lord of the Void',
+    {
+      alignment: 'hostile',
+      lootTable: ['Lord of the Void'],
+      faceDown: false,
+    },
+  );
+  ensureAdventureScenarioUnitStub(
+    scenario,
+    HUNT_VOID_BOTTOMLESS_PIT_TILE.x,
+    HUNT_VOID_BOTTOMLESS_PIT_TILE.y,
+    'Phantom Steed',
+    {
+      alignment: 'hostile',
+      lootTable: ['Phantom Steed'],
+      faceDown: false,
+    },
+  );
+};
 
 function splitAdventurePresetTokens(text: string): string[] {
   return text
@@ -3360,12 +4108,14 @@ function buildAdventureScenarioFromPreset(preset: AdventureScenarioPreset): Adve
         const template = getCardTemplateByName(baseName);
         const templateKind = template?.kind;
         const lowerName = (template?.name ?? baseName).toLowerCase();
-        const scenarioNpc =
-          preset.id === 'hunt-void-lord-spellslinger' &&
-          /^(Sirian Templar|Doomsday Prophet)$/i.test(template?.name ?? baseName);
+        const region = adventurePresetEncounterRegion(preset.id, template?.name ?? baseName);
+        const presetNpcAlignment =
+          preset.id === 'hunt-void-lord-spellslinger'
+            ? huntVoidLordPresetNpcAlignmentForName(template?.name ?? baseName)
+            : null;
         const alignment: Alignment =
-          scenarioNpc
-            ? 'neutral'
+          presetNpcAlignment
+            ? presetNpcAlignment
             : hostileNames.has(lowerName) || templateKind === 'Unit' || templateKind === 'Avatar'
             ? 'hostile'
             : 'neutral';
@@ -3375,8 +4125,8 @@ function buildAdventureScenarioFromPreset(preset: AdventureScenarioPreset): Adve
             id: `adv_${uid()}`,
             name: template?.name ?? baseName,
             kind: templateKind,
-            region: adventurePresetEncounterRegion(preset.id, template?.name ?? baseName),
-            faceDown: false,
+            region,
+            faceDown: region != null && region !== 'surface',
             alignment,
             rarity: template ? cardRarityForAdventure(template) : undefined,
             finalEncounter,
@@ -3387,6 +4137,7 @@ function buildAdventureScenarioFromPreset(preset: AdventureScenarioPreset): Adve
     }
   }
 
+  applyHuntVoidLordScenarioOverrides(scenario);
   ensureAdventureStart(scenario);
   hydrateAdventureScenario(scenario);
   return scenario;
@@ -3547,11 +4298,22 @@ function revealAdventureTileCards(g: Game, x: number, y: number, tile: Adventure
     return owner === 1 || owner === 2;
   });
   const occupantPid = (occupantUnit ? (occupantUnit as any).player : 1) as PlayerId;
+  const visibleRegions = new Set<Region>(
+    units.map((unit) => (((unit as any).region ?? 'surface') as Region)),
+  );
   for (const stub of tile.cards) {
     if (adventureStubIsSite(stub)) {
       placeAdventureSiteFromStub(g, occupantPid, x, y, stub);
+      continue;
     }
-    if (stub.faceDown) stub.faceDown = false;
+    const stubRegion = adventureStubRegion(stub);
+    if (!visibleRegions.has(stubRegion)) {
+      if (adventureStubStartsHidden(stub) && !stub.resolved) {
+        stub.faceDown = true;
+      }
+      continue;
+    }
+    if (stub.faceDown && !adventureStubIsLootDrop(stub)) stub.faceDown = false;
   }
   const villainPid = ensureAdventureVillain(g);
   (g as any)._adventureVillainActive = true;
@@ -3559,10 +4321,19 @@ function revealAdventureTileCards(g: Game, x: number, y: number, tile: Adventure
   const remaining: AdventureCardStub[] = [];
   for (const stub of tile.cards) {
     hydrateAdventureCardStub(stub);
+    const stubRegion = adventureStubRegion(stub);
     const card = stub.card;
     const alignment = (stub.alignment ?? 'neutral') as Alignment;
     const hostile = alignment === 'hostile';
+    if (!adventureStubIsSite(stub) && (!visibleRegions.has(stubRegion) || stub.faceDown)) {
+      remaining.push(stub);
+      continue;
+    }
     if (!card) {
+      remaining.push(stub);
+      continue;
+    }
+    if (adventureStubIsLootDrop(stub)) {
       remaining.push(stub);
       continue;
     }
@@ -3573,6 +4344,14 @@ function revealAdventureTileCards(g: Game, x: number, y: number, tile: Adventure
       }
       const villain = materializeAdventureHostileAvatar(g, villainPid, card, x, y);
       if (villain) {
+        const lootTable = normalizeAdventureCardNameList(stub.lootTable);
+        if (lootTable) {
+          (villain as any)._adventureLootTable = [...lootTable];
+        }
+        const merchantWares = normalizeAdventureCardNameList(stub.merchantWares);
+        if (merchantWares) {
+          (villain as any)._adventureMerchantWares = [...merchantWares];
+        }
         g.log?.unshift?.(`[Adventure] Hostile ${villain.name} emerges at ${tileLabel(g, x, y)}.`);
         continue;
       }
@@ -3588,9 +4367,11 @@ function revealAdventureTileCards(g: Game, x: number, y: number, tile: Adventure
         name: card.name,
         x,
         y,
-        region: stub.region ?? 'surface',
+        region: stubRegion,
         owner: ownerPid,
         alignment,
+        lootTable: stub.lootTable,
+        merchantWares: stub.merchantWares,
         summonedThisTurn: false,
       });
       if (!inst) {
@@ -3616,7 +4397,7 @@ function revealAdventureTileCards(g: Game, x: number, y: number, tile: Adventure
         owner: ownerPid,
         x,
         y,
-        region: stub.region ?? 'surface',
+        region: stubRegion,
         carriedBy: null,
         isMonument: !!template.isMonument,
         isAutomaton: !!template.isAutomaton || (template.subTypes ?? []).some((s) => /automaton/i.test(String(s))),
@@ -3634,7 +4415,9 @@ function revealAdventureTileCards(g: Game, x: number, y: number, tile: Adventure
       cell.artifacts.push(art);
       handleArtifactRegionChange(g, art);
       syncCarryableArtifactController(g, art);
-      onArtifactConjured(g, art);
+      if (!adventureStubStartsHidden(stub)) {
+        onArtifactConjured(g, art);
+      }
       if (ownerPid === 1 && (g as any)._adventure?.enabled) {
         assignAdventureArtifactToSeat(art, activeAdventureSeatId(g));
       }
@@ -3658,6 +4441,11 @@ const HUNT_VOID_SKELETON_ROUTE: AdventureScriptedPathStep[] = [51, 61, 71, 81, 9
   .filter((coord): coord is { x: number; y: number } => !!coord)
   .map((coord) => ({ ...coord, region: 'surface' as Region }));
 
+const HUNT_VOID_GNEISSGNATH_ROUTE: AdventureScriptedPathStep[] = [64, 74, 75, 76, 77, 78, 68]
+  .map((tile) => tileCoordsFromNumber(10, tile))
+  .filter((coord): coord is { x: number; y: number } => !!coord)
+  .map((coord) => ({ ...coord, region: 'surface' as Region }));
+
 const HUNT_VOID_SAND_WORM_HOME_TILES = [77, 78, 79]
   .map((tile) => tileCoordsFromNumber(10, tile))
   .filter((coord): coord is { x: number; y: number } => !!coord);
@@ -3665,9 +4453,50 @@ const HUNT_VOID_SAND_WORM_HOME_TILES = [77, 78, 79]
 const HUNT_VOID_SAND_WORM_TILE_KEYS = HUNT_VOID_SAND_WORM_HOME_TILES.map((coord) => adventureCoordKey(coord.x, coord.y));
 const HUNT_VOID_BLUECAP_START = tileCoordsFromNumber(10, 54)!;
 const HUNT_VOID_BLUECAP_GOAL = tileCoordsFromNumber(10, 17)!;
+const HUNT_VOID_GNEISSGNATH_START = HUNT_VOID_GNEISSGNATH_ROUTE[0]!;
+const HUNT_VOID_GNEISSGNATH_GOAL = HUNT_VOID_GNEISSGNATH_ROUTE[HUNT_VOID_GNEISSGNATH_ROUTE.length - 1]!;
 const HUNT_VOID_TEMPLAR_TILE = tileCoordsFromNumber(10, 23)!;
 const HUNT_VOID_SKELETON_SPAWN = tileCoordsFromNumber(10, 51)!;
 const HUNT_VOID_SAND_WORM_GOAL = tileCoordsFromNumber(10, 79)!;
+const HUNT_VOID_MERCHANT_STAY_DAYS = 7;
+
+type HuntVoidLordMerchantKey = 'bluecapKnockers' | 'gneissgnathGnomes';
+
+type HuntVoidLordMerchantConfig = {
+  key: HuntVoidLordMerchantKey;
+  unitName: string;
+  subtitle: string;
+  greeting: string;
+  emptyMessage: string;
+};
+
+const HUNT_VOID_MERCHANT_CONFIGS: HuntVoidLordMerchantConfig[] = [
+  {
+    key: 'bluecapKnockers',
+    unitName: 'Bluecap Knockers',
+    subtitle: 'Wandering Traders',
+    greeting:
+      'Ho there, traveler. We barter in hard-won curiosities. Offer us enough magical stock and we will part with a few useful stones.',
+    emptyMessage:
+      'Our sacks are empty, traveler. Come back another day and perhaps we will have fresh curiosities to barter.',
+  },
+  {
+    key: 'gneissgnathGnomes',
+    unitName: 'Gneissgnath Gnomes',
+    subtitle: 'Burrowing Merchants',
+    greeting:
+      'Mind the gears and mind your footing. We hauled rare wares from the hollows, and we will trade them for enough arcane stock from your spellbook or equipped kit.',
+    emptyMessage:
+      'No more wares remain in our caravan. The tunnels took enough from us already.',
+  },
+];
+
+const HUNT_VOID_MERCHANT_RARITY_VALUE: Record<AdvRarity, number> = {
+  Ordinary: 1,
+  Exceptional: 2,
+  Elite: 4,
+  Unique: 8,
+};
 
 const adventureMaterializeScenarioUnitStub = (
   g: Game,
@@ -3705,6 +4534,8 @@ const adventureMaterializeScenarioUnitStub = (
     region: stub.region ?? 'surface',
     owner,
     alignment,
+    lootTable: stub.lootTable,
+    merchantWares: stub.merchantWares,
     summonedThisTurn: false,
   });
   if (!token) {
@@ -3762,6 +4593,412 @@ const findAdventureSurfacePath = (
   return out.reverse();
 };
 
+const findAdventureScenarioSiteCoords = (g: Game, pattern: RegExp): { x: number; y: number } | null => {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  const scenario = adv?.scenario;
+  if (!scenario) return null;
+  for (const [key, tile] of Object.entries(scenario.tiles)) {
+    if (tile.cards.some((stub) => adventureStubIsSite(stub) && pattern.test(stub.name ?? ''))) {
+      const [xs, ys] = key.split(',');
+      const x = Number(xs);
+      const y = Number(ys);
+      if (Number.isFinite(x) && Number.isFinite(y)) return { x, y };
+    }
+  }
+  for (let y = 0; y < g.height; y += 1) {
+    for (let x = 0; x < g.width; x += 1) {
+      const site = cellOf(g, x, y).site;
+      if (site && pattern.test(site.name ?? '')) return { x, y };
+    }
+  }
+  return null;
+};
+
+const adventureLootTableForUnit = (unit: Unit | null | undefined): string[] =>
+  normalizeAdventureCardNameList((unit as any)?._adventureLootTable) ?? [];
+
+const adventureMerchantInventoryForUnit = (unit: Unit | null | undefined): string[] =>
+  normalizeAdventureCardNameList((unit as any)?._adventureMerchantWares) ?? [];
+
+const setAdventureMerchantInventoryForUnit = (unit: Unit | null | undefined, wares: string[]): boolean => {
+  if (!unit || unit.kind === 'Avatar') return false;
+  const normalized = wares
+    .map((entry) => normalizeAdventureText(entry))
+    .filter((entry): entry is string => !!entry);
+  (unit as any)._adventureMerchantWares = [...normalized];
+  return true;
+};
+
+const huntVoidLordMerchantConfigForUnitName = (
+  name: string,
+): HuntVoidLordMerchantConfig | null =>
+  HUNT_VOID_MERCHANT_CONFIGS.find((entry) => entry.unitName.toLowerCase() === name.trim().toLowerCase()) ?? null;
+
+const adventureMerchantRarityValue = (card: Card): number =>
+  HUNT_VOID_MERCHANT_RARITY_VALUE[cardRarityForAdventure(card)] ?? 1;
+
+const adventureMerchantCostText = (card: Card): string => {
+  const cost = adventureMerchantRarityValue(card);
+  const equivalents = (['Unique', 'Elite', 'Exceptional', 'Ordinary'] as AdvRarity[])
+    .filter((rarity) => cost % HUNT_VOID_MERCHANT_RARITY_VALUE[rarity] === 0)
+    .map((rarity) => {
+      const count = cost / HUNT_VOID_MERCHANT_RARITY_VALUE[rarity];
+      return `${count} ${rarity} card${count === 1 ? '' : 's'}`;
+    });
+  return equivalents.length > 0 ? equivalents.join(' or ') : `${cost} rarity value`;
+};
+
+type AdventureMerchantPaymentCandidate = {
+  key: string;
+  zone: 'equipped' | 'spellbook';
+  card: Card;
+  value: number;
+  rarity: AdvRarity;
+};
+
+const adventureMerchantPaymentCandidates = (g: Game, pid: PlayerId): AdventureMerchantPaymentCandidate[] => {
+  const equipped = (g.handSpells[pid] ?? [])
+    .filter((card) => card.kind !== 'Site')
+    .map((card) => ({
+      key: `equipped:${card.id}`,
+      zone: 'equipped' as const,
+      card,
+      value: adventureMerchantRarityValue(card),
+      rarity: cardRarityForAdventure(card),
+    }));
+  const spellbook = (g.decks[pid]?.spellbook ?? [])
+    .filter((card) => card.kind !== 'Site')
+    .map((card) => ({
+      key: `spellbook:${card.id}`,
+      zone: 'spellbook' as const,
+      card,
+      value: adventureMerchantRarityValue(card),
+      rarity: cardRarityForAdventure(card),
+    }));
+  return [...equipped, ...spellbook];
+};
+
+const adventureMerchantHasExactPayment = (
+  candidates: AdventureMerchantPaymentCandidate[],
+  targetValue: number,
+): boolean => {
+  if (targetValue <= 0) return true;
+  const seen = new Set<string>();
+  const visit = (index: number, total: number): boolean => {
+    if (total === targetValue) return true;
+    if (index >= candidates.length || total > targetValue) return false;
+    const memoKey = `${index}:${total}`;
+    if (seen.has(memoKey)) return false;
+    if (visit(index + 1, total + candidates[index]!.value)) return true;
+    if (visit(index + 1, total)) return true;
+    seen.add(memoKey);
+    return false;
+  };
+  return visit(0, 0);
+};
+
+const removeAdventureMerchantPaymentCard = (
+  g: Game,
+  pid: PlayerId,
+  entry: AdventureMerchantPaymentCandidate,
+): Card | null => {
+  if (entry.zone === 'equipped') {
+    const zone = g.handSpells[pid] ?? [];
+    const idx = zone.findIndex((card) => card.id === entry.card.id);
+    if (idx < 0) return null;
+    const [removed] = zone.splice(idx, 1);
+    return removed ?? null;
+  }
+  const zone = g.decks[pid]?.spellbook ?? [];
+  const idx = zone.findIndex((card) => card.id === entry.card.id);
+  if (idx < 0) return null;
+  const [removed] = zone.splice(idx, 1);
+  return removed ?? null;
+};
+
+type AdventureMerchantTradeRuntimeConfig = {
+  unitName: string;
+  subtitle?: string | null;
+  greeting: string;
+  emptyMessage: string;
+  readInventory: (g: Game, unitId: string) => string[] | null;
+  writeInventory: (g: Game, unitId: string, next: string[]) => boolean;
+};
+
+const runAdventureMerchantTrade = async (
+  g: Game,
+  unit: Token,
+  config: AdventureMerchantTradeRuntimeConfig,
+): Promise<void> => {
+  const traderPid = 1 as PlayerId;
+  const inventory = config.readInventory(g, unit.id);
+  if (!inventory) {
+    g.log.unshift(`${config.unitName} are no longer available for trade.`);
+    return;
+  }
+
+  const offers = [...inventory];
+  if (offers.length === 0) {
+    await uiAlert({
+      title: config.unitName,
+      message: adventureNpcDialogueMessage(
+        config.unitName,
+        config.emptyMessage,
+        { subtitle: config.subtitle ?? undefined },
+      ),
+    });
+    g.log.unshift(`${config.unitName} have nothing left to trade.`);
+    return;
+  }
+
+  await uiAlert({
+    title: config.unitName,
+    message: adventureNpcDialogueMessage(
+      config.unitName,
+      config.greeting,
+      { subtitle: config.subtitle ?? undefined },
+    ),
+  });
+
+  const paymentPool = adventureMerchantPaymentCandidates(g, traderPid);
+  const offerChoices = offers.map((name, index) => {
+    const template = getCardTemplateByName(name);
+    const rarity = template ? cardRarityForAdventure(template) : 'Ordinary';
+    const costText = template ? adventureMerchantCostText(template) : 'Unknown';
+    const canPay = template ? adventureMerchantHasExactPayment(paymentPool, adventureMerchantRarityValue(template)) : false;
+    const duplicateCount = offers.filter((entry) => entry === name).length;
+    const ordinal = offers.slice(0, index).filter((entry) => entry === name).length + 1;
+    return {
+      label: duplicateCount > 1 ? `${name} #${ordinal}` : name,
+      value: index,
+      disabled: !template || template.kind === 'Site' || template.kind === 'Avatar' || !canPay,
+      description: `${rarity} • Cost: ${costText}${canPay ? '' : ' • Insufficient trade stock'}`,
+    };
+  });
+
+  const enabledOffer = offerChoices.find((choice) => !choice.disabled);
+  if (!enabledOffer) {
+    g.log.unshift(`${config.unitName} demand more trade stock than you can offer right now.`);
+    return;
+  }
+
+  let offerIndex = enabledOffer.value;
+  if (offerChoices.filter((choice) => !choice.disabled).length > 1 || offerChoices.length > 1) {
+    const selectedOffer = await uiSelectOneForPid<number>(traderPid, {
+      title: config.unitName,
+      message: formatTileText(g, 'Choose which ware you want to acquire.'),
+      options: offerChoices,
+      allowCancel: true,
+      cancelLabel: 'Cancel',
+    });
+    if (selectedOffer == null) {
+      g.log.unshift('Trade cancelled.');
+      return;
+    }
+    offerIndex = selectedOffer;
+  }
+
+  const offerName = offers[offerIndex];
+  const receivedTemplate = offerName ? getCardTemplateByName(offerName) : null;
+  if (!offerName || !receivedTemplate || receivedTemplate.kind === 'Site' || receivedTemplate.kind === 'Avatar') {
+    g.log.unshift(`${config.unitName} cannot trade that ware right now.`);
+    return;
+  }
+
+  const offerCostValue = adventureMerchantRarityValue(receivedTemplate);
+  if (!adventureMerchantHasExactPayment(paymentPool, offerCostValue)) {
+    g.log.unshift(`You do not have enough trade stock to acquire ${offerName}.`);
+    return;
+  }
+
+  const paymentOptions = paymentPool.map((entry) => ({
+    label: `${entry.card.name} • ${entry.zone === 'equipped' ? 'Equipped' : 'Spellbook'} • ${entry.rarity}`,
+    value: entry.key,
+    description: `${entry.value} trade value`,
+  }));
+
+  let chosenEntries: AdventureMerchantPaymentCandidate[] = [];
+  for (;;) {
+    const selectedKeys = await uiSelectManyForPid<string>(traderPid, {
+      title: config.unitName,
+      message: formatTileText(
+        g,
+        `Choose cards totaling exactly ${adventureMerchantCostText(receivedTemplate)} to acquire ${offerName}.`,
+      ),
+      options: paymentOptions,
+      allowEmpty: false,
+      confirmLabel: 'Trade',
+      cancelLabel: 'Cancel',
+    });
+    if (selectedKeys == null) {
+      g.log.unshift('Trade cancelled.');
+      return;
+    }
+    chosenEntries = selectedKeys
+      .map((key) => paymentPool.find((entry) => entry.key === key) ?? null)
+      .filter((entry): entry is AdventureMerchantPaymentCandidate => !!entry);
+    const totalValue = chosenEntries.reduce((sum, entry) => sum + entry.value, 0);
+    if (totalValue !== offerCostValue) {
+      await uiAlert({
+        title: config.unitName,
+        message: `Choose cards totaling exactly ${adventureMerchantCostText(receivedTemplate)}.`,
+      });
+      continue;
+    }
+    const handCount = g.handSpells[traderPid]?.length ?? 0;
+    const equippedSpent = chosenEntries.filter((entry) => entry.zone === 'equipped').length;
+    if (handCount - equippedSpent + 1 > ADVENTURE_HAND_LIMIT) {
+      await uiAlert({
+        title: config.unitName,
+        message: `Trading that way would overflow your hand (${ADVENTURE_HAND_LIMIT}). Spend or trade an equipped card as part of the payment, or make room first.`,
+      });
+      continue;
+    }
+    break;
+  }
+
+  const paymentSummary = chosenEntries.map((entry) => entry.card.name).join(', ');
+  const confirm = await uiConfirm({
+    title: config.unitName,
+    message: adventureNpcDialogueMessage(
+      config.unitName,
+      `Trade ${paymentSummary} for ${offerName}?`,
+      { subtitle: config.subtitle ?? undefined },
+    ),
+    confirmLabel: 'Trade',
+    cancelLabel: 'Cancel',
+  });
+  if (!confirm) {
+    g.log.unshift('Trade cancelled.');
+    return;
+  }
+
+  const liveState = (getLatestGameState?.() ?? g) as Game;
+  const liveInventory = config.readInventory(liveState, unit.id);
+  if (!liveInventory) {
+    liveState.log.unshift(`${config.unitName} are no longer available for trade.`);
+    return;
+  }
+  const liveOfferName = liveInventory[offerIndex];
+  if (liveOfferName !== offerName) {
+    liveState.log.unshift(`${config.unitName} have already moved that ware.`);
+    return;
+  }
+
+  const banished: Array<{ entry: AdventureMerchantPaymentCandidate; card: Card }> = [];
+  for (const entry of chosenEntries) {
+    const removed = removeAdventureMerchantPaymentCard(liveState, traderPid, entry);
+    if (!removed) {
+      liveState.log.unshift('Trade failed because one of the offered cards is no longer available.');
+      return;
+    }
+    banished.push({ entry, card: removed });
+  }
+
+  const hand = liveState.handSpells[traderPid] ?? (liveState.handSpells[traderPid] = []);
+  if (hand.length >= ADVENTURE_HAND_LIMIT) {
+    for (const removed of banished) {
+      if (removed.entry.zone === 'equipped') {
+        hand.push(removed.card);
+      } else {
+        (liveState.decks[traderPid]?.spellbook ?? []).push(removed.card);
+      }
+    }
+    liveState.log.unshift(`Spell hand is full (${ADVENTURE_HAND_LIMIT}). Trade aborted.`);
+    return;
+  }
+
+  recordBanishedCards(
+    liveState,
+    traderPid,
+    banished.map((removed) => removed.card),
+  );
+  hand.push(newCardInstance(receivedTemplate));
+  const nextInventory = [...liveInventory];
+  nextInventory.splice(offerIndex, 1);
+  if (!config.writeInventory(liveState, unit.id, nextInventory)) {
+    liveState.log.unshift(`${config.unitName} are no longer available for trade.`);
+    return;
+  }
+  liveState.log.unshift(
+    `[Adventure] ${config.unitName} trade ${offerName} for ${banished.map((removed) => removed.card.name).join(', ')}.`,
+  );
+};
+
+const runHuntVoidLordMerchantTrade = async (
+  g: Game,
+  unit: Token,
+  config: HuntVoidLordMerchantConfig,
+): Promise<void> =>
+  runAdventureMerchantTrade(g, unit, {
+    unitName: config.unitName,
+    subtitle: config.subtitle,
+    greeting: config.greeting,
+    emptyMessage: config.emptyMessage,
+    readInventory: (state, unitId) => {
+      const adv = (state as any)._adventure as AdventureRuntime | undefined;
+      const story = adv ? ensureHuntVoidLordStoryRuntime(adv) : null;
+      const merchant = story?.[config.key];
+      if (!merchant || merchant.unitId !== unitId) return null;
+      return [...merchant.inventory];
+    },
+    writeInventory: (state, unitId, next) => {
+      const adv = (state as any)._adventure as AdventureRuntime | undefined;
+      const story = adv ? ensureHuntVoidLordStoryRuntime(adv) : null;
+      const merchant = story?.[config.key];
+      if (!merchant || merchant.unitId !== unitId) return false;
+      merchant.inventory = [...next];
+      return true;
+    },
+  });
+
+const runGenericAdventureMerchantTrade = async (
+  g: Game,
+  unit: Token,
+): Promise<void> =>
+  runAdventureMerchantTrade(g, unit, {
+    unitName: unit.name ?? 'Merchant',
+    subtitle: 'Merchant',
+    greeting: 'The merchant lays out their wares and waits to see what you can offer in trade.',
+    emptyMessage: 'Nothing remains on this merchant’s trade blanket but dust and old stories.',
+    readInventory: (state, unitId) => {
+      const located = findTokenOnBoard(state, unitId);
+      return located ? [...adventureMerchantInventoryForUnit(located.token)] : null;
+    },
+    writeInventory: (state, unitId, next) => {
+      const located = findTokenOnBoard(state, unitId);
+      return located ? setAdventureMerchantInventoryForUnit(located.token, next) : false;
+    },
+  });
+
+const dropAdventureLootForUnit = (
+  g: Game,
+  unit: Token,
+  x: number,
+  y: number,
+): string[] => {
+  const lootNames = adventureLootTableForUnit(unit);
+  if (lootNames.length === 0) return [];
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  const scenario = adv?.scenario;
+  if (!adv?.enabled || !scenario || !insideAdventureScenario(scenario, x, y)) return [];
+  const tile = scenario.tiles[advKey(x, y)] ?? (scenario.tiles[advKey(x, y)] = {
+    cards: [],
+    fog: true,
+    entered: false,
+    revealed: false,
+    starting: false,
+  });
+  const dropped: string[] = [];
+  for (const name of lootNames) {
+    const template = getCardTemplateByName(name);
+    if (!template || !adventureCardKindAllowedForLoot(template.kind)) continue;
+    tile.cards.push(adventureRewardStubFromCard(template, { faceDown: true, lootDrop: true }));
+    dropped.push(template.name);
+  }
+  return dropped;
+};
+
 const syncHuntVoidLordTemplars = (g: Game, story: HuntVoidLordStoryRuntime): void => {
   const adv: AdventureRuntime | undefined = (g as any)._adventure;
   const tile = adv?.scenario?.tiles?.[advKey(HUNT_VOID_TEMPLAR_TILE.x, HUNT_VOID_TEMPLAR_TILE.y)];
@@ -3778,6 +5015,64 @@ const syncHuntVoidLordTemplars = (g: Game, story: HuntVoidLordStoryRuntime): voi
     (unit as any)._adventureNpc = true;
     (unit as any)._adventureNpcDisposition = story.templarsFriendly ? 'friendly' : 'neutral';
     unit.player = story.templarsFriendly ? (1 as PlayerId) : ensureAdventureVillain(g);
+  }
+};
+
+const syncHuntVoidLordStaticScenarioUnits = (g: Game): void => {
+  const syncFriendlyWizard = (
+    tile: { x: number; y: number },
+    name: string,
+    merchantWares: string[],
+  ): void => {
+    const units = unitArrayAtRegion(g, tile.x, tile.y, 'surface')
+      .filter((unit): unit is Token => unit.kind !== 'Avatar' && new RegExp(`^${name}$`, 'i').test(unit.name ?? ''));
+    for (const unit of units) {
+      delete (unit as any)._adventureHostile;
+      (unit as any)._adventureNpc = true;
+      (unit as any)._adventureNpcDisposition = 'friendly';
+      (unit as any)._adventureMerchantWares = [...merchantWares];
+      unit.player = 1 as PlayerId;
+    }
+  };
+
+  const syncHostileLootUnit = (
+    tile: { x: number; y: number },
+    name: string,
+    lootTable: string[],
+    opts?: { maxCount?: number },
+  ): void => {
+    const units = unitArrayAtRegion(g, tile.x, tile.y, 'surface')
+      .filter((unit): unit is Token => unit.kind !== 'Avatar' && new RegExp(`^${name}$`, 'i').test(unit.name ?? ''));
+    units.forEach((unit, index) => {
+      if (opts?.maxCount != null && index >= opts.maxCount) return;
+      (unit as any)._adventureHostile = true;
+      delete (unit as any)._adventureNpc;
+      delete (unit as any)._adventureNpcDisposition;
+      (unit as any)._adventureLootTable = [...lootTable];
+    });
+  };
+
+  syncFriendlyWizard(HUNT_VOID_MAX_TILE, 'Apprentice Wizard', HUNT_VOID_MAX_MERCHANT_WARES);
+  syncFriendlyWizard(HUNT_VOID_AXELA_TILE, 'Grandmaster Wizard', HUNT_VOID_AXELA_MERCHANT_WARES);
+  syncHostileLootUnit(HUNT_VOID_SPECTRAL_STALKER_TILE, 'Spectral Stalker', ['Spectral Stalker']);
+  syncHostileLootUnit(HUNT_VOID_PHASE_ASSASSIN_TILE, 'Phase Assassin', ['Phase Assassin']);
+  syncHostileLootUnit(HUNT_VOID_PEREGRINE_TILE, 'Peregrine Apparition', ['Peregrine Apparition']);
+  syncHostileLootUnit(HUNT_VOID_PUDGE_TILE, 'Pudge Butcher', ['Meat Hook']);
+  syncHostileLootUnit(HUNT_VOID_BOTTOMLESS_PIT_TILE, 'Lord of the Void', ['Lord of the Void']);
+  syncHostileLootUnit(HUNT_VOID_BOTTOMLESS_PIT_TILE, 'Phantom Steed', ['Phantom Steed']);
+
+  const lighthouseCell = cellOf(g, HUNT_VOID_LIGHTHOUSE_TILE.x, HUNT_VOID_LIGHTHOUSE_TILE.y);
+  lighthouseCell.units = lighthouseCell.units.filter(
+    (unit) => unit.kind === 'Avatar' || !/^Phantom Steed$/i.test(unit.name ?? ''),
+  );
+
+  const harpies = unitArrayAtRegion(g, HUNT_VOID_HARPIES_TILE.x, HUNT_VOID_HARPIES_TILE.y, 'surface')
+    .filter((unit): unit is Token => unit.kind !== 'Avatar' && /^Clamor of Harpies$/i.test(unit.name ?? ''));
+  for (const harpy of harpies) {
+    (harpy as any)._adventureHostile = true;
+    delete (harpy as any)._adventureNpc;
+    delete (harpy as any)._adventureNpcDisposition;
+    (harpy as any)._adventureLootTable = [...HUNT_VOID_HARPY_LOOT];
   }
 };
 
@@ -3858,6 +5153,29 @@ const spawnHuntVoidLordBluecaps = (g: Game, story: HuntVoidLordStoryRuntime, day
   applyBluecapLocks(g);
 };
 
+const spawnHuntVoidLordGneissgnathGnomes = (g: Game, story: HuntVoidLordStoryRuntime, day: number): void => {
+  if (story.gneissgnathGnomes.spawnedDay != null) return;
+  const villain = ensureAdventureVillain(g);
+  const routeKeys = HUNT_VOID_GNEISSGNATH_ROUTE.map((step) => adventureCoordKey(step.x, step.y));
+  const token = adventureSpawnScenarioUnit(g, {
+    name: 'Gneissgnath Gnomes',
+    x: HUNT_VOID_GNEISSGNATH_START.x,
+    y: HUNT_VOID_GNEISSGNATH_START.y,
+    region: 'surface',
+    owner: villain,
+    alignment: 'neutral',
+    scenarioTag: 'huntVoidLordGneissgnathGnomes',
+    allowedTileKeys: routeKeys,
+    summonedThisTurn: false,
+  });
+  if (!token) return;
+  story.gneissgnathGnomes.unitId = token.id;
+  story.gneissgnathGnomes.spawnedDay = day;
+  story.gneissgnathGnomes.arrivedDay = null;
+  story.gneissgnathGnomes.inventory = ['Wings of Invention', 'All-terrain Vestments', 'I Am Colossus!'];
+  g.log.unshift('[Adventure] Gneissgnath Gnomes emerge with rare wares and set out for the city.');
+};
+
 const startHuntVoidLordSandWormCycle = (g: Game, story: HuntVoidLordStoryRuntime, day: number): void => {
   story.sandWorms.active = true;
   story.sandWorms.startDay = day;
@@ -3918,9 +5236,13 @@ const processHuntVoidLordDayStart = (g: Game): void => {
   if (!story) return;
   const day = ensureAdventureCampaignRuntime(adv).day;
   syncHuntVoidLordTemplars(g, story);
+  syncHuntVoidLordStaticScenarioUnits(g);
   maybeCompleteHuntVoidLordSkeletonQuest(g, story);
   if (day === 5) {
     spawnHuntVoidLordBluecaps(g, story, day);
+  }
+  if (day === 10) {
+    spawnHuntVoidLordGneissgnathGnomes(g, story, day);
   }
   if (day >= 7 && (day - 7) % 14 === 0) {
     spawnHuntVoidLordPirateShip(g, story, day);
@@ -4090,6 +5412,46 @@ const processHuntVoidLordEnemyTurn = async (g: Game, pid: PlayerId): Promise<voi
     story.bluecapKnockers.arrivedDay = null;
   }
 
+  const gnomes = adventureFindTokenById(g, story.gneissgnathGnomes.unitId);
+  if (gnomes) {
+    if (gnomes.x === HUNT_VOID_GNEISSGNATH_GOAL.x && gnomes.y === HUNT_VOID_GNEISSGNATH_GOAL.y) {
+      if (story.gneissgnathGnomes.arrivedDay == null) {
+        story.gneissgnathGnomes.arrivedDay = day;
+      } else if (day - story.gneissgnathGnomes.arrivedDay >= HUNT_VOID_MERCHANT_STAY_DAYS) {
+        removeUnitById(g, gnomes.id);
+        story.gneissgnathGnomes.unitId = null;
+        story.gneissgnathGnomes.inventory = [];
+        story.gneissgnathGnomes.arrivedDay = null;
+        g.log.unshift('[Adventure] Gneissgnath Gnomes pack their wares and vanish into the tunnels.');
+      }
+    } else {
+      const routeIndex = HUNT_VOID_GNEISSGNATH_ROUTE.findIndex(
+        (step) => step.x === gnomes.x && step.y === gnomes.y,
+      );
+      const nextStep =
+        routeIndex >= 0 && routeIndex < HUNT_VOID_GNEISSGNATH_ROUTE.length - 1
+          ? HUNT_VOID_GNEISSGNATH_ROUTE[routeIndex + 1]!
+          : null;
+      if (nextStep) {
+        const moved = moveUnitTo(g, gnomes, nextStep.x, nextStep.y, nextStep.region ?? 'surface', {
+          sourcePlayer: (gnomes as any).player as PlayerId | undefined,
+        });
+        if (moved) {
+          gnomes.tapped = true;
+          gnomes.interactedThisTurn = true;
+          g.log.unshift(`Gneissgnath Gnomes travel to ${tileLabel(g, nextStep.x, nextStep.y)}.`);
+          if (gnomes.x === HUNT_VOID_GNEISSGNATH_GOAL.x && gnomes.y === HUNT_VOID_GNEISSGNATH_GOAL.y) {
+            story.gneissgnathGnomes.arrivedDay = day;
+          }
+        }
+      }
+    }
+  } else {
+    story.gneissgnathGnomes.unitId = null;
+    story.gneissgnathGnomes.inventory = [];
+    story.gneissgnathGnomes.arrivedDay = null;
+  }
+
   applyBluecapLocks(g);
   maybeCompleteHuntVoidLordSkeletonQuest(g, story);
 };
@@ -4123,6 +5485,12 @@ const processAdventureScenarioUnitRemoved = (
     story.bluecapKnockers.inventory = [];
     story.bluecapKnockers.arrivedDay = null;
     applyBluecapLocks(g);
+    return;
+  }
+  if (tag === 'huntVoidLordGneissgnathGnomes' && story.gneissgnathGnomes.unitId === unit.id) {
+    story.gneissgnathGnomes.unitId = null;
+    story.gneissgnathGnomes.inventory = [];
+    story.gneissgnathGnomes.arrivedDay = null;
     return;
   }
   if (tag === 'huntVoidLordSandWorm') {
@@ -5378,6 +6746,7 @@ type PendingMoveTargetSelection = {
   pendingMoveIntent?: MoveAttackIntent;
   pendingMoveTargetUnitId?: string;
   pendingMoveRegion?: Region;
+  pendingMoveTileSelected?: boolean;
   clearPendingMoveOnly?: boolean;
 };
 
@@ -5385,6 +6754,11 @@ type PendingMoveModeState = {
   pid: PlayerId;
   unitId: string;
   forceAbstain?: boolean;
+};
+
+type PendingMoveBoardInfo = {
+  pid: PlayerId;
+  unitId: string;
 };
 
 type PendingTargetOverlay = {
@@ -5408,7 +6782,7 @@ const pendingRegionIntentLabel = (unit: Unit | null | undefined, region: Region)
 
 const pendingSourceFromPid = (g: Game, pid: PlayerId | undefined): { x: number; y: number } | null => {
   if (pid == null) return null;
-  const av = g.avatars[pid];
+  const av = actingAvatarForPlayer(g, pid);
   if (!av) return null;
   if (!inside(g, av.x, av.y)) return null;
   return { x: av.x, y: av.y };
@@ -10783,6 +12157,8 @@ const baseHref = (() => {
 const cfImageLoaderMode = `${(import.meta as any)?.env?.VITE_CF_IMAGE_LOADER ?? 'auto'}`.trim().toLowerCase();
 const rasterAssetExtPattern = /\.(?:png|jpe?g|webp)$/i;
 const localAssetPathPattern = /^\/assets\//i;
+const imageAssetPathPattern = /^\/assets\/images\//i;
+const assetCdnScope = `${(import.meta as any)?.env?.VITE_ASSET_CDN_SCOPE ?? 'all'}`.trim().toLowerCase();
 const cfImageFormat = (() => {
   const raw = `${(import.meta as any)?.env?.VITE_CF_IMAGE_FORMAT ?? 'webp'}`.trim().toLowerCase();
   const allowed = new Set(['auto', 'webp', 'avif', 'jpeg', 'png']);
@@ -10803,6 +12179,12 @@ const assetCdnBase = (() => {
   if (!raw) return '';
   return raw.replace(/\/+$/, '');
 })();
+const assetUsesCdn = (normalizedPath: string): boolean => {
+  if (!assetCdnBase) return false;
+  if (!localAssetPathPattern.test(normalizedPath)) return false;
+  if (assetCdnScope === 'images') return imageAssetPathPattern.test(normalizedPath);
+  return true;
+};
 const cfImageHostAllowed = (() => {
   if (typeof window === 'undefined') return false;
   const proto = `${window.location.protocol || ''}`.toLowerCase();
@@ -10842,7 +12224,9 @@ const normalizeAssetSrc = (src?: string | null): string | undefined => {
   const stripped = cleaned.replace(/^\.?\//, '');
   const base = baseHref.endsWith('/') ? baseHref : `${baseHref}/`;
   const normalized = `${base}${stripped}`.replace(/\/{2,}/g, '/');
-  if (assetCdnBase && localAssetPathPattern.test(normalized)) return `${assetCdnBase}${normalized}`;
+  const nativeArtSrc = resolveNativeArtPackSrc(normalized);
+  if (nativeArtSrc) return nativeArtSrc;
+  if (assetUsesCdn(normalized)) return `${assetCdnBase}${normalized}`;
   return cloudflareImagePath(normalized);
 };
 
@@ -10855,7 +12239,7 @@ const normalizeAssetSrcDirect = (src?: string | null): string | undefined => {
   const stripped = cleaned.replace(/^\.?\//, '');
   const base = baseHref.endsWith('/') ? baseHref : `${baseHref}/`;
   const normalized = `${base}${stripped}`.replace(/\/{2,}/g, '/');
-  if (assetCdnBase && localAssetPathPattern.test(normalized)) return `${assetCdnBase}${normalized}`;
+  if (assetUsesCdn(normalized)) return `${assetCdnBase}${normalized}`;
   return normalized;
 };
 
@@ -10917,6 +12301,8 @@ const ADVENTURE_NPC_PORTRAIT_FOCUS: Record<string, string> = {
   'Doomsday Prophet': '50% 18%',
   'Sirian Templar': '50% 22%',
   'Bluecap Knockers': '50% 24%',
+  'Apprentice Wizard': '50% 18%',
+  'Grandmaster Wizard': '50% 18%',
 };
 
 const adventureNpcPortraitSrcs = (name: string): string[] => {
@@ -10932,10 +12318,12 @@ function adventureNpcDialogueMessage(
   opts?: {
     subtitle?: string;
     focus?: string;
+    portraitName?: string;
   },
 ): React.ReactNode {
-  const srcs = adventureNpcPortraitSrcs(speakerName);
-  const focus = opts?.focus ?? ADVENTURE_NPC_PORTRAIT_FOCUS[speakerName] ?? '50% 20%';
+  const portraitName = opts?.portraitName ?? speakerName;
+  const srcs = adventureNpcPortraitSrcs(portraitName);
+  const focus = opts?.focus ?? ADVENTURE_NPC_PORTRAIT_FOCUS[portraitName] ?? '50% 20%';
   return (
     <div className="stack" style={{ gap: 12, alignItems: 'center', textAlign: 'center' }}>
       <div
@@ -10995,7 +12383,6 @@ function adventureNpcDialogueMessage(
   );
 }
 
-const HUNT_VOID_LORD_PROPHET_SUBTITLE = 'Raving Seer';
 const HUNT_VOID_LORD_PROPHET_DIALOGUE_BODY =
   `The land is being swallowed whole. First the sky shivers, then the earth gives way, and the void takes what stood there.\n\n` +
   `Strange creatures stalk ahead of each rift, things no village elder has a name for. They come before the wound opens wide.\n\n` +
@@ -11005,8 +12392,272 @@ function huntVoidLordProphetDialogueMessage(): React.ReactNode {
   return adventureNpcDialogueMessage(
     'Doomsday Prophet',
     HUNT_VOID_LORD_PROPHET_DIALOGUE_BODY,
-    { subtitle: HUNT_VOID_LORD_PROPHET_SUBTITLE },
   );
+}
+
+const adventureHandHasNamedCard = (
+  g: Game,
+  pid: PlayerId,
+  namePattern: RegExp,
+): boolean =>
+  (g.handSpells[pid] ?? []).some((card) => namePattern.test(card.name ?? ''));
+
+const huntVoidLordQuestHasSpectralStalker = (g: Game, pid: PlayerId): boolean =>
+  adventureHandHasNamedCard(g, pid, /^Spectral Stalker$/i);
+
+const huntVoidLordConsumeHandCardByName = (
+  g: Game,
+  pid: PlayerId,
+  namePattern: RegExp,
+): Card | null => {
+  const hand = g.handSpells[pid] ?? [];
+  const idx = hand.findIndex((card) => namePattern.test(card.name ?? ''));
+  if (idx < 0) return null;
+  const [removed] = hand.splice(idx, 1);
+  return removed ?? null;
+};
+
+const huntVoidLordVoidwalkSampleEntries = (
+  g: Game,
+  pid: PlayerId,
+  alreadyTurnedIn: string[],
+): Array<{ name: string; card: Card }> => {
+  const seen = new Set(alreadyTurnedIn.map((name) => name.trim().toLowerCase()));
+  const unique = new Map<string, { name: string; card: Card }>();
+  for (const card of g.handSpells[pid] ?? []) {
+    if (card.kind !== 'Unit') continue;
+    if (/^Spectral Stalker$/i.test(card.name ?? '')) continue;
+    const template = getCardTemplateByName(card.name ?? '');
+    if (!template || template.kind !== 'Unit' || !template.voidwalk) continue;
+    const key = template.name.trim().toLowerCase();
+    if (!key || seen.has(key) || unique.has(key)) continue;
+    unique.set(key, { name: template.name, card });
+  }
+  return Array.from(unique.values()).sort((a, b) => a.name.localeCompare(b.name));
+};
+
+async function runHuntVoidLordApprenticeWizardDialogue(g: Game): Promise<void> {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  const story = adv ? ensureHuntVoidLordStoryRuntime(adv) : null;
+  if (!story) return;
+  const quest = story.wizardQuest;
+  const seatId = activeAdventureSeatId(g);
+  const hasSpectralStalker = huntVoidLordQuestHasSpectralStalker(g, 1 as PlayerId);
+  const justStarted = quest.stage === 'unstarted';
+  const axelaDirection = describeAdventureCardinalDirection(HUNT_VOID_MAX_TILE, HUNT_VOID_AXELA_TILE);
+
+  if (justStarted) {
+    quest.stage = 'q1_active';
+    quest.startedBySeat = seatId;
+  }
+
+  if (quest.stage === 'q1_active' && hasSpectralStalker) {
+    quest.stage = 'q2_to_axela';
+    quest.spectralStalkerReportedBySeat = seatId;
+    await uiAlert({
+      title: 'Max',
+      message: adventureNpcDialogueMessage(
+        'Max',
+        `Max does a cursory inspection of the Spectral Stalker and goes pale.\n\n` +
+          `“This is real evidence, but I am well out of my depth. Take that specimen to my mentor Axela in Cloud City, ${axelaDirection}. Tell him I sent you before the eastern rift worsens again.”`,
+        { subtitle: 'Beacon Apprentice', portraitName: 'Apprentice Wizard' },
+      ),
+    });
+    g.log.unshift('[Adventure] Max inspects the Spectral Stalker and sends you to Axela in Cloud City.');
+    return;
+  }
+
+  if (quest.stage === 'q1_active') {
+    await uiAlert({
+      title: 'Max',
+      message: adventureNpcDialogueMessage(
+        'Max',
+        justStarted
+          ? `I was sent here to tend this Beacon and watch the eastern anomalies for my mentor. Large swaths of Exsero have been swallowed by void rifts, and every new tear brings stranger hostiles with it.\n\nIf you find any tangible evidence near the void breach to the east, bring it back to me. Perhaps even a slain void creature for study.`
+          : `I still need tangible evidence from the eastern void rift, not just second-hand reports. Bring me something real to study if you find it.`,
+        { subtitle: 'Beacon Apprentice', portraitName: 'Apprentice Wizard' },
+      ),
+    });
+    g.log.unshift('[Adventure] Max asks the party to recover tangible evidence from the eastern void rift.');
+    return;
+  }
+
+  if (quest.stage === 'q2_to_axela') {
+    await uiAlert({
+      title: 'Max',
+      message: adventureNpcDialogueMessage(
+        'Max',
+        `Axela is in Cloud City, ${axelaDirection}. Bring the Spectral Stalker to him directly. He is far better equipped than I am to understand what the void is doing to this realm.`,
+        { subtitle: 'Beacon Apprentice', portraitName: 'Apprentice Wizard' },
+      ),
+    });
+    g.log.unshift('[Adventure] Max urges you to take the Spectral Stalker to Axela.');
+    return;
+  }
+
+  await uiAlert({
+    title: 'Max',
+    message: adventureNpcDialogueMessage(
+      'Max',
+      `If Axela wants more specimens, then the east is even worse than I feared. Keep looking for anything the void leaves behind, and bring back whatever can be studied safely.`,
+      { subtitle: 'Beacon Apprentice', portraitName: 'Apprentice Wizard' },
+    ),
+  });
+  g.log.unshift('[Adventure] Max warns that more void evidence likely waits to the east.');
+}
+
+async function runHuntVoidLordGrandmasterWizardDialogue(g: Game): Promise<void> {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  const story = adv ? ensureHuntVoidLordStoryRuntime(adv) : null;
+  if (!story) return;
+  const quest = story.wizardQuest;
+  const seatId = activeAdventureSeatId(g);
+  const hasSpectralStalker = huntVoidLordQuestHasSpectralStalker(g, 1 as PlayerId);
+
+  if (quest.stage === 'q2_to_axela' && hasSpectralStalker) {
+    const confirmTurnIn = await uiConfirm({
+      title: 'Axela',
+      message: adventureNpcDialogueMessage(
+        'Axela',
+        `Present your Spectral Stalker to Axela for study and continue Max’s quest?`,
+        { subtitle: 'Grandmaster of Cloud City', portraitName: 'Grandmaster Wizard' },
+      ),
+      confirmLabel: 'Turn In Specimen',
+      cancelLabel: 'Keep It',
+    });
+    if (!confirmTurnIn) {
+      g.log.unshift('[Adventure] You keep the Spectral Stalker for now.');
+      return;
+    }
+    const removed = huntVoidLordConsumeHandCardByName(g, 1 as PlayerId, /^Spectral Stalker$/i);
+    if (!removed) {
+      g.log.unshift('[Adventure] The Spectral Stalker specimen is no longer in hand.');
+      return;
+    }
+    quest.stage = 'q3_active';
+    quest.axelaBriefedBySeat = seatId;
+    quest.q3StartedDay = ensureAdventureCampaignRuntime(adv!).day;
+    quest.q3SampleNames = [];
+    await uiAlert({
+      title: 'Axela',
+      message: adventureNpcDialogueMessage(
+        'Axela',
+        `Axela studies the Spectral Stalker and Max’s report with a hardening expression.\n\n` +
+          `“Max was right to send you. This is a true void specimen, and it confirms the corruption is deepening. Bring me ${HUNT_VOID_Q3_SAMPLE_TARGET} different Voidwalk creatures beyond this one. No duplicates. The most dangerous sightings are being reported farther east, and you would be wise to study my wares before you go.”`,
+        { subtitle: 'Grandmaster of Cloud City', portraitName: 'Grandmaster Wizard' },
+      ),
+    });
+    g.log.unshift('[Adventure] Axela accepts the Spectral Stalker and asks for three different Voidwalk specimens.');
+    return;
+  }
+
+  if (quest.stage === 'q2_to_axela') {
+    await uiAlert({
+      title: 'Axela',
+      message: adventureNpcDialogueMessage(
+        'Axela',
+        `If Max sent you, bring the Spectral Stalker itself. I need the specimen in hand, not a description of it.`,
+        { subtitle: 'Grandmaster of Cloud City', portraitName: 'Grandmaster Wizard' },
+      ),
+    });
+    g.log.unshift('[Adventure] Axela requests the Spectral Stalker specimen directly.');
+    return;
+  }
+
+  if (quest.stage === 'q3_active') {
+    const turnedIn = quest.q3SampleNames.map((name) => name.trim().toLowerCase());
+    const candidates = huntVoidLordVoidwalkSampleEntries(g, 1 as PlayerId, quest.q3SampleNames);
+    if (quest.q3SampleNames.length >= HUNT_VOID_Q3_SAMPLE_TARGET) {
+      quest.stage = 'q3_complete';
+      quest.q3CompletedBySeat = quest.q3CompletedBySeat ?? seatId;
+    }
+    if (quest.stage === 'q3_complete') {
+      await uiAlert({
+        title: 'Axela',
+        message: adventureNpcDialogueMessage(
+          'Axela',
+          `These specimens will keep the wizards of Cloud City occupied for some time. You have done Max, and Exsero, a real service. The eastern rifts are still worsening, but now we have proof enough to prepare a deeper response.`,
+          { subtitle: 'Grandmaster of Cloud City', portraitName: 'Grandmaster Wizard' },
+        ),
+      });
+      g.log.unshift('[Adventure] Axela has all three additional Voidwalk specimens and marks the sample quest complete.');
+      return;
+    }
+    if (candidates.length > 0) {
+      const selectedNames = await uiSelectManyForPid<string>(1 as PlayerId, {
+        title: 'Axela',
+        message: formatTileText(
+          g,
+          `Choose which Voidwalk specimens to turn in. Axela still needs ${HUNT_VOID_Q3_SAMPLE_TARGET - quest.q3SampleNames.length} different sample${HUNT_VOID_Q3_SAMPLE_TARGET - quest.q3SampleNames.length === 1 ? '' : 's'}.`,
+        ),
+        options: candidates.map((entry) => ({
+          label: entry.name,
+          value: entry.name,
+          description: 'Voidwalk unit specimen',
+        })),
+        allowEmpty: false,
+        confirmLabel: 'Turn In Samples',
+        cancelLabel: 'Keep Them',
+      });
+      if (selectedNames != null) {
+        const uniqueNames = Array.from(new Set(selectedNames.map((name) => name.trim()).filter(Boolean)));
+        const turnedInNow: string[] = [];
+        for (const name of uniqueNames) {
+          const pattern = new RegExp(`^${escapeRegExp(name)}$`, 'i');
+          const removed = huntVoidLordConsumeHandCardByName(g, 1 as PlayerId, pattern);
+          if (!removed) continue;
+          const normalized = name.trim().toLowerCase();
+          if (turnedIn.includes(normalized)) continue;
+          quest.q3SampleNames.push(name.trim());
+          turnedIn.push(normalized);
+          turnedInNow.push(name.trim());
+        }
+        if (turnedInNow.length > 0) {
+          g.log.unshift(`[Adventure] Axela accepts the following Voidwalk specimens: ${turnedInNow.join(', ')}.`);
+        }
+        if (quest.q3SampleNames.length >= HUNT_VOID_Q3_SAMPLE_TARGET) {
+          quest.stage = 'q3_complete';
+          quest.q3CompletedBySeat = seatId;
+          await uiAlert({
+            title: 'Axela',
+            message: adventureNpcDialogueMessage(
+              'Axela',
+              `Excellent. These three different Voidwalk creatures, alongside the Spectral Stalker Max sent, finally give us a usable chain of evidence. You have completed the sample-gathering work I asked of you.`,
+              { subtitle: 'Grandmaster of Cloud City', portraitName: 'Grandmaster Wizard' },
+            ),
+          });
+          g.log.unshift('[Adventure] Q3 completed: Axela now has three different additional Voidwalk specimens.');
+          return;
+        }
+      } else {
+        g.log.unshift('[Adventure] You keep your Voidwalk specimens for now.');
+        return;
+      }
+    }
+    const remaining = Math.max(0, HUNT_VOID_Q3_SAMPLE_TARGET - quest.q3SampleNames.length);
+    await uiAlert({
+      title: 'Axela',
+      message: adventureNpcDialogueMessage(
+        'Axela',
+        remaining <= 0
+          ? `You have already brought me enough evidence for now.`
+          : `I still need ${remaining} more different Voidwalk specimen${remaining === 1 ? '' : 's'} beyond the Spectral Stalker. The reports to the east grow uglier by the day.\n\nSamples already secured: ${quest.q3SampleNames.length > 0 ? quest.q3SampleNames.join(', ') : 'None yet.'}`,
+        { subtitle: 'Grandmaster of Cloud City', portraitName: 'Grandmaster Wizard' },
+      ),
+    });
+    g.log.unshift('[Adventure] Axela reviews the remaining Voidwalk specimens needed for Q3.');
+    return;
+  }
+
+  await uiAlert({
+    title: 'Axela',
+    message: adventureNpcDialogueMessage(
+      'Axela',
+      `My apprentice Max keeps the nearer watch at the Beacon. If he sends you with hard evidence from the eastern rifts, I will examine it. Until then, heed his warnings and do not underestimate what is gathering beyond those tears.`,
+      { subtitle: 'Grandmaster of Cloud City', portraitName: 'Grandmaster Wizard' },
+    ),
+  });
+  g.log.unshift('[Adventure] Axela advises caution and awaits concrete evidence from the eastern rift.');
 }
 
 const DRAWASPELL_BANNER_SRCS = buildAssetFallbacks(DRAWASPELL_BANNER_SRC);
@@ -11023,22 +12674,25 @@ const advanceImageFallback = (e: React.SyntheticEvent<HTMLImageElement>) => {
 };
 
 const SITE_CARD_BACKS = [
-  'assets/Images/sorcery_atlas.webp',
-  'assets/Images/Sorcery_Atlas.webp',
   'assets/Images/sorcery_atlas.png',
   'assets/Images/Sorcery_Atlas.png',
+  'assets/Images/sorcery_atlas.webp',
+  'assets/Images/Sorcery_Atlas.webp',
   'assets/sorcery_atlas.webp',
   'assets/sorcery_atlas.png',
 ];
 
 const SPELL_CARD_BACKS = [
-  'assets/Images/sorcery_spellbook.webp',
-  'assets/Images/Sorcery_Spellbook.webp',
   'assets/Images/sorcery_spellbook.png',
   'assets/Images/Sorcery_Spellbook.png',
+  'assets/Images/sorcery_spellbook.webp',
+  'assets/Images/Sorcery_Spellbook.webp',
   'assets/sorcery_spellbook.webp',
   'assets/sorcery_spellbook.png',
 ];
+
+const adventureCardBacksForKind = (kind: Card['kind'] | AdventureCardStub['kind'] | undefined): string[] =>
+  kind === 'Site' ? SITE_CARD_BACKS : SPELL_CARD_BACKS;
 
 const pickVariantSlug = (sets: any): string | undefined => {
   if (!Array.isArray(sets)) return undefined;
@@ -11159,7 +12813,7 @@ const isTower = (name: string) => /tower/i.test(name)
 const isHumbleVillage = (name: string) => /^humble village$/i.test(name)
 const imageFromSlug = (slug?: string | null) => {
   const normalized = normalizeImageSlug(slug);
-  return normalized ? `assets/Images/${normalized}.webp` : undefined;
+  return normalized ? `assets/Images/${normalized}.png` : undefined;
 }
 const thFromRow = (r: RawRow): Threshold => {
   const t = r.thresholds ?? {}
@@ -16733,6 +18387,10 @@ function damageUnit(g: Game, u: Unit, dmg: number, opts?: DamageOpts) {
         }
         t.carrying = [];
       }
+      const droppedAdventureLoot = dropAdventureLootForUnit(g, t, dx, dy);
+      if (droppedAdventureLoot.length > 0) {
+        g.log.unshift(`[Adventure] ${t.name} drops ${droppedAdventureLoot.join(', ')}.`);
+      }
       const src = (t as any)._srcCard as (Extract<Card,{kind:'Unit'}>|undefined)
       const nosferatuBanish =
         !!src &&
@@ -19550,16 +21208,7 @@ function dropAdventureEquippedCardsAtAvatarTile(g: Game, pid: PlayerId, av: Avat
   tile.entered = true;
   for (const card of dropped) {
     clearBaldassareLootId(g, pid, card.id);
-    tile.cards.push({
-      id: `adv_${uid()}`,
-      name: card.name ?? 'Unknown Card',
-      kind: card.kind,
-      rarity: cardRarityForAdventure(card),
-      faceDown: false,
-      alignment: 'neutral',
-      finalEncounter: false,
-      card: structuredClone(card),
-    });
+    tile.cards.push(adventureRewardStubFromCard(card));
   }
   return droppedNames;
 }
@@ -19643,7 +21292,7 @@ function enterDeathsDoor(g: Game, av: Avatar, logMessage?: string): void {
     message: (
       <div className="stack" style={{ gap: 10, alignItems: 'center' }}>
         <img
-          src={normalizeAssetSrc('/assets/Images/deaths_door.png') ?? '/assets/Images/deaths_door.png'}
+          src={normalizeAssetSrc('/assets/deaths_door.png') ?? '/assets/deaths_door.png'}
           alt="Death's Door"
           style={{ width: '100%', maxWidth: 260, borderRadius: 10 }}
         />
@@ -20606,13 +22255,7 @@ function pickPendingMoveDestination(
   y: number,
   preferredRegion?: Region,
 ): DirectionPathEntry | null {
-  let matches = moveData.options.filter((entry) => entry.x === x && entry.y === y);
-  if (matches.length === 0 && (moveData.unit as any).size2x2) {
-    matches = moveData.options.filter((entry) => {
-      if (entry.region !== 'surface') return false;
-      return size2x2AnchorCoversTile(entry.x, entry.y, x, y);
-    });
-  }
+  const matches = pendingMoveDestinationsAt(moveData, x, y);
   if (matches.length === 0) return null;
   if (preferredRegion) {
     const exact = matches.find((entry) => entry.region === preferredRegion);
@@ -20624,6 +22267,21 @@ function pickPendingMoveDestination(
   const surface = matches.find((entry) => entry.region === 'surface');
   if (surface) return surface;
   return matches[0] ?? null;
+}
+
+function pendingMoveDestinationsAt(
+  moveData: { unit: Unit; options: DirectionPathEntry[] },
+  x: number,
+  y: number,
+): DirectionPathEntry[] {
+  let matches = moveData.options.filter((entry) => entry.x === x && entry.y === y);
+  if (matches.length === 0 && (moveData.unit as any).size2x2) {
+    matches = moveData.options.filter((entry) => {
+      if (entry.region !== 'surface') return false;
+      return size2x2AnchorCoversTile(entry.x, entry.y, x, y);
+    });
+  }
+  return matches;
 }
 
 function pendingMoveAttackPossible(
@@ -21513,7 +23171,7 @@ function siteSpellcastersForPlayer(g: Game, pid: PlayerId): Token[] {
 
 async function pickSpellcaster(g: Game, pid: PlayerId, opts?: { element?: Elem }): Promise<Unit | null> {
   const element = opts?.element;
-  const av = g.avatars[pid];
+  const av = actingAvatarForPlayer(g, pid);
 
   const units = g.board
     .flat()
@@ -21575,7 +23233,7 @@ async function pickAnyAllyCaster(
   const code = spell.spellCode ?? toSpellCode(spell.name);
   const target = opts?.target;
   const maxRange = anyAllyCasterRangeForSpellCode(code);
-  const avatar = g.avatars[pid];
+  const avatar = actingAvatarForPlayer(g, pid);
   let allies: Unit[] = g.board
     .flat()
     .flatMap(c => c.units)
@@ -22405,6 +24063,7 @@ const skeletonTokenFor = (pid: PlayerId, x: number, y: number, region: Region): 
   carrying: [],
   summonedThisTurn: true,
   subTypes: ['Undead'],
+  image: '/assets/skelly_1.png',
 });
 
 async function pickFriendlyUnitAt(
@@ -31365,7 +33024,13 @@ function processGneissgnathGnomesAtEndOfTurn(g: Game, pid: PlayerId): void {
   const gnomes = g.board
     .flat()
     .flatMap(cell => cell.units)
-    .filter(u => u.player === pid && u.kind !== 'Avatar' && /^Gneissgnath Gnomes$/i.test(u.name ?? ''));
+    .filter(
+      (u) =>
+        u.player === pid &&
+        u.kind !== 'Avatar' &&
+        !(u as any)._adventureNpc &&
+        /^Gneissgnath Gnomes$/i.test(u.name ?? ''),
+    );
 
   let sequence = Promise.resolve();
 
@@ -32612,7 +34277,6 @@ function findAlgorArtifactById(g: Game, artifactId: string): Artifact | null {
 function spawnSkeletonAt(g: Game, pid: PlayerId, x: number, y: number, region: Region): void {
   const template = getCardTemplateByName('Skeleton');
   if (!template || template.kind !== 'Unit') return;
-  const skeletonImage = '/assets/skelly_1.png';
   const token: Token = {
     id: uid(),
     kind: 'Token',
@@ -32641,7 +34305,7 @@ function spawnSkeletonAt(g: Game, pid: PlayerId, x: number, y: number, region: R
     carrying: [],
     summonedThisTurn: !(template as any).charge,
     ...(template as any).size2x2 ? { size2x2: true } : {},
-    image: skeletonImage,
+    image: adventureScenarioUnitImageSrc(template.name, template.image),
     subTypes: template.subTypes ? [...template.subTypes] : undefined,
   };
   (token as any)._srcCard = template;
@@ -45831,51 +47495,59 @@ function addCarriedArtifactActions(
   }
 }
 
-function strikeDamagePlus(g: Game, u: Unit): number {
-  const carriedArtifactPowerBonus = (unit: Unit): number => {
-    let bonus = 0;
-    const crownVictor = (unit as any)._crownVictor ?? 0;
-    const torshBonus = (unit as any)._torshammarBonus ?? 0;
-    const sensuBonus = (unit as any)._sensuPowerBonus ?? 0;
-    const mandrakeBonus = (unit as any)._mandrakePowerBonus ?? 0;
-    if (unitCarriesArtifact(g, unit, 'Sword and Shield')) bonus += 2;
-    if (unitCarriesArtifact(g, unit, 'Blade of Thorns')) bonus += 3;
-    if (crownVictor && unitCarriesArtifact(g, unit, 'Crown of the Victor')) bonus += 3;
-    if (unitCarriesArtifact(g, unit, 'Flaming Sword')) bonus += 1;
-    if (unitCarriesArtifact(g, unit, 'Eerie Coral')) bonus += 1;
-    if (unitCarriesArtifact(g, unit, 'Hand of Glory')) bonus += 1;
-    if (unitCarriesArtifact(g, unit, 'Excalibur')) {
-      const elems: Elem[] = ['Air', 'Earth', 'Fire', 'Water'];
-      let count = 0;
-      for (const e of elems) if (unitHasElement(unit, e)) count += 1;
-      bonus += count;
-    }
-    if (torshBonus) bonus += torshBonus;
-    if (sensuBonus) bonus += sensuBonus;
-    if (mandrakeBonus) bonus += mandrakeBonus;
-    return bonus;
-  };
-  const temp = (u as any)._tempPowerBonus ?? 0;
-  if (u.kind === 'Avatar') {
-    const av = u as Avatar;
-    const ability = getAvatarAbility(av.name);
-    const bonus = ability?.powerBonus?.(abilityCtx(g, av.player)) ?? 0;
-    let total = av.power + bonus + temp;
-    if (maskOfMayhemAffectsUnit(g, u)) total *= 2;
-    total += carriedArtifactPowerBonus(u);
-    return total;
+function carriedArtifactPowerBonus(g: Game, unit: Unit): number {
+  let bonus = 0;
+  const crownVictor = (unit as any)._crownVictor ?? 0;
+  const torshBonus = (unit as any)._torshammarBonus ?? 0;
+  const sensuBonus = (unit as any)._sensuPowerBonus ?? 0;
+  const mandrakeBonus = (unit as any)._mandrakePowerBonus ?? 0;
+  if (unitCarriesArtifact(g, unit, 'Sword and Shield')) bonus += 2;
+  if (unitCarriesArtifact(g, unit, 'Blade of Thorns')) bonus += 3;
+  if (crownVictor && unitCarriesArtifact(g, unit, 'Crown of the Victor')) bonus += 3;
+  if (unitCarriesArtifact(g, unit, 'Flaming Sword')) bonus += 1;
+  if (unitCarriesArtifact(g, unit, 'Eerie Coral')) bonus += 1;
+  if (unitCarriesArtifact(g, unit, 'Hand of Glory')) bonus += 1;
+  if (unitCarriesArtifact(g, unit, 'Excalibur')) {
+    const elems: Elem[] = ['Air', 'Earth', 'Fire', 'Water'];
+    let count = 0;
+    for (const e of elems) if (unitHasElement(unit, e)) count += 1;
+    bonus += count;
   }
-  const token = u as Token;
-  const base = typeof (u as any).atk === 'number' ? (u as any).atk : (u as any).power ?? 0;
-  const tower = (u.name === 'Spire Lich' && isAtopTower(g, u)) ? 2 : 0;
+  if (torshBonus) bonus += torshBonus;
+  if (sensuBonus) bonus += sensuBonus;
+  if (mandrakeBonus) bonus += mandrakeBonus;
+  return bonus;
+}
+
+function avatarPowerPlus(g: Game, av: Avatar): number {
+  const temp = (av as any)._tempPowerBonus ?? 0;
+  const ability = getAvatarAbility(av.name);
+  const bonus = ability?.powerBonus?.(abilityCtx(g, av.player)) ?? 0;
+  let total = av.power + bonus + temp;
+  if (maskOfMayhemAffectsUnit(g, av)) total *= 2;
+  total += carriedArtifactPowerBonus(g, av);
+  return total;
+}
+
+function tokenPowerPlus(g: Game, token: Token, mode: 'strike' | 'threshold'): number {
+  const temp = (token as any)._tempPowerBonus ?? 0;
+  const base =
+    mode === 'threshold'
+      ? (typeof token.def === 'number' ? token.def : (token.power ?? 1))
+      : (typeof token.atk === 'number' ? token.atk : (token.power ?? 0));
+  const tower = (token.name === 'Spire Lich' && isAtopTower(g, token)) ? 2 : 0;
   let effectiveBase = base + tower;
+
   if (/^Grigori Rasputin$/i.test(token.name ?? '')) {
-    const bonusAttack = (token as any)._rasputinBonusAttack ?? 0;
-    if (bonusAttack) effectiveBase += bonusAttack;
+    const bonus =
+      mode === 'threshold'
+        ? ((token as any)._rasputinBonusDefense ?? 0)
+        : ((token as any)._rasputinBonusAttack ?? 0);
+    if (bonus) effectiveBase += bonus;
   }
   if (/^Profane Revenant$/i.test(token.name ?? '')) {
-    const tx = (token as any).x as number | undefined;
-    const ty = (token as any).y as number | undefined;
+    const tx = token.x as number | undefined;
+    const ty = token.y as number | undefined;
     const region = ((token as any).region ?? 'surface') as Region;
     let hasAdjacentEvil = false;
     if (Number.isFinite(tx) && Number.isFinite(ty)) {
@@ -45886,7 +47558,10 @@ function strikeDamagePlus(g: Game, u: Unit): number {
             (ally as any).player === token.player &&
             unitHasSubtype(g, ally, 'Evil')
         );
-        if (nearbyAllies.length > 0) { hasAdjacentEvil = true; break; }
+        if (nearbyAllies.length > 0) {
+          hasAdjacentEvil = true;
+          break;
+        }
       }
     }
     if (!hasAdjacentEvil) effectiveBase = 0;
@@ -45895,9 +47570,10 @@ function strikeDamagePlus(g: Game, u: Unit): number {
     return 0;
   }
   if (/^Enraged Familiar$/i.test(token.name ?? '')) {
-    const owner = (token as any).player as PlayerId | undefined;
+    const owner = token.player as PlayerId | undefined;
     if (owner != null && playerLostLifeThisTurn(g, owner)) effectiveBase += 2;
   }
+
   let total = effectiveBase + temp;
   if (/^Monks of Kobalsa$/i.test(token.name ?? '')) {
     let monkTotal = base + tower;
@@ -45905,24 +47581,19 @@ function strikeDamagePlus(g: Game, u: Unit): number {
     if (wardedBonus && isWardedEffective(g, token)) monkTotal += wardedBonus;
     return monkTotal;
   }
+
   if (/^Wolpertinger$/i.test(token.name ?? '')) {
     total += wolpertingerDeadBeastBonus(g, token.player as PlayerId);
   }
-  if (maskOfMayhemAffectsUnit(g, u)) total *= 2;
-  const bailiffBonus = (u as any)._bailiffBonus ?? 0;
-  const pendragonBonus = (u as any)._pendragonBonus ?? 0;
-  total += bailiffBonus + pendragonBonus;
-  if (unitCarriesArtifact(g, u, 'Sword and Shield')) {
-    total += 2;
-  }
-  if (unitCarriesArtifact(g, u, 'Blade of Thorns')) {
-    total += 3;
-  }
+  if (maskOfMayhemAffectsUnit(g, token)) total *= 2;
+  total += ((token as any)._bailiffBonus ?? 0) + ((token as any)._pendragonBonus ?? 0);
+  total += carriedArtifactPowerBonus(g, token);
+
   if (/^Sir Ironside$/i.test(token.name ?? '') && g.turn !== token.player) {
     total += 3;
   }
   if (/^Aaj-kegon Ghost Crabs$/i.test(token.name ?? '')) {
-    const rowY = (token as any).y as number | undefined;
+    const rowY = token.y as number | undefined;
     const region = ((token as any).region ?? 'surface') as Region;
     if (Number.isFinite(rowY)) {
       let voids = 0;
@@ -45960,26 +47631,13 @@ function strikeDamagePlus(g: Game, u: Unit): number {
   if (/^Talamh Dreig$/i.test(token.name ?? '')) {
     total += talamhAdjacentSiteBonus(g, token);
   }
-  total += sirYvainAdjacentBonus(g, u);
-  total += fallenAngelAdjacentBonus(g, u);
+
+  total += sirYvainAdjacentBonus(g, token);
+  total += fallenAngelAdjacentBonus(g, token);
+
   const wardedBonus = (token as any)._wardPowerBonus ?? 0;
   if (wardedBonus && isWardedEffective(g, token)) total += wardedBonus;
-  if ((u as any)._crownVictor && unitCarriesArtifact(g, u, 'Crown of the Victor')) total += 3;
-  const torsh = (u as any)._torshammarBonus ?? 0;
-  if (torsh) total += torsh;
-  if (unitCarriesArtifact(g, u, 'Flaming Sword')) total += 1;
-  if (unitCarriesArtifact(g, u, 'Eerie Coral')) total += 1;
-  if (unitCarriesArtifact(g, u, 'Hand of Glory')) total += 1;
-  if (unitCarriesArtifact(g, u, 'Excalibur')) {
-    const elems: Elem[] = ['Air', 'Earth', 'Fire', 'Water'];
-    let count = 0;
-    for (const e of elems) if (unitHasElement(u, e)) count += 1;
-    total += count;
-  }
-  const sensuBonus = (token as any)._sensuPowerBonus ?? 0;
-  if (sensuBonus) total += sensuBonus;
-  const mandrakeBonus = (token as any)._mandrakePowerBonus ?? 0;
-  if (mandrakeBonus) total += mandrakeBonus;
+
   if (/^Search Party$/i.test(token.name ?? '')) {
     const owner = token.player as PlayerId | undefined;
     if (owner != null) {
@@ -45989,9 +47647,13 @@ function strikeDamagePlus(g: Game, u: Unit): number {
     }
   }
   if (unitHasSubtype(g, token, 'Undead') && !/^Returned King$/i.test(token.name ?? '')) {
-    const kings = g.board.flat().flatMap(c => c.units).filter(u => u.kind !== 'Avatar' && /^Returned King$/i.test(u.name ?? ''));
+    const kings = g.board
+      .flat()
+      .flatMap(c => c.units)
+      .filter(u => u.kind !== 'Avatar' && /^Returned King$/i.test(u.name ?? ''));
     total += kings.length;
   }
+
   const region = ((token as any).region ?? 'surface') as Region;
   const ux = token.x;
   const uy = token.y;
@@ -46000,6 +47662,7 @@ function strikeDamagePlus(g: Game, u: Unit): number {
     const owner = token.player as PlayerId;
     const hereSite = region === 'surface' && inside(g, ux, uy) ? cellOf(g, ux, uy).site : null;
     const ignoresSites = unitIgnoresSiteAbilities(g, token);
+
     if (
       hereSite &&
       !hereSite.rubble &&
@@ -46022,7 +47685,7 @@ function strikeDamagePlus(g: Game, u: Unit): number {
     if (unitHasSubtype(g, token, 'Evil') && auraByNameAt(g, owner, 'Eclipse', ux, uy)) total += 1;
     if (unitHasElement(token, 'Earth') && auraByNameAt(g, owner, 'Crusade', ux, uy)) total += 1;
     if (unitHasElement(token, 'Fire') && auraByNameAt(g, owner, 'Jihad', ux, uy)) total += 1;
-    // Torch and Pitchfork aura: Ordinary bearer grants nearby Ordinary allies +1 power
+
     const rarity = unitRarity(token);
     if (rarity === 'ordinary') {
       let torchBonus = 0;
@@ -46047,14 +47710,14 @@ function strikeDamagePlus(g: Game, u: Unit): number {
     if (dreamAura && unitHasSubtype(g, token, 'Faerie')) {
       const cell = cellOf(g, ux, uy);
       const mortalsHere = cell.units.filter(
-        other => other.kind !== 'Avatar' && unitHasSubtype(g, other, 'Mortal') && ((other as any).region ?? 'surface') === region
+        other => other.kind !== 'Avatar' && unitHasSubtype(g, other, 'Mortal') && (((other as any).region ?? 'surface') as Region) === region
       ).length;
       if (mortalsHere > 0) total += mortalsHere;
     }
 
-    if (playerHasBoudicca(g, (u as any).player as PlayerId) && !/^Boudicca$/i.test(u.name ?? '')) {
+    if (playerHasBoudicca(g, token.player as PlayerId) && !/^Boudicca$/i.test(token.name ?? '')) {
       const ctx = (g as any)._siteAttackContext as { attackerId: string | null } | undefined;
-      if (ctx && ctx.attackerId === (u as any).id) {
+      if (ctx && ctx.attackerId === token.id) {
         total += 3;
       }
     }
@@ -46064,7 +47727,7 @@ function strikeDamagePlus(g: Game, u: Unit): number {
       for (const [cx, cy] of cells) {
         const neighbors = unitArrayAtRegion(g, cx, cy, region);
         for (const other of neighbors) {
-          if (other === u) continue;
+          if (other === token) continue;
           if (other.player === token.player && isGreyWolvesLike(g, other)) {
             pack += 1;
           }
@@ -46077,7 +47740,7 @@ function strikeDamagePlus(g: Game, u: Unit): number {
     for (const [cx, cy] of cells) {
       const neighbors = unitArrayAtRegion(g, cx, cy, region);
       for (const other of neighbors) {
-        if (other === u) continue;
+        if (other === token) continue;
         if (other.player === token.player && /^House Arn Bannerman$/i.test(other.name ?? '')) {
           bannermanBonus += 1;
         }
@@ -46090,7 +47753,7 @@ function strikeDamagePlus(g: Game, u: Unit): number {
       for (const [cx, cy] of cells) {
         const neighbors = unitArrayAtRegion(g, cx, cy, region);
         for (const other of neighbors) {
-          if (other === u) continue;
+          if (other === token) continue;
           if (other.player !== token.player) continue;
           if (unitIsSilenced(g, other)) continue;
           if (!/^Mayor of Milborne$/i.test(other.name ?? '')) continue;
@@ -46109,7 +47772,7 @@ function strikeDamagePlus(g: Game, u: Unit): number {
       for (const [cx, cy] of cells) {
         const neighbors = unitArrayAtRegion(g, cx, cy, region);
         for (const other of neighbors) {
-          if (other === u) continue;
+          if (other === token) continue;
           if (!/^Wicked Witch$/i.test(other.name ?? '')) continue;
           const id = (other as any).id ?? `${other.name}-${cx}-${cy}-${region}`;
           if (!seen.has(id)) seen.add(id);
@@ -46123,7 +47786,7 @@ function strikeDamagePlus(g: Game, u: Unit): number {
       for (const [cx, cy] of cells) {
         const neighbors = unitArrayAtRegion(g, cx, cy, region);
         for (const other of neighbors) {
-          if (other === u) continue;
+          if (other === token) continue;
           if (other.player !== token.player) continue;
           if (!/^Relentless Crowd$/i.test(other.name ?? '')) continue;
           crowd += 1;
@@ -46148,7 +47811,7 @@ function strikeDamagePlus(g: Game, u: Unit): number {
       for (const [cx, cy] of cells) {
         const neighbors = unitArrayAtRegion(g, cx, cy, region);
         for (const other of neighbors) {
-          if (other === u) continue;
+          if (other === token) continue;
           if (other.player !== token.player) continue;
           if (!/^Death Knight$/i.test(other.name ?? '')) continue;
           dkBonus += 1;
@@ -46157,62 +47820,27 @@ function strikeDamagePlus(g: Game, u: Unit): number {
       if (dkBonus > 0) total += dkBonus;
     }
   }
+
   if (/^Faith Incarnate$/i.test(token.name ?? '') && !unitIsSilenced(g, token)) {
     const wards = countWardsInRealm(g);
     if (wards > 0) total += wards * 2;
   }
+
   return total;
 }
-function unitThresholdHPPlus(g: Game, u: Unit): number {
-  const temp = (u as any)._tempPowerBonus ?? 0;
+
+function strikeDamagePlus(g: Game, u: Unit): number {
   if (u.kind === 'Avatar') {
-    const av = u as Avatar;
-    const ability = getAvatarAbility(av.name);
-    const bonus = ability?.powerBonus?.(abilityCtx(g, av.player)) ?? 0;
-    return av.power + bonus + temp;
+    return avatarPowerPlus(g, u as Avatar);
   }
-  const base = typeof (u as any).def === 'number' ? (u as any).def : (u as any).power ?? 1;
-  const tower = (u.name === 'Spire Lich' && isAtopTower(g, u)) ? 2 : 0;
-  let total = base + tower + temp;
-  if (/^Grigori Rasputin$/i.test(u.name ?? '')) {
-    const bonusDefense = (u as any)._rasputinBonusDefense ?? 0;
-    if (bonusDefense) total += bonusDefense;
-  }
-  if (/^Monks of Kobalsa$/i.test(u.name ?? '')) return base + tower;
-  if (/^Wolpertinger$/i.test(u.name ?? '')) {
-    total += wolpertingerDeadBeastBonus(g, (u as any).player as PlayerId);
-  }
-  if (/^Talamh Dreig$/i.test(u.name ?? '')) {
-    total += talamhAdjacentSiteBonus(g, u as Token);
-  }
-  if (/^Relentless Crowd$/i.test(u.name ?? '')) {
-    const token = u as Token;
-    const ux = token.x as number | undefined;
-    const uy = token.y as number | undefined;
-    if (Number.isFinite(ux) && Number.isFinite(uy)) {
-      const region = ((token as any).region ?? 'surface') as Region;
-      const cells: Array<[number, number]> = nearbyCoords8(g, ux!, uy!);
-      let crowd = 0;
-      for (const [cx, cy] of cells) {
-        const neighbors = unitArrayAtRegion(g, cx, cy, region);
-        for (const other of neighbors) {
-          if (other === u) continue;
-          if (other.player !== token.player) continue;
-          if (!/^Relentless Crowd$/i.test(other.name ?? '')) continue;
-          crowd += 1;
-        }
-      }
-      total += crowd;
-    }
-  }
-  if (/^Anui Undine$/i.test(u.name ?? '')) {
-    const ux = (u as any).x as number | undefined;
-    const uy = (u as any).y as number | undefined;
-    if (Number.isFinite(ux) && Number.isFinite(uy)) {
-      total += countWaterBodySites(g, ux!, uy!);
-    }
-  }
-  return total;
+  return tokenPowerPlus(g, u as Token, 'strike');
+}
+
+function unitThresholdHPPlus(g: Game, u: Unit): number {
+  const rawPower = u.kind === 'Avatar'
+    ? avatarPowerPlus(g, u as Avatar)
+    : tokenPowerPlus(g, u as Token, 'threshold');
+  return Math.max(1, rawPower);
 }
 
 function unitIsAlive(g: Game, u: Unit): boolean {
@@ -48360,7 +49988,7 @@ function RadialMenu({
     const label = String(action.label ?? '').trim();
     return (
       /^Claim Site$/i.test(label) ||
-      /^Learn Spell\b/i.test(label) ||
+      /^(?:Learn Spell|Retrieve Loot)\b/i.test(label) ||
       /^Draw (Spell|Card)\b/i.test(label) ||
       /^Search Area$/i.test(label)
     );
@@ -48373,8 +50001,8 @@ function RadialMenu({
           ...action,
           label: /^Claim Site$/i.test(String(action.label).trim())
             ? 'Claim'
-            : /^Learn Spell\b/i.test(String(action.label).trim())
-              ? 'Learn'
+            : /^(?:Learn Spell|Retrieve Loot)\b/i.test(String(action.label).trim())
+              ? 'Loot'
               : /^Draw (Spell|Card)\b/i.test(String(action.label).trim())
                 ? 'Draw'
                 : /^Search Area$/i.test(String(action.label).trim())
@@ -49106,6 +50734,30 @@ body {
   100% { transform: translate(0, 0) scale(0.5); opacity: 0.08; }
 }
 
+@keyframes so-loot-glimmer {
+  0%, 100% {
+    box-shadow:
+      0 0 0 1px rgba(246, 205, 110, 0.78),
+      0 8px 18px rgba(0,0,0,0.55),
+      0 0 14px rgba(246, 205, 110, 0.22);
+    filter: saturate(1) brightness(1);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1px rgba(255, 228, 152, 0.98),
+      0 8px 18px rgba(0,0,0,0.55),
+      0 0 20px rgba(255, 220, 128, 0.46);
+    filter: saturate(1.12) brightness(1.06);
+  }
+}
+
+@keyframes so-loot-spark {
+  0% { transform: translate(0, 0) scale(0.45); opacity: 0.08; }
+  35% { transform: translate(1px, -2px) scale(1); opacity: 0.96; }
+  75% { transform: translate(-1px, 1px) scale(0.7); opacity: 0.38; }
+  100% { transform: translate(0, 0) scale(0.45); opacity: 0.08; }
+}
+
 .so-harbinger-mark-layer {
   position: absolute;
   inset: 0;
@@ -49150,6 +50802,41 @@ body {
   color: #f0ddff;
   text-shadow: 0 0 6px rgba(211, 161, 255, 0.48);
 }
+
+.so-adventure-loot-drop {
+  position: relative;
+  border-radius: 10px;
+  overflow: hidden;
+  animation: so-loot-glimmer 1.8s ease-in-out infinite;
+}
+
+.so-adventure-loot-drop::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(135deg, rgba(255, 239, 184, 0.18), transparent 36%),
+    linear-gradient(315deg, rgba(255, 206, 92, 0.16), transparent 42%);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.so-adventure-loot-spark {
+  position: absolute;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 240, 184, 0.98);
+  box-shadow: 0 0 8px rgba(255, 208, 94, 0.95);
+  animation: so-loot-spark 1.15s linear infinite;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.so-adventure-loot-spark.s1 { left: 10%; top: 14%; animation-delay: 0ms; }
+.so-adventure-loot-spark.s2 { left: 74%; top: 20%; animation-delay: 180ms; }
+.so-adventure-loot-spark.s3 { left: 16%; top: 76%; animation-delay: 360ms; }
+.so-adventure-loot-spark.s4 { left: 82%; top: 68%; animation-delay: 540ms; }
 
 .btn {
   background: linear-gradient(180deg, rgba(247, 225, 176, 0.96), rgba(198, 156, 86, 0.98));
@@ -50042,6 +51729,18 @@ export default function App() {
   const [overlayView, setOverlayView] = useState<'none' | 'cemetery' | 'banished' | 'log' | 'chat' | 'notepad' | 'hand' | 'decks' | 'scryTopBottom' | 'gmTools' | 'settings'>('none')
   const [uiLayoutMode, setUiLayoutMode] = useState<UiLayoutMode>(() => readStoredLayoutMode())
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() => readStoredSoundEnabled())
+  const [nativeArtPackState, setNativeArtPackState] = useState<NativeArtPackUiState>(() => ({
+    supported: isNativeArtPackSupported(),
+    cdnConfigured: !!assetCdnBase,
+    manifest: null,
+    installed: false,
+    installedVersion: null,
+    updateAvailable: false,
+    busy: 'idle',
+    progress: null,
+    notice: null,
+    error: null,
+  }))
   const [portraitBoardViewMode, setPortraitBoardViewMode] = useState<PortraitBoardViewMode>('focus3x3')
   const [portraitActiveDrawerTab, setPortraitActiveDrawerTab] = useState<PortraitDrawerTabId>('hand')
   const [sharedNotepadInput, setSharedNotepadInput] = useState('')
@@ -50247,6 +51946,149 @@ export default function App() {
   const reducedMotion = useReducedMotionPreference();
   const uiSfxCooldownRef = useRef<Partial<Record<UiSfxKind, number>>>({})
   const isTestMatch = matchConfig?.mode === 'test';
+  const refreshNativeArtPackStatus = useCallback(async () => {
+    const supported = isNativeArtPackSupported()
+    const cdnConfigured = !!assetCdnBase
+    if (!supported) {
+      setNativeArtPackState((prev) => ({
+        ...prev,
+        supported,
+        cdnConfigured,
+        manifest: null,
+        installed: false,
+        installedVersion: null,
+        updateAvailable: false,
+        busy: 'idle',
+        progress: null,
+        error: null,
+      }))
+      return
+    }
+    try {
+      const manifest = await loadNativeArtPackManifest()
+      const installedMeta = readNativeArtPackInstallMeta()
+      const installed = await refreshNativeArtPackRuntime(manifest)
+      setNativeArtPackState((prev) => ({
+        ...prev,
+        supported,
+        cdnConfigured,
+        manifest,
+        installed,
+        installedVersion: installedMeta?.version ?? null,
+        updateAvailable: !!installedMeta && installedMeta.version !== manifest.version,
+        error: null,
+      }))
+    } catch (error) {
+      const installedMeta = readNativeArtPackInstallMeta()
+      setNativeArtPackState((prev) => ({
+        ...prev,
+        supported,
+        cdnConfigured,
+        manifest: null,
+        installed: false,
+        installedVersion: installedMeta?.version ?? null,
+        updateAvailable: false,
+        busy: 'idle',
+        progress: null,
+        error: error instanceof Error ? error.message : 'Unable to read the art-pack manifest.',
+      }))
+    }
+  }, [])
+
+  const handleDownloadNativeArtPack = useCallback(async () => {
+    const supported = isNativeArtPackSupported()
+    if (!supported) return
+    setNativeArtPackState((prev) => ({
+      ...prev,
+      supported,
+      cdnConfigured: !!assetCdnBase,
+      busy: 'downloading',
+      progress: prev.manifest
+        ? {
+            completed: 0,
+            total: prev.manifest.fileCount,
+            bytesDownloaded: 0,
+            totalBytes: prev.manifest.totalBytes,
+          }
+        : null,
+      notice: null,
+      error: null,
+    }))
+    try {
+      const manifest = nativeArtPackState.manifest ?? await loadNativeArtPackManifest()
+      const meta = await downloadNativeArtPack(manifest, {
+        cdnBase: assetCdnBase,
+        onProgress: (progress) => {
+          setNativeArtPackState((prev) => ({
+            ...prev,
+            busy: 'downloading',
+            progress,
+            manifest,
+          }))
+        },
+      })
+      setNativeArtPackState((prev) => ({
+        ...prev,
+        supported,
+        cdnConfigured: !!assetCdnBase,
+        manifest,
+        installed: true,
+        installedVersion: meta.version,
+        updateAvailable: false,
+        busy: 'idle',
+        progress: null,
+        notice: `Downloaded ${meta.fileCount.toLocaleString()} images (${formatByteCountCompact(meta.totalBytes)}).`,
+        error: null,
+      }))
+    } catch (error) {
+      setNativeArtPackState((prev) => ({
+        ...prev,
+        supported,
+        cdnConfigured: !!assetCdnBase,
+        busy: 'idle',
+        progress: null,
+        error: error instanceof Error ? error.message : 'Art pack download failed.',
+      }))
+    }
+  }, [nativeArtPackState.manifest])
+
+  const handleRemoveNativeArtPack = useCallback(async () => {
+    const supported = isNativeArtPackSupported()
+    if (!supported) return
+    setNativeArtPackState((prev) => ({
+      ...prev,
+      busy: 'removing',
+      progress: null,
+      notice: null,
+      error: null,
+    }))
+    try {
+      await removeNativeArtPack()
+      setNativeArtPackState((prev) => ({
+        ...prev,
+        supported,
+        cdnConfigured: !!assetCdnBase,
+        installed: false,
+        installedVersion: null,
+        updateAvailable: false,
+        busy: 'idle',
+        progress: null,
+        notice: 'Downloaded art removed from this device.',
+        error: null,
+      }))
+    } catch (error) {
+      setNativeArtPackState((prev) => ({
+        ...prev,
+        busy: 'idle',
+        error: error instanceof Error ? error.message : 'Unable to remove the downloaded art pack.',
+      }))
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshNativeArtPackStatus()
+  }, [refreshNativeArtPackStatus])
+
   useEffect(() => {
     if (typeof document === 'undefined') return;
     const id = 'zelda-theme-style';
@@ -53562,7 +55404,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
   const firstTurnLock = isMyTurn && !!game!.firstTurnSiteLock?.[pidFor];
   const adventureSeatId = adventureActive && pidFor === 1 ? activeAdventureSeatId(game!) : null;
   const movementLock =
-    firstTurnLock && !(adventureSeatId != null && adventureSeatId > 1);
+    !adventureActive && firstTurnLock && !(adventureSeatId != null && adventureSeatId > 1);
   const firstTurnTitle = 'First turn: you must play a site before using other avatar actions.';
 
   if (pendingShoot && pendingShoot.unitId === av.id) {
@@ -54081,11 +55923,15 @@ const buildAvatarActions = (pidFor: PlayerId) => {
     const claimState = adventureClaimStateForAvatar(game!, pidFor);
     const searchState = adventureSearchStateForAvatar(game!, pidFor);
     const learnState = adventureLearnableCardsForAvatar(game!, pidFor);
-    const learnLabel = learnState.cards.length === 1
-      ? `Learn Spell: ${learnState.cards[0].name}`
-      : learnState.cards.length > 1
-        ? `Learn Spell: ${learnState.cards[0].name} (+${learnState.cards.length - 1})`
-        : 'Learn Spell';
+    const learnHasLoot = learnState.cards.some(adventureStubIsLootDrop);
+    const learnLabel = learnHasLoot
+      ? 'Retrieve Loot'
+      : learnState.cards.length === 1
+        ? `Retrieve Loot: ${learnState.cards[0].name}`
+        : learnState.cards.length > 1
+          ? `Retrieve Loot: ${learnState.cards[0].name} (+${learnState.cards.length - 1})`
+          : 'Retrieve Loot';
+    const learnTitle = quickActionUsage ? (quickActionUsedTitle ?? undefined) : (learnState.reason ?? undefined);
     const canDrawSpell =
       (game!.decks[pidFor]?.spellbook?.length ?? 0) > 0 &&
       (game!.handSpells[pidFor]?.length ?? 0) < ADVENTURE_HAND_LIMIT;
@@ -54110,15 +55956,19 @@ const buildAvatarActions = (pidFor: PlayerId) => {
     });
     acts.push({
       label: learnLabel,
-      title: quickActionUsedTitle ?? learnState.reason,
+      title: learnTitle,
       disabled: !!quickActionUsage || !learnState.canLearn,
       onClick: () => {
         void (async () => {
           await confirmAndUseAdventureQuickAction(game!, pidFor, 'learn', {
-            message: learnState.cards.length === 1
-              ? `Learn ${learnState.cards[0].name} into your spell hand?`
-              : 'Choose one available spellbook card here to learn into your spell hand.',
-            confirmLabel: 'Learn',
+            message: learnHasLoot
+              ? learnState.cards.length === 1
+                ? `Loot ${learnState.cards[0].name} into your hand?`
+                : 'Choose one reward here to loot into your hand.'
+              : learnState.cards.length === 1
+                ? `Retrieve ${learnState.cards[0].name} into your hand?`
+                : 'Choose one available reward here to retrieve into your hand.',
+            confirmLabel: 'Retrieve',
             perform: () => learnAdventureCardAtAvatarTile(game!, pidFor),
           });
           setGame(structuredClone(game!));
@@ -54429,138 +56279,72 @@ const buildAvatarActions = (pidFor: PlayerId) => {
     });
   }
 
-  if (activeSeatOccupiesNpcSite && /^Bluecap Knockers$/i.test(u.name ?? '')) {
+  if (activeSeatOccupiesNpcSite && /^Apprentice Wizard$/i.test(u.name ?? '') && adventureNpcDisposition(u) !== 'hostile') {
     acts.push({
-      label: 'Bluecap Knockers — Trade',
-      title: 'Trade one equipped spell with a card the Knockers are carrying.',
+      label: 'Max — Speak',
+      title: 'Speak with Max about the eastern void anomalies and any specimen you have recovered.',
       onClick: () => {
         void (async () => {
           const gState = game!;
-          const adv = (gState as any)._adventure as AdventureRuntime | undefined;
-          const story = adv ? ensureHuntVoidLordStoryRuntime(adv) : null;
-          if (!story || story.bluecapKnockers.unitId !== u.id) {
-            gState.log.unshift('The Bluecap Knockers are no longer available for trade.');
-            setGame(structuredClone(gState));
-            return;
-          }
-          const offers = [...story.bluecapKnockers.inventory];
-          if (offers.length === 0) {
-            await uiAlert({
-              title: 'Bluecap Knockers',
-              message: adventureNpcDialogueMessage(
-                'Bluecap Knockers',
-                'Our sacks are empty, traveler. Come back another day and perhaps we will have fresh curiosities to barter.',
-                { subtitle: 'Wandering Traders' },
-              ),
-            });
-            gState.log.unshift('Bluecap Knockers have nothing left to trade.');
-            setGame(structuredClone(gState));
-            return;
-          }
-          await uiAlert({
-            title: 'Bluecap Knockers',
-            message: adventureNpcDialogueMessage(
-              'Bluecap Knockers',
-              'Ho there, traveler. We carry a few hard-won curiosities. Show us one of your prepared spells and we might strike a bargain.',
-              { subtitle: 'Wandering Traders' },
-            ),
-          });
-          const equipped = [...(gState.handSpells[1] ?? [])];
-          if (equipped.length === 0) {
-            gState.log.unshift('Bluecap Knockers require an equipped spell in trade.');
-            setGame(structuredClone(gState));
-            return;
-          }
-          let offerName = offers[0]!;
-          if (offers.length > 1) {
-            const pickedOffer = await uiSelectOneForPid<string>(1, {
-              title: 'Bluecap Knockers',
-              message: formatTileText(gState, 'Choose what the Knockers will offer.'),
-              options: offers.map((name, index) => ({
-                label: `${name} ${offers.filter((entry) => entry === name).length > 1 ? `#${index + 1}` : ''}`.trim(),
-                value: `${name}::${index}`,
-              })),
-              allowCancel: true,
-              cancelLabel: 'Cancel',
-            });
-            if (pickedOffer == null) {
-              gState.log.unshift('Trade cancelled.');
-              setGame(structuredClone(gState));
-              return;
-            }
-            offerName = pickedOffer.split('::')[0] ?? offerName;
-          }
-          let tradeCard = equipped[0]!;
-          if (equipped.length > 1) {
-            const pickedTradeId = await uiSelectOneForPid<string>(1, {
-              title: 'Bluecap Knockers',
-              message: formatTileText(gState, 'Choose which equipped spell to trade away.'),
-              options: equipped.map((card) => ({
-                label: card.name,
-                value: card.id,
-              })),
-              allowCancel: true,
-              cancelLabel: 'Cancel',
-            });
-            if (pickedTradeId == null) {
-              gState.log.unshift('Trade cancelled.');
-              setGame(structuredClone(gState));
-              return;
-            }
-            const found = equipped.find((card) => card.id === pickedTradeId);
-            if (!found) {
-              gState.log.unshift('That equipped spell is no longer available.');
-              setGame(structuredClone(gState));
-              return;
-            }
-            tradeCard = found;
-          }
-          const receivedTemplate = getCardTemplateByName(offerName);
-          if (!receivedTemplate || receivedTemplate.kind === 'Site') {
-            gState.log.unshift(`Bluecap Knockers cannot trade ${offerName} right now.`);
-            setGame(structuredClone(gState));
-            return;
-          }
-          const confirm = await uiConfirm({
-            title: 'Bluecap Knockers',
-            message: adventureNpcDialogueMessage(
-              'Bluecap Knockers',
-              `Trade ${tradeCard.name} for ${offerName}?`,
-              { subtitle: 'Wandering Traders' },
-            ),
-            confirmLabel: 'Trade',
-            cancelLabel: 'Cancel',
-          });
-          if (!confirm) {
-            gState.log.unshift('Trade cancelled.');
-            setGame(structuredClone(gState));
-            return;
-          }
-          const liveHand = gState.handSpells[1] ?? (gState.handSpells[1] = []);
-          const tradeIdx = liveHand.findIndex((card) => card.id === tradeCard.id);
-          if (tradeIdx < 0) {
-            gState.log.unshift('That equipped spell is no longer available.');
-            setGame(structuredClone(gState));
-            return;
-          }
-          const offerIdx = story.bluecapKnockers.inventory.findIndex((name) => name === offerName);
-          if (offerIdx < 0) {
-            gState.log.unshift('The Knockers have already traded that card away.');
-            setGame(structuredClone(gState));
-            return;
-          }
-          const [removed] = liveHand.splice(tradeIdx, 1);
-          liveHand.push(newCardInstance(receivedTemplate));
-          story.bluecapKnockers.inventory.splice(offerIdx, 1);
-          story.bluecapKnockers.inventory.push(removed.name);
-          gState.log.unshift(`[Adventure] Bluecap Knockers trade ${offerName} for ${removed.name}.`);
+          await runHuntVoidLordApprenticeWizardDialogue(gState);
           setGame(structuredClone(gState));
         })();
       },
     });
   }
 
-  if (activeSeatOccupiesNpcSite && /^Sirian Templar$/i.test(u.name ?? '') && adventureNpcDisposition(u) === 'friendly') {
+  if (activeSeatOccupiesNpcSite && /^Grandmaster Wizard$/i.test(u.name ?? '') && adventureNpcDisposition(u) !== 'hostile') {
+    acts.push({
+      label: 'Axela — Speak',
+      title: 'Speak with Axela about Max\'s findings and the void specimens you carry.',
+      onClick: () => {
+        void (async () => {
+          const gState = game!;
+          await runHuntVoidLordGrandmasterWizardDialogue(gState);
+          setGame(structuredClone(gState));
+        })();
+      },
+    });
+  }
+
+  const merchantConfig =
+    activeSeatOccupiesNpcSite
+      ? huntVoidLordMerchantConfigForUnitName(u.name ?? '')
+      : null;
+  const genericMerchantAvailable =
+    activeSeatOccupiesNpcSite &&
+    adventureNpcDisposition(u) !== 'hostile' &&
+    Array.isArray((u as any)._adventureMerchantWares);
+
+  if (merchantConfig) {
+    acts.push({
+      label: `${merchantConfig.unitName} — Trade`,
+      title: 'Trade equipped or spellbook cards as currency for one of the merchant wares.',
+      onClick: () => {
+        void (async () => {
+          const gState = game!;
+          await runHuntVoidLordMerchantTrade(gState, u, merchantConfig);
+          const latest = (getLatestGameState?.() ?? gState) as Game;
+          setGame(structuredClone(latest));
+        })();
+      },
+    });
+  } else if (genericMerchantAvailable) {
+    acts.push({
+      label: `${u.name} — Trade`,
+      title: 'Trade equipped or spellbook cards as currency for one of this merchant’s wares.',
+      onClick: () => {
+        void (async () => {
+          const gState = game!;
+          await runGenericAdventureMerchantTrade(gState, u);
+          const latest = (getLatestGameState?.() ?? gState) as Game;
+          setGame(structuredClone(latest));
+        })();
+      },
+    });
+  }
+
+  if (activeSeatOccupiesNpcSite && /^Sirian Templar$/i.test(u.name ?? '') && adventureNpcDisposition(u) !== 'hostile') {
     acts.push({
       label: 'Sirian Templar — Speak',
       title: 'Speak with the Sirian Templars about the undead and their missing manuscript.',
@@ -54570,7 +56354,15 @@ const buildAvatarActions = (pidFor: PlayerId) => {
           const adv = (gState as any)._adventure as AdventureRuntime | undefined;
           const story = adv ? ensureHuntVoidLordStoryRuntime(adv) : null;
           if (!story?.templarsFriendly) {
-            gState.log.unshift('The Sirian Templars do not trust you yet.');
+            await uiAlert({
+              title: 'Sirian Templar',
+              message: adventureNpcDialogueMessage(
+                'Sirian Templar',
+                'We stand watch over this holy ground. If undead are stirring elsewhere in the realm, destroy them and bring us word of what you found.',
+                { subtitle: 'Holy Ground Guardian' },
+              ),
+            });
+            gState.log.unshift('[Adventure] The Sirian Templars keep a guarded watch over the Holy Ground.');
             setGame(structuredClone(gState));
             return;
           }
@@ -54578,7 +56370,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
             title: 'Sirian Templar',
             message: adventureNpcDialogueMessage(
               'Sirian Templar',
-              'You have done the Holy Ground a service. The undead that rose from the grave will not be forgotten.',
+              'You have done the Holy Ground a service. Should more undead rise elsewhere in the realm, destroy them and report back to us.',
               { subtitle: 'Holy Ground Guardian' },
             ),
           });
@@ -62287,6 +64079,26 @@ const buildAvatarActions = (pidFor: PlayerId) => {
   const carrierSummaries = carriersForPlayer(game, current);
   const chatLogEntries = ENABLE_CHAT_EMOTES ? getChatLog(game) : [];
   const sharedNotepadEntries = getSharedNotepadLog(game);
+  const adventureActive = Boolean((game as any)?._adventure?.enabled);
+  const adventureRuntime: AdventureRuntime | undefined = (game as any)?._adventure;
+  const adventureDayStatus = adventureActive
+    ? describeAdventureCampaignDay(
+        adventureRuntime?.campaign?.day ?? 1,
+        adventureRuntime?.campaign?.maxDays ?? adventureRuntime?.scenario?.campaign?.maxDays ?? null,
+      )
+    : null;
+  const adventureQuestEntries = adventureActive ? buildAdventureQuestTrackerEntries(game, adventureDayStatus) : [];
+  const sharedNotepadHeading = adventureActive ? 'Adventure Notes' : 'Shared Notepad';
+  const sharedNotepadExportHeading = adventureActive ? 'Adventure Notes' : 'Shared Bug Notes';
+  const sharedNotepadEmptyText = adventureActive ? 'No adventure notes recorded yet.' : 'No shared bug notes recorded yet.';
+  const sharedNotepadPlaceholder = adventureActive
+    ? 'Record a clue, route, quest lead, or reminder...'
+    : 'Record a bug, reproduction step, or rules issue...';
+  const sharedNotepadCopySuccess = adventureActive ? 'Adventure notes copied to clipboard.' : 'Shared notes copied to clipboard.';
+  const sharedNotepadManualCopyTitle = adventureActive ? 'Adventure Notes' : 'Shared Bug Notes';
+  const sharedNotepadIntroText = adventureActive
+    ? 'Track your current objectives here and keep notes on clues, routes, or discoveries.'
+    : 'Record bugs or reproduction steps during play. Everyone in the match sees the same shared log.';
   const activeAvatarEmotes: Partial<Record<PlayerId, string>> = (() => {
     if (!ENABLE_CHAT_EMOTES) return {};
     const active = getActiveAvatarEmotes(game);
@@ -62773,8 +64585,8 @@ const buildAvatarActions = (pidFor: PlayerId) => {
               .join('\n');
             return `[${formatSharedNotepadTimestamp(entry.at)}] P${entry.pid}: ${body}`;
           })
-      : ['No shared bug notes recorded.'];
-    return ['Shared Bug Notes', ...lines].join('\n\n');
+      : [adventureActive ? 'No adventure notes recorded.' : 'No shared bug notes recorded.'];
+    return [sharedNotepadExportHeading, ...lines].join('\n\n');
   })();
 
   const submitSharedNotepadNote = () => {
@@ -62812,14 +64624,14 @@ const buildAvatarActions = (pidFor: PlayerId) => {
     try {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(text);
-        setSharedNotepadNotice('Shared notes copied to clipboard.');
+        setSharedNotepadNotice(sharedNotepadCopySuccess);
         return;
       }
     } catch {
       // fall through to prompt fallback
     }
     await uiPrompt({
-      title: 'Shared Bug Notes',
+      title: sharedNotepadManualCopyTitle,
       message: 'Clipboard is unavailable. Copy these notes manually.',
       defaultValue: text,
       allowEmpty: true,
@@ -62908,7 +64720,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
     >
       {sharedNotepadEntries.length === 0 ? (
         <div style={{ fontSize: 11, color: '#9fb0c2' }}>
-          No shared bug notes recorded yet.
+          {sharedNotepadEmptyText}
         </div>
       ) : sharedNotepadEntries.map((entry) => (
         <div
@@ -62945,7 +64757,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
           e.preventDefault();
           submitSharedNotepadNote();
         }}
-        placeholder="Record a bug, reproduction step, or rules issue..."
+        placeholder={sharedNotepadPlaceholder}
         disabled={!canEditSharedNotepad}
         rows={compact ? 3 : 4}
         style={{
@@ -62987,6 +64799,106 @@ const buildAvatarActions = (pidFor: PlayerId) => {
       )}
     </div>
   );
+
+  const renderAdventureQuestTracker = (compact = false) => {
+    const statusStyles: Record<AdventureQuestTrackerStatus, React.CSSProperties> = {
+      active: {
+        background: 'rgba(59,130,246,0.18)',
+        color: '#bfdbfe',
+        borderColor: 'rgba(96,165,250,0.35)',
+      },
+      urgent: {
+        background: 'rgba(245,158,11,0.18)',
+        color: '#fde68a',
+        borderColor: 'rgba(245,158,11,0.35)',
+      },
+      complete: {
+        background: 'rgba(34,197,94,0.18)',
+        color: '#bbf7d0',
+        borderColor: 'rgba(74,222,128,0.35)',
+      },
+      info: {
+        background: 'rgba(148,163,184,0.16)',
+        color: '#d8e3f2',
+        borderColor: 'rgba(148,163,184,0.28)',
+      },
+    };
+    const questListMaxHeight = compact ? 'min(20dvh, 180px)' : 'min(32dvh, 320px)';
+    const notesListMaxHeight = compact ? 'min(18dvh, 150px)' : 'min(24dvh, 220px)';
+
+    return (
+      <div style={{ display: 'grid', gap: compact ? 8 : 10 }}>
+        <div style={{ display: 'grid', gap: 4 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, color: '#d9e5f8' }}>Active Quest Tracker</div>
+          <div style={{ fontSize: 11, color: '#9fb0c2' }}>
+            Review current objectives, then keep your own running notes below.
+          </div>
+        </div>
+        <div
+          style={{
+            display: 'grid',
+            gap: 8,
+            minHeight: 70,
+            maxHeight: questListMaxHeight,
+            overflowY: 'auto',
+            padding: compact ? '8px 10px' : '10px 12px',
+            borderRadius: 10,
+            border: '1px solid #263349',
+            background: 'rgba(9,14,22,0.88)',
+          }}
+        >
+          {adventureQuestEntries.length === 0 ? (
+            <div style={{ fontSize: 12, color: '#9fb0c2' }}>
+              No active quests are currently being tracked for this scenario.
+            </div>
+          ) : adventureQuestEntries.map((entry) => {
+            const badgeStyle = statusStyles[entry.status];
+            return (
+              <div
+                key={entry.id}
+                style={{
+                  display: 'grid',
+                  gap: 6,
+                  paddingBottom: 10,
+                  borderBottom: '1px solid rgba(71,85,105,0.3)',
+                }}
+              >
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <strong style={{ color: '#e5eefc', fontSize: 13 }}>{entry.title}</strong>
+                  <span
+                    style={{
+                      ...badgeStyle,
+                      padding: '2px 8px',
+                      borderRadius: 999,
+                      border: '1px solid',
+                      fontSize: 10,
+                      fontWeight: 700,
+                      letterSpacing: 0.3,
+                      textTransform: 'uppercase',
+                    }}
+                  >
+                    {entry.status}
+                  </span>
+                  {entry.progress && (
+                    <span style={{ fontSize: 11, color: '#9fb0c2', marginLeft: 'auto' }}>{entry.progress}</span>
+                  )}
+                </div>
+                <div style={{ fontSize: 12, color: '#dce7f8', lineHeight: 1.45 }}>{entry.summary}</div>
+                {entry.detail && (
+                  <div style={{ fontSize: 11, color: '#9fb0c2', lineHeight: 1.5 }}>{entry.detail}</div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        <div style={{ display: 'grid', gap: 8 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, color: '#d9e5f8' }}>{sharedNotepadHeading}</div>
+          {renderSharedNotepadList(notesListMaxHeight)}
+          {renderSharedNotepadComposer(compact)}
+        </div>
+      </div>
+    );
+  };
 
   const onCellClick = async (x: number, y: number, opts?: { allowRemoteIntent?: boolean } & PendingMoveTargetSelection) => {
     if (gmEnabled) {
@@ -63089,10 +65001,28 @@ const buildAvatarActions = (pidFor: PlayerId) => {
       const attackPossible =
         !forceAbstain &&
         pendingMoveAttackPossible(game, pendingMove.pending.pid, pendingMove.unit, destination, battleFocus);
+      const adventurePendingMove = Boolean((game as any)?._adventure?.enabled);
+      const hoveredDestinations = pendingMoveDestinationsAt(pendingMove, x, y);
+      const hoveredRegions = new Set<Region>(hoveredDestinations.map((entry) => entry.region));
+      const hasRegionChoices = hoveredRegions.size > 1;
+      const implicitAdventureMoveClick =
+        adventurePendingMove &&
+        !opts?.pendingMoveIntent &&
+        !opts?.pendingMoveTargetUnitId &&
+        !opts?.pendingMoveRegion;
+      if (
+        implicitAdventureMoveClick &&
+        !opts?.pendingMoveTileSelected &&
+        (attackPossible || hasRegionChoices)
+      ) {
+        refresh();
+        return;
+      }
       const skipAttack =
         forceAbstain ||
         !attackPossible ||
-        opts?.pendingMoveIntent === 'abstain';
+        opts?.pendingMoveIntent === 'abstain' ||
+        implicitAdventureMoveClick;
       const quickAttack = opts?.pendingMoveIntent === 'attack';
       await resolveMoveAndAttack(
         game,
@@ -63506,6 +65436,20 @@ const buildAvatarActions = (pidFor: PlayerId) => {
         return;
       }
       if (adventureActive && target.kind === 'avatar') {
+        const actions = targetActions(target);
+        const moveIndex = actions.findIndex((entry) => /^move\s*\+\s*attack$/i.test(String(entry.label ?? '').trim()));
+        if (moveIndex >= 0) {
+          const moveAction = actions[moveIndex];
+          if (moveAction && !moveAction.disabled) {
+            if (mpSession?.role === 'join') {
+              sendMpIntent({ type: 'menuAction', menu: targetMenuRef(target), index: moveIndex });
+            } else {
+              moveAction.onClick();
+            }
+            setMenu(null);
+            return;
+          }
+        }
         handleOpenMenu(target);
         return;
       }
@@ -63553,21 +65497,26 @@ const buildAvatarActions = (pidFor: PlayerId) => {
         handleOpenMenu(target);
         return;
       }
-      const choice = await uiSelectOne<'confirm' | 'menu'>({
-        title: 'Confirm Action',
-        message: formatTileText(game, `${targetName(target)}: ${action.label}`),
-        options: [
-          { label: formatTileText(game, `Use ${action.label}`), value: 'confirm' },
-          { label: 'Open Full Actions', value: 'menu' },
-        ],
-        allowCancel: true,
-        cancelLabel: 'Cancel',
-      });
-      if (choice === 'menu') {
-        handleOpenMenu(target);
-        return;
+      const adventureDirectAction =
+        adventureActive &&
+        (target.kind === 'site' || target.kind === 'artifact');
+      if (!adventureDirectAction) {
+        const choice = await uiSelectOne<'confirm' | 'menu'>({
+          title: 'Confirm Action',
+          message: formatTileText(game, `${targetName(target)}: ${action.label}`),
+          options: [
+            { label: formatTileText(game, `Use ${action.label}`), value: 'confirm' },
+            { label: 'Open Full Actions', value: 'menu' },
+          ],
+          allowCancel: true,
+          cancelLabel: 'Cancel',
+        });
+        if (choice === 'menu') {
+          handleOpenMenu(target);
+          return;
+        }
+        if (choice !== 'confirm') return;
       }
-      if (choice !== 'confirm') return;
       const tutorialActionDenied = !!tutorialState && !tutorialMenuActionAllowed(game, String(action.label));
       if (tutorialActionDenied) {
         tutorialBlockAndRefresh('Use the highlighted action for this lesson step.');
@@ -65199,20 +67148,21 @@ const buildAvatarActions = (pidFor: PlayerId) => {
       )
     }
     if (overlayView === 'notepad') {
+      const notepadTitle = adventureActive ? 'Active Quest Tracker' : sharedNotepadHeading;
       return (
-        <div style={{ ...shell, maxWidth: 'min(720px, 100%)' }}>
+        <div style={{ ...shell, maxWidth: adventureActive ? 'min(820px, 100%)' : 'min(720px, 100%)' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-            <div style={{ fontSize: 18, fontWeight: 600, color: '#cde2ff' }}>Shared Notepad</div>
+            <div style={{ fontSize: 18, fontWeight: 600, color: '#cde2ff' }}>{notepadTitle}</div>
             <button className="btn" onClick={closeOverlay}>Close</button>
           </div>
         <div style={{ fontSize: 12, color: '#9fb0c2' }}>
-          Record bugs or reproduction steps during play. Everyone in the match sees the same shared log.
+          {sharedNotepadIntroText}
         </div>
         {renderAppealPanel()}
         <div style={{ flex: 1, minHeight: 0 }}>
-          {renderSharedNotepadList('100%')}
+          {adventureActive ? renderAdventureQuestTracker(false) : renderSharedNotepadList('100%')}
         </div>
-        {renderSharedNotepadComposer()}
+        {!adventureActive && renderSharedNotepadComposer()}
         </div>
       )
     }
@@ -65291,6 +67241,81 @@ const buildAvatarActions = (pidFor: PlayerId) => {
                 Disable
               </button>
             </div>
+            </div>
+            <div style={{ display: 'grid', gap: 8 }}>
+              <div style={{ fontSize: 12, color: '#9fb0c2' }}>Card Art Pack</div>
+              <div
+                style={{
+                  display: 'grid',
+                  gap: 10,
+                  padding: 12,
+                  borderRadius: 12,
+                  border: '1px solid #2a3545',
+                  background: 'rgba(10,16,24,0.78)',
+                }}
+              >
+                <div style={{ fontSize: 12, color: '#dbe9ff', lineHeight: 1.45 }}>
+                  {!nativeArtPackState.supported
+                    ? 'Downloaded card art is only available inside the iOS and Android app builds.'
+                    : !nativeArtPackState.cdnConfigured
+                      ? 'This build is missing the remote art CDN configuration, so downloads are unavailable.'
+                      : nativeArtPackState.installed
+                        ? `Downloaded art is installed locally for ${nativeArtPackState.manifest?.fileCount?.toLocaleString?.() ?? 0} images (${formatByteCountCompact(nativeArtPackState.manifest?.totalBytes ?? 0)}).`
+                        : nativeArtPackState.manifest
+                          ? `The app is currently streaming ${nativeArtPackState.manifest.fileCount.toLocaleString()} card images from the CDN. Download ${formatByteCountCompact(nativeArtPackState.manifest.totalBytes)} for local offline use.`
+                          : 'Loading the downloadable card-art manifest...'}
+                </div>
+                {nativeArtPackState.progress ? (
+                  <div style={{ fontSize: 11, color: '#9fb0c2', lineHeight: 1.35 }}>
+                    {nativeArtPackState.busy === 'downloading' ? 'Downloading' : 'Processing'}{' '}
+                    {nativeArtPackState.progress.completed.toLocaleString()} / {nativeArtPackState.progress.total.toLocaleString()}
+                    {' '}files
+                    {' '}• {formatByteCountCompact(nativeArtPackState.progress.bytesDownloaded)} / {formatByteCountCompact(nativeArtPackState.progress.totalBytes)}
+                    {nativeArtPackState.progress.currentPath
+                      ? ` • ${nativeArtPackState.progress.currentPath.split('/').pop()}`
+                      : ''}
+                  </div>
+                ) : null}
+                {nativeArtPackState.notice ? (
+                  <div style={{ fontSize: 11, color: '#c7f9cc', lineHeight: 1.35 }}>
+                    {nativeArtPackState.notice}
+                  </div>
+                ) : null}
+                {nativeArtPackState.error ? (
+                  <div style={{ fontSize: 11, color: '#fca5a5', lineHeight: 1.35 }}>
+                    {nativeArtPackState.error}
+                  </div>
+                ) : null}
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                  <button
+                    className="btn"
+                    disabled={
+                      !nativeArtPackState.supported ||
+                      !nativeArtPackState.cdnConfigured ||
+                      !nativeArtPackState.manifest ||
+                      nativeArtPackState.busy !== 'idle'
+                    }
+                    onClick={() => { void handleDownloadNativeArtPack() }}
+                  >
+                    {nativeArtPackState.updateAvailable
+                      ? 'Update Art Pack'
+                      : nativeArtPackState.installed
+                        ? 'Redownload Art Pack'
+                        : 'Download Art Pack'}
+                  </button>
+                  <button
+                    className="btn"
+                    disabled={
+                      !nativeArtPackState.supported ||
+                      !nativeArtPackState.installed ||
+                      nativeArtPackState.busy !== 'idle'
+                    }
+                    onClick={() => { void handleRemoveNativeArtPack() }}
+                  >
+                    Remove Downloaded Art
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -65511,14 +67536,6 @@ const buildAvatarActions = (pidFor: PlayerId) => {
   const isMulliganPhase = !game.soloMode && game.phase === 'Mulligan'
   const mulliganActive = !game.soloMode && !!(game as any)._pendingMulligan
   const isStartPhase = !game.soloMode && game.phase === 'Start'
-  const adventureActive = Boolean((game as any)?._adventure?.enabled)
-  const adventureRuntime: AdventureRuntime | undefined = (game as any)?._adventure;
-  const adventureDayStatus = adventureActive
-    ? describeAdventureCampaignDay(
-        adventureRuntime?.campaign?.day ?? 1,
-        adventureRuntime?.campaign?.maxDays ?? adventureRuntime?.scenario?.campaign?.maxDays ?? null,
-      )
-    : null;
   const adventureSeatTrackerLabel =
     adventureActive &&
     current === 1 &&
@@ -65848,7 +67865,9 @@ const buildAvatarActions = (pidFor: PlayerId) => {
                 style={{ ...hudButtonBase, ...(overlayView === 'notepad' ? hudButtonActive : null) }}
                 onClick={() => toggleOverlay('notepad')}
               >
-                {overlayView === 'notepad' ? 'Close Notepad' : 'Notepad'}
+                {overlayView === 'notepad'
+                  ? (adventureActive ? 'Close Quests' : 'Close Notepad')
+                  : (adventureActive ? 'Active Quests' : 'Notepad')}
               </button>
               <button
                 className="btn"
@@ -65886,7 +67905,9 @@ const buildAvatarActions = (pidFor: PlayerId) => {
                 style={{ ...hudButtonBase, ...(overlayView === 'notepad' ? hudButtonActive : null) }}
                 onClick={() => toggleOverlay('notepad')}
               >
-                {overlayView === 'notepad' ? 'Close Notepad' : 'Notepad'}
+                {overlayView === 'notepad'
+                  ? (adventureActive ? 'Close Quests' : 'Close Notepad')
+                  : (adventureActive ? 'Active Quests' : 'Notepad')}
               </button>
               {ENABLE_CHAT_EMOTES && (
                 <button
@@ -66393,6 +68414,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
     title: action.title as string | undefined,
     onClick: () => executeMenuAction(action),
   }));
+  const desktopMenuInspectorImageSrcs = buildAssetFallbacks(menuInspector?.image ?? undefined);
   const handInspectorData = (() => {
     if (!handInspectorCard) return null;
     const template = getCardTemplateByName(handInspectorCard.name) ?? handInspectorCard;
@@ -66612,6 +68634,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
   };
   const portraitP1Stats = portraitAvatarStats(1);
   const portraitP2Stats = portraitAvatarStats(2);
+  const boardSecondaryInspectEnabled = !isPortraitLayout;
   const portraitStatPill: React.CSSProperties = {
     display: 'inline-flex',
     alignItems: 'center',
@@ -66692,6 +68715,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
 		            auraPowerDelta={auraPowerDelta}
 	            onOpenMenu={handleOpenMenu}
 	            onPrimaryAction={handlePrimaryBoardAction}
+	            secondaryInspectEnabled={boardSecondaryInspectEnabled}
 	            avatarEmotes={activeAvatarEmotes}
 	            adventureViewportMode={adventureViewportMode}
 	            onAdventureViewportModeChange={setAdventureViewportMode}
@@ -66791,13 +68815,19 @@ const buildAvatarActions = (pidFor: PlayerId) => {
   );
   const portraitNotepadDrawer = (
     <div style={{ display: 'grid', gap: 8 }}>
-      <div style={{ fontSize: 13, fontWeight: 700, color: '#d9e5f8' }}>Shared Notepad</div>
-      <div style={{ fontSize: 11, color: '#9fb0c2' }}>
-        Record bugs or reproduction steps and copy the shared notes whenever needed.
-      </div>
-      {renderAppealPanel(true)}
-      {renderSharedNotepadList('min(24dvh, 220px)')}
-      {renderSharedNotepadComposer(true)}
+      {adventureActive ? (
+        renderAdventureQuestTracker(true)
+      ) : (
+        <>
+          <div style={{ fontSize: 13, fontWeight: 700, color: '#d9e5f8' }}>{sharedNotepadHeading}</div>
+          <div style={{ fontSize: 11, color: '#9fb0c2' }}>
+            {sharedNotepadIntroText}
+          </div>
+          {renderAppealPanel(true)}
+          {renderSharedNotepadList('min(24dvh, 220px)')}
+          {renderSharedNotepadComposer(true)}
+        </>
+      )}
     </div>
   );
   const portraitTabOptionStyle = (active: boolean): React.CSSProperties => ({
@@ -67070,7 +69100,11 @@ const buildAvatarActions = (pidFor: PlayerId) => {
     { id: 'views', label: 'Views', content: portraitViewsDrawer },
     { id: 'chat', label: inGameChatAttention ? `Chat (${inGameChatUnread})` : 'Chat', content: portraitChatDrawer },
     { id: 'log', label: 'Log', content: portraitLogDrawer },
-    { id: 'notes', label: `Notes (${sharedNotepadEntries.length})`, content: portraitNotepadDrawer },
+    {
+      id: 'notes',
+      label: adventureActive ? `Quests (${adventureQuestEntries.length})` : `Notes (${sharedNotepadEntries.length})`,
+      content: portraitNotepadDrawer,
+    },
     { id: 'settings', label: 'Settings', content: portraitSettingsDrawer },
   ];
   const portraitInspector = menu && menuInspector ? (
@@ -67126,6 +69160,131 @@ const buildAvatarActions = (pidFor: PlayerId) => {
           actions={handInspectorActions}
           onClose={() => setHandInspectorCard(null)}
         />
+      </div>
+    </div>
+  ) : null;
+  const desktopMenuInspectorPanel = !isPortraitLayout && menu && menuInspector ? (
+    <div
+      style={{
+        position: 'fixed',
+        right: 14,
+        bottom: Math.max(14, persistentHandSafeInset + 14),
+        zIndex: 6200,
+        width: 'min(390px, calc(100vw - 28px))',
+        pointerEvents: 'none',
+      }}
+    >
+      <div
+        style={{
+          pointerEvents: 'auto',
+          display: 'grid',
+          gap: 10,
+          maxHeight: 'min(76vh, calc(100vh - 120px))',
+          overflow: 'hidden',
+          borderRadius: 14,
+          border: '1px solid #233143',
+          background: 'linear-gradient(180deg, rgba(12,17,24,0.98) 0%, rgba(8,12,18,0.98) 100%)',
+          boxShadow: '0 18px 32px rgba(0,0,0,0.46)',
+          padding: 14,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
+          <div style={{ display: 'grid', gap: 4, minWidth: 0 }}>
+            <div style={{ fontSize: 15, fontWeight: 800, color: '#e5eefc' }}>
+              {menuInspector.title}
+            </div>
+            {menuInspector.subtitle && (
+              <div style={{ fontSize: 11, color: '#9fb0c2', lineHeight: 1.35 }}>
+                {menuInspector.subtitle}
+              </div>
+            )}
+          </div>
+          <button className="btn" onClick={() => setMenu(null)} style={{ minWidth: 0, padding: '4px 8px', fontSize: 11 }}>
+            Close
+          </button>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: desktopMenuInspectorImageSrcs.length > 0 ? '96px minmax(0, 1fr)' : '1fr', gap: 12, minWidth: 0 }}>
+          {desktopMenuInspectorImageSrcs.length > 0 && (
+            <div
+              style={{
+                width: 96,
+                minWidth: 96,
+                aspectRatio: '240 / 335',
+                borderRadius: 12,
+                overflow: 'hidden',
+                border: '1px solid rgba(66, 82, 108, 0.9)',
+                background: '#111827',
+                boxShadow: '0 8px 18px rgba(0,0,0,0.35)',
+              }}
+            >
+              <img
+                src={desktopMenuInspectorImageSrcs[0]}
+                data-fallbacks={desktopMenuInspectorImageSrcs.slice(1).join('|')}
+                alt={`${menuInspector.title} art`}
+                onError={advanceImageFallback}
+                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+              />
+            </div>
+          )}
+          <div style={{ display: 'grid', gap: 8, minWidth: 0, alignContent: 'start' }}>
+            {(menuInspector.costText || menuInspector.thresholdText) && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {menuInspector.costText && (
+                  <span className="badge">{`Cost ${menuInspector.costText}`}</span>
+                )}
+                {menuInspector.thresholdText && (
+                  <span className="badge">{menuInspector.thresholdText}</span>
+                )}
+              </div>
+            )}
+            {menuInspector.keywords.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {menuInspector.keywords.map((keyword) => (
+                  <span key={`${menuInspector.title}-${keyword}`} className="badge">
+                    {keyword}
+                  </span>
+                ))}
+              </div>
+            )}
+            <div
+              style={{
+                fontSize: 12,
+                color: '#c7d4e6',
+                lineHeight: 1.45,
+                whiteSpace: 'pre-wrap',
+                overflowY: 'auto',
+                maxHeight: desktopMenuInspectorImageSrcs.length > 0 ? 200 : 140,
+                paddingRight: 4,
+              }}
+            >
+              {menuInspector.rulesText?.trim() || 'No additional rules text.'}
+            </div>
+          </div>
+        </div>
+
+        <div style={{ display: 'grid', gap: 8, minHeight: 0 }}>
+          <div style={{ fontSize: 12, fontWeight: 700, color: '#d9e5f8' }}>Actions</div>
+          <div style={{ display: 'grid', gap: 6, overflowY: 'auto', paddingRight: 4 }}>
+            {inspectorActions.length > 0 ? inspectorActions.map((action) => {
+              const isEndTurnAction = /^end turn$/i.test(String(action.label).trim());
+              return (
+                <button
+                  key={action.id}
+                  className="btn"
+                  disabled={action.disabled}
+                  title={action.title}
+                  style={isEndTurnAction ? { ...hudButtonBase, ...hudButtonWarn, opacity: action.disabled ? 0.6 : 1 } : undefined}
+                  onClick={action.onClick}
+                >
+                  {action.label}
+                </button>
+              );
+            }) : (
+              <div style={{ fontSize: 12, color: '#9fb0c2' }}>No actions</div>
+            )}
+          </div>
+        </div>
       </div>
     </div>
   ) : null;
@@ -67354,6 +69513,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
 		                          auraPowerDelta={auraPowerDelta}
 	                          onOpenMenu={handleOpenMenu}
 	                          onPrimaryAction={handlePrimaryBoardAction}
+	                          secondaryInspectEnabled={boardSecondaryInspectEnabled}
 	                          avatarEmotes={activeAvatarEmotes}
 	                          adventureViewportMode={adventureViewportMode}
 	                          onAdventureViewportModeChange={setAdventureViewportMode}
@@ -67420,6 +69580,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
 		                          auraPowerDelta={auraPowerDelta}
 	                          onOpenMenu={handleOpenMenu}
 	                          onPrimaryAction={handlePrimaryBoardAction}
+	                          secondaryInspectEnabled={boardSecondaryInspectEnabled}
 	                          avatarEmotes={activeAvatarEmotes}
 	                          adventureViewportMode={adventureViewportMode}
 	                          onAdventureViewportModeChange={setAdventureViewportMode}
@@ -67485,58 +69646,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
           avatarVitals={persistentHandAvatarVitals}
         />
       )}
-      {!isPortraitLayout && menu && (
-        <div
-          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.55)', zIndex: 2700, display: 'grid', placeItems: 'center' }}
-          onClick={() => setMenu(null)}
-        >
-          <div
-            style={{
-              width: 'min(560px, 98%)',
-              background: '#0c1118',
-              border: '1px solid #233143',
-              borderRadius: 14,
-              padding: 22,
-              boxShadow: '0 16px 32px rgba(0,0,0,0.55)',
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-              <div className="title" style={{ marginBottom: 0 }}>
-                {menu.kind === 'avatar'
-                  ? formatTileText(game, game.avatars[menu.pid].name)
-                  : menu.kind === 'unit'
-                    ? formatTileText(game, menu.unit.name ?? 'Unit')
-                    : menu.kind === 'site'
-                      ? formatTileText(game, menu.site.name ?? 'Site')
-                      : formatTileText(game, menu.artifact.name ?? 'Artifact')}
-              </div>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                <button className="btn" onClick={() => setMenu(null)}>Close</button>
-              </div>
-            </div>
-            <div className="panel stack" style={{ gap: 8 }}>
-              <div className="title" style={{ marginBottom: 0 }}>Actions</div>
-              {menuActions.length > 0 ? menuActions.map((action, i) => {
-                const isEndTurnAction = /^end turn$/i.test(String(action.label).trim());
-                const actionDisabled = !!action.disabled;
-                return (
-                  <button
-                    key={`${String(action.label)}-${i}`}
-                    className="btn"
-                    disabled={actionDisabled}
-                    title={action.title as string | undefined}
-                    style={isEndTurnAction ? { ...hudButtonBase, ...hudButtonWarn, opacity: actionDisabled ? 0.6 : 1 } : undefined}
-                    onClick={() => executeMenuAction(action)}
-                  >
-                    {action.label}
-                  </button>
-                );
-              }) : <div style={{ color: '#9fb0c2' }}>No actions</div>}
-            </div>
-          </div>
-        </div>
-      )}
+      {desktopMenuInspectorPanel}
         {desktopHandInspector}
         {codexOpen && (
           <CodexModal
@@ -67558,7 +69668,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
               <div style={{ background: '#0b1116', color: '#e5eefc', border: '1px solid #2a3543', padding: 20, borderRadius: 12, minWidth: 360, maxWidth: 520 }}>
                 <h2 style={{ margin: '0 0 8px' }}>Victory</h2>
                 <img
-                  src={normalizeAssetSrc('/assets/Images/the_champion.png') ?? '/assets/Images/the_champion.png'}
+                  src={normalizeAssetSrc('/assets/the_champion.png') ?? '/assets/the_champion.png'}
                   alt="The Champion"
                   style={{ width: '100%', maxWidth: 260, borderRadius: 10, display: 'block', margin: '0 auto 10px' }}
                 />
@@ -67868,7 +69978,7 @@ function Landing({
         'avatarName' in precon && typeof precon.avatarName === 'string'
           ? precon.avatarName
           : '';
-      if (!findAdventureAvatarByName(avatars, next.avatarName) && suggestedAvatarName) {
+      if (suggestedAvatarName) {
         const suggested = findAdventureAvatarByName(avatars, suggestedAvatarName);
         if (suggested) next.avatarName = suggested.name;
       }
@@ -68964,8 +71074,8 @@ function Landing({
     if (!adventureRespawnTile) return 'Set a respawn tile in the realm editor.';
     for (const seat of adventureSeatSummaries) {
       if (!seat.avatar) return `Choose an Adventure avatar for Player ${seat.pid}.`;
-      if (seat.knownCount !== ADVENTURE_KNOWN_SIZE) {
-        return `Player ${seat.pid} Known Spells deck must contain exactly ${ADVENTURE_KNOWN_SIZE} cards.`;
+      if (!adventureKnownCountIsValid(seat.loadout.preconId, seat.knownCount)) {
+        return `Player ${seat.pid} Known Spells deck must contain ${adventureKnownCountRequirementText(seat.loadout.preconId)}.`;
       }
       for (const rarity of Object.keys(DEFAULT_ADVENTURE_RARITY_CAPS) as AdvRarity[]) {
         const cap = DEFAULT_ADVENTURE_RARITY_CAPS[rarity];
@@ -69728,38 +71838,26 @@ function Landing({
           <div className="title" style={{ fontSize: 16, margin: 0 }}>{`Player ${seat.pid}`}</div>
           <span className="badge">{selectedAvatar ? 'Ready' : 'Choose Loadout'}</span>
         </div>
-        <label className="small" style={{ display: 'grid', gap: 4 }}>
-          Adventure Archetype
-          <select
-            value={seat.loadout.preconId ?? ''}
-            onChange={(e) => {
-              const next = e.target.value as AdventurePreconName | '';
-              if (!next) {
-                updateAdventureSeatLoadout(seat.pid, (current) => ({ ...current, preconId: null }));
-                return;
-              }
-              applyAdventurePreconSelection(seat.pid, next as AdventurePreconName);
-            }}
-            style={{
-              background: 'rgba(247, 238, 224, 0.12)',
-              color: 'var(--zelda-ink)',
-              border: '1px solid rgba(149, 112, 78, 0.56)',
-              borderRadius: 6,
-              padding: '8px 10px',
-            }}
-          >
-            <option value="">Custom / Unchosen</option>
+        <div className="stack" style={{ gap: 6 }}>
+          <span className="badge">Adventure Precons</span>
+          <div className="rowwrap" style={{ gap: 8, flexWrap: 'wrap' }}>
             {adventurePreconNames.map((name) => (
-              <option key={`adventure-seat-${seat.pid}-${name}`} value={name}>
+              <button
+                key={`adventure-seat-${seat.pid}-${name}`}
+                className="btn"
+                onClick={() => applyAdventurePreconSelection(seat.pid, name)}
+                title={ADVENTURE_PRECONS[name]?.description}
+                style={{ opacity: seat.loadout.preconId === name ? 1 : 0.72 }}
+              >
                 {name}
-              </option>
+              </button>
             ))}
-          </select>
-        </label>
+          </div>
+        </div>
         <div style={{ color: 'var(--zelda-muted)', fontSize: 12, lineHeight: 1.35 }}>
           {seat.loadout.preconId
-            ? `${seat.loadout.preconId}: ${ADVENTURE_PRECONS[seat.loadout.preconId].description ?? 'Adventure archetype selected.'}`
-            : 'Choose an archetype or open the Adventure Deck Builder for a custom loadout.'}
+            ? `${seat.loadout.preconId}: ${ADVENTURE_PRECONS[seat.loadout.preconId]?.description ?? 'Adventure precon selected.'}`
+            : 'Choose a precon or open the Adventure Deck Builder for a custom loadout.'}
         </div>
         <div className="rowwrap" style={{ gap: 12, alignItems: 'center', justifyContent: 'space-between' }}>
           <div className="stack" style={{ gap: 6, alignItems: 'center' }}>
@@ -69806,7 +71904,7 @@ function Landing({
                 : 'Click the card slot to choose an Adventure avatar.'}
             </div>
             <div style={{ color: 'var(--zelda-muted)', fontSize: 12, lineHeight: 1.35 }}>
-              Known Spells: <strong>{seat.knownCount}</strong> / {ADVENTURE_KNOWN_SIZE} • Equipped: <strong>{seat.equippedCount}</strong> / {ADVENTURE_EQUIPPED_SIZE}
+              Known Spells: <strong>{seat.knownCount}</strong> / {adventureKnownCountDisplayTarget(seat.loadout.preconId, seat.knownCount)} • Equipped: <strong>{seat.equippedCount}</strong> / {ADVENTURE_EQUIPPED_SIZE}
             </div>
             <div style={{ color: 'var(--zelda-muted)', fontSize: 12, lineHeight: 1.35 }}>
               Selected loadout: {seat.archetypeName} • Avatar: {selectedAvatar?.name ?? 'Unchosen'}
@@ -71220,7 +73318,7 @@ function AdventureSummaryPanel({
                 Avatar: <strong>{seat.avatar?.name ?? 'Unchosen'}</strong>
               </div>
               <div style={{ fontSize: 12, color: '#9fb0c2' }}>
-                Known Spells: <strong>{seat.knownCount}</strong> / {ADVENTURE_KNOWN_SIZE} • Equipped: <strong>{seat.equippedCount}</strong> / {ADVENTURE_EQUIPPED_SIZE}
+                Known Spells: <strong>{seat.knownCount}</strong> / {adventureKnownCountDisplayTarget(seat.loadout.preconId, seat.knownCount)} • Equipped: <strong>{seat.equippedCount}</strong> / {ADVENTURE_EQUIPPED_SIZE}
               </div>
               <div className="rowwrap" style={{ gap: 6 }}>
                 {(['Ordinary', 'Exceptional', 'Elite', 'Unique'] as AdvRarity[]).map((rarity) => (
@@ -71380,6 +73478,53 @@ function AdventureEditorView({
         finalEncounter: false,
         card: structuredClone(card),
       });
+    });
+  };
+
+  const editAdventureStubCardList = async (
+    index: number,
+    mode: 'loot' | 'merchant',
+  ): Promise<void> => {
+    if (!selected || !selectedTile) return;
+    const target = selectedTile.cards[index];
+    if (!target) return;
+    const current =
+      mode === 'loot'
+        ? normalizeAdventureCardNameList(target.lootTable) ?? []
+        : normalizeAdventureCardNameList(target.merchantWares) ?? [];
+    const input = await uiPrompt({
+      title: mode === 'loot' ? `${target.name} — Loot Table` : `${target.name} — Merchant Wares`,
+      message:
+        mode === 'loot'
+          ? 'Enter one reward per line or comma-separated. You may use "Card Name x2". Loot currently supports spells, minions, artifacts, and auras.'
+          : 'Enter one ware per line or comma-separated. You may use "Card Name x2". Merchant wares may be spells, minions, artifacts, or auras.',
+      defaultValue: current.join('\n'),
+      placeholder: mode === 'loot' ? 'Divine Healing\nPoisonous Dagger' : 'Wings of Invention\nAll-terrain Vestments',
+      confirmLabel: 'Save',
+      cancelLabel: 'Cancel',
+      allowEmpty: true,
+    });
+    if (input == null) return;
+    const { names, missing, invalid } = resolveAdventureCardNameListInput(input, { mode });
+    if (missing.length > 0 || invalid.length > 0) {
+      const issues = [
+        missing.length > 0 ? `Missing cards: ${missing.join(', ')}` : '',
+        invalid.length > 0 ? `Unsupported cards: ${invalid.join(', ')}` : '',
+      ].filter(Boolean);
+      await uiAlert({
+        title: mode === 'loot' ? 'Invalid loot table' : 'Invalid merchant wares',
+        message: issues.join('\n'),
+      });
+      return;
+    }
+    updateTile(selected.x, selected.y, (tile) => {
+      const live = tile.cards[index];
+      if (!live) return;
+      if (mode === 'loot') {
+        live.lootTable = names.length > 0 ? [...names] : undefined;
+      } else {
+        live.merchantWares = names.length > 0 ? [...names] : undefined;
+      }
     });
   };
 
@@ -71572,6 +73717,16 @@ function AdventureEditorView({
                           {(card.rarity ?? '—')} • {(card.alignment ?? 'neutral')} • {card.faceDown ? 'face-down' : 'face-up'}
                         </span>
                       </div>
+                      {(card.lootTable?.length ?? 0) > 0 && (
+                        <div className="small" style={{ marginTop: 6, color: '#d7c58d' }}>
+                          Loot: {adventureCardNameListSummary(card.lootTable)}
+                        </div>
+                      )}
+                      {(card.merchantWares?.length ?? 0) > 0 && (
+                        <div className="small" style={{ marginTop: 4, color: '#7dd3fc' }}>
+                          Merchant Wares: {adventureCardNameListSummary(card.merchantWares)}
+                        </div>
+                      )}
                       <div className="rowwrap" style={{ gap: 6, marginTop: 6 }}>
                         <button className="btn" onClick={() => updateTile(selected.x, selected.y, tile => {
                           const target = tile.cards[idx];
@@ -71595,6 +73750,18 @@ function AdventureEditorView({
                         })}>
                           {card.finalEncounter ? 'Unmark Final' : 'Mark Final'}
                         </button>
+                        {card.kind === 'Unit' && (
+                          <>
+                            <button className="btn" onClick={() => { void editAdventureStubCardList(idx, 'loot'); }}>
+                              Edit Loot
+                            </button>
+                            {(card.alignment ?? 'neutral') !== 'hostile' && (
+                              <button className="btn" onClick={() => { void editAdventureStubCardList(idx, 'merchant'); }}>
+                                Edit Wares
+                              </button>
+                            )}
+                          </>
+                        )}
                         <button className="btn" style={{ background: '#4c1b1b', borderColor: '#6a2c2c' }} onClick={() => updateTile(selected.x, selected.y, tile => { tile.cards.splice(idx, 1); })}>
                           Delete
                         </button>
@@ -71831,6 +73998,18 @@ function AdventureDeckBuilderView({
     });
     return counts;
   }, [known]);
+  const knownCountTarget = useMemo(
+    () => adventureKnownCountDisplayTarget(selectedPrecon, known.length),
+    [known.length, selectedPrecon]
+  );
+  const shortKnownTarget = useMemo(
+    () => adventureShortPreconKnownSize(selectedPrecon),
+    [selectedPrecon]
+  );
+  const saveReady =
+    !!selectedAvatar &&
+    adventureKnownCountIsValid(selectedPrecon, known.length) &&
+    equipped.length === ADVENTURE_EQUIPPED_SIZE;
 
   const applyAdventurePrecon = useCallback((name: AdventurePreconName) => {
     const precon = ADVENTURE_PRECONS[name];
@@ -71844,11 +74023,11 @@ function AdventureDeckBuilderView({
       'avatarName' in precon && typeof precon.avatarName === 'string'
         ? precon.avatarName
         : '';
-    if (!findAdventureAvatarByName(avatars, selectedAvatarName) && suggestedAvatarName) {
+    if (suggestedAvatarName) {
       const suggested = findAdventureAvatarByName(avatars, suggestedAvatarName);
       if (suggested) setSelectedAvatarName(suggested.name);
     }
-  }, [avatars, cardPool, selectedAvatarName]);
+  }, [avatars, cardPool]);
 
   const addKnown = (card: Card) => {
     if (known.length >= ADVENTURE_KNOWN_SIZE) {
@@ -71890,8 +74069,8 @@ function AdventureDeckBuilderView({
       alert('Choose an Adventure avatar before saving this loadout.');
       return;
     }
-    if (known.length !== ADVENTURE_KNOWN_SIZE) {
-      alert(`Known Spells must contain exactly ${ADVENTURE_KNOWN_SIZE} cards.`);
+    if (!adventureKnownCountIsValid(selectedPrecon, known.length)) {
+      alert(`Known Spells must contain ${adventureKnownCountRequirementText(selectedPrecon)}.`);
       return;
     }
     if (equipped.length !== ADVENTURE_EQUIPPED_SIZE) {
@@ -71922,6 +74101,7 @@ function AdventureDeckBuilderView({
         <div style={{ fontSize: 13, color: '#9fb0c2' }}>
           Build two piles: <strong>{ADVENTURE_KNOWN_SIZE}</strong> Known Spells (rarity-limited) and
           <strong> {ADVENTURE_EQUIPPED_SIZE}</strong> Equipped Spells (your starting hand).
+          {shortKnownTarget != null ? ` ${selectedPrecon} currently launches with ${shortKnownTarget} Known Spells or a full ${ADVENTURE_KNOWN_SIZE}-card build.` : ''}
         </div>
         <div className="stack" style={{ gap: 6 }}>
           <span className="badge">Avatar</span>
@@ -71951,7 +74131,7 @@ function AdventureDeckBuilderView({
           </div>
         </div>
         <div className="stack" style={{ gap: 6 }}>
-          <span className="badge">Archetypes</span>
+          <span className="badge">Precons</span>
           <div className="rowwrap" style={{ gap: 8, flexWrap: 'wrap' }}>
             {adventurePrecons.map((name) => (
               <button
@@ -71966,12 +74146,12 @@ function AdventureDeckBuilderView({
             ))}
           </div>
           <div style={{ fontSize: 12, color: '#9fb0c2' }}>
-            Current archetype: <strong>{selectedPrecon ?? 'Custom'}</strong>
+            Current precon: <strong>{selectedPrecon ?? 'Custom'}</strong>
           </div>
         </div>
         <div className="rowwrap" style={{ gap: 12 }}>
           <TabButton id="browse" label="Card Library" />
-          <TabButton id="known" label={`Known Spells (${known.length}/${ADVENTURE_KNOWN_SIZE})`} />
+          <TabButton id="known" label={`Known Spells (${known.length}/${knownCountTarget})`} />
           <TabButton id="equipped" label={`Equipped (${equipped.length}/${ADVENTURE_EQUIPPED_SIZE})`} />
         </div>
         {tab === 'browse' && (
@@ -71980,9 +74160,9 @@ function AdventureDeckBuilderView({
               <button
                 className="btn"
                 onClick={handleSave}
-                disabled={!selectedAvatar || known.length !== ADVENTURE_KNOWN_SIZE || equipped.length !== ADVENTURE_EQUIPPED_SIZE}
+                disabled={!saveReady}
               >
-                Save Adventure Deck (Known {known.length}/{ADVENTURE_KNOWN_SIZE}, Equipped {equipped.length}/{ADVENTURE_EQUIPPED_SIZE})
+                Save Adventure Deck (Known {known.length}/{knownCountTarget}, Equipped {equipped.length}/{ADVENTURE_EQUIPPED_SIZE})
               </button>
               <button className="btn" onClick={clearAll}>Clear</button>
             </div>
@@ -72043,6 +74223,7 @@ function Board({
   auraPowerDelta,
   onOpenMenu,
   onPrimaryAction,
+  secondaryInspectEnabled = false,
   avatarEmotes,
   adventureViewportMode,
   onAdventureViewportModeChange,
@@ -72072,6 +74253,7 @@ function Board({
       | { kind: 'site'; pos: { x: number; y: number }; site: Site; anchor?: { x: number; y: number } }
       | { kind: 'artifact'; artifact: Artifact; anchor?: { x: number; y: number } }
   ) => void;
+  secondaryInspectEnabled?: boolean;
   avatarEmotes: Partial<Record<PlayerId, string>>;
   adventureViewportMode: AdventureViewportMode;
   onAdventureViewportModeChange: (mode: AdventureViewportMode) => void;
@@ -73159,6 +75341,9 @@ function Board({
   const boardHasPendingAction = stateHasPendingBoardAction(game)
   const pendingTargetOverlay = useMemo(() => buildPendingTargetOverlay(game), [game]);
   const pendingMoveData = useMemo(() => pendingMoveStateForGame(game), [game]);
+  const boardActionHint = secondaryInspectEnabled
+    ? 'Click act • Right-click menu'
+    : 'Tap act • Hold for menu';
   const pendingMoveSignature = pendingMoveData
     ? `${pendingMoveData.pending.pid}:${pendingMoveData.pending.unitId}`
     : null;
@@ -73284,25 +75469,28 @@ function Board({
       { x: hoveredPendingTile.x, y: hoveredPendingTile.y, region: hoveredPendingMoveDestination.region },
     );
   }, [pendingMoveData, hoveredPendingMoveDestination, hoveredPendingTile, game]);
-  const showPendingMoveIntentChoices = Boolean(hoveredPendingMoveDestination && hoveredPendingMoveAttackPossible);
+  const showPendingMoveMoveChoice = Boolean(hoveredPendingMoveDestination);
+  const showPendingMoveAttackChoice = Boolean(hoveredPendingMoveDestination && hoveredPendingMoveAttackPossible);
   const pendingMoveIntentAnchors = useMemo(() => {
-    if (!pendingHoverPoint || !showPendingMoveIntentChoices) return null;
+    if (!pendingHoverPoint || !showPendingMoveMoveChoice) return null;
     const clampX = (value: number) => Math.min(95, Math.max(5, value));
     const clampY = (value: number) => Math.min(95, Math.max(5, value));
     const sideOffset = Math.min(6, Math.max(3.1, 100 / Math.max(1, boardColumns) * 0.45));
     const verticalOffset = Math.min(4.4, Math.max(2.4, 100 / Math.max(1, boardRows) * 0.42));
     const centerY = pendingHoverPoint.y - verticalOffset;
     return {
-      abstain: {
-        x: clampX(pendingHoverPoint.x - sideOffset),
+      move: {
+        x: clampX(showPendingMoveAttackChoice ? pendingHoverPoint.x - sideOffset : pendingHoverPoint.x),
         y: clampY(centerY),
       },
-      attack: {
-        x: clampX(pendingHoverPoint.x + sideOffset),
-        y: clampY(centerY),
-      },
+      attack: showPendingMoveAttackChoice
+        ? {
+            x: clampX(pendingHoverPoint.x + sideOffset),
+            y: clampY(centerY),
+          }
+        : null,
     };
-  }, [boardColumns, boardRows, pendingHoverPoint, showPendingMoveIntentChoices]);
+  }, [boardColumns, boardRows, pendingHoverPoint, showPendingMoveMoveChoice, showPendingMoveAttackChoice]);
   const pendingMoveRegionIntentButtons = useMemo(() => {
     if (!pendingMoveData || !hoveredPendingTile || !hoveredPendingTileAllowed || !pendingHoverPoint) {
       return [] as Array<{
@@ -73361,7 +75549,7 @@ function Board({
     const clampY = (value: number) => Math.min(95, Math.max(5, value));
     const spacing = Math.min(8.8, Math.max(4.8, 100 / Math.max(1, boardColumns) * 0.72));
     const baseY = pendingHoverPoint.y + (
-      showPendingMoveIntentChoices
+      showPendingMoveAttackChoice
         ? Math.min(9.1, Math.max(6.2, 100 / Math.max(1, boardRows) * 0.95))
         : Math.min(5.6, Math.max(3.2, 100 / Math.max(1, boardRows) * 0.58))
     );
@@ -73393,12 +75581,53 @@ function Board({
     hoveredPendingTile,
     hoveredPendingTileAllowed,
     pendingHoverPoint,
-    showPendingMoveIntentChoices,
+    showPendingMoveAttackChoice,
     boardColumns,
     boardRows,
   ]);
+  const pendingMoveHasNonUnitAttackChoice = useMemo(() => {
+    if (
+      !pendingMoveData ||
+      !hoveredPendingTile ||
+      !hoveredPendingTileAllowed ||
+      !hoveredPendingMoveDestination ||
+      pendingMoveData.pending.forceAbstain
+    ) {
+      return false;
+    }
+    const pid = pendingMoveData.pending.pid as PlayerId;
+    const movingUnit = pendingMoveData.unit;
+    const focus = { x: hoveredPendingTile.x, y: hoveredPendingTile.y, region: hoveredPendingMoveDestination.region };
+    if (!pendingMoveAttackPossible(game, pid, movingUnit, hoveredPendingMoveDestination, focus)) {
+      return false;
+    }
+    const targetCell = cellOf(game, focus.x, focus.y);
+    const putridPresenceNearby = putridPresenceAllowsSubsurfaceAttack(game, focus.x, focus.y);
+    const site = targetCell.site;
+    const siteIsDome = !!site && /^Dome of Osiros$/i.test(site.name ?? '');
+    let enemySite = !!site && site.controller !== pid && !siteIsDome;
+    if (enemySite && focus.region !== 'surface' && !putridPresenceNearby) {
+      enemySite = false;
+    }
+    const hostileArtifactsHere = targetCell.artifacts.filter((artifact) => (artifact as any)._adventureHostile);
+    const sandstormHere = focus.region === 'surface' && sandstormActiveAt(game, focus.x, focus.y);
+    const blizzardHere = focus.region === 'surface' && blizzardActiveAt(game, focus.x, focus.y);
+    if (sandstormHere || blizzardHere) return false;
+    return enemySite || hostileArtifactsHere.length > 0;
+  }, [
+    pendingMoveData,
+    hoveredPendingTile,
+    hoveredPendingTileAllowed,
+    hoveredPendingMoveDestination,
+    game,
+  ]);
   const pendingMoveDirectAttackOptions = useMemo(() => {
-    if (!pendingMoveData || pendingMoveData.pending.forceAbstain) return [] as Array<{
+    if (
+      !pendingMoveData ||
+      !hoveredPendingTile ||
+      !hoveredPendingTileAllowed ||
+      pendingMoveData.pending.forceAbstain
+    ) return [] as Array<{
       key: string;
       unitId: string;
       unitName: string;
@@ -73409,6 +75638,17 @@ function Board({
     const pid = pendingMoveData.pending.pid as PlayerId;
     const movingUnit = pendingMoveData.unit;
     const moverIsAirborne = !!(movingUnit as any).airborne;
+    const hoveredOptions = pendingMoveDestinationsAt(pendingMoveData, hoveredPendingTile.x, hoveredPendingTile.y);
+    if (hoveredOptions.length === 0) {
+      return [] as Array<{
+        key: string;
+        unitId: string;
+        unitName: string;
+        unitLabel: string;
+        destination: { x: number; y: number; region: Region };
+        anchor: { x: number; y: number };
+      }>;
+    }
     const seen = new Set<string>();
     const out: Array<{
       key: string;
@@ -73419,7 +75659,7 @@ function Board({
       anchor: { x: number; y: number };
     }> = [];
 
-    for (const option of pendingMoveData.options) {
+    for (const option of hoveredOptions) {
       const focusTiles =
         (movingUnit as any).size2x2 && option.region === 'surface'
           ? [
@@ -73486,7 +75726,13 @@ function Board({
         anchor: entry.anchor,
       };
     });
-  }, [pendingMoveData, game, mapUnitAnchorToOverlayPercent]);
+  }, [
+    pendingMoveData,
+    hoveredPendingTile,
+    hoveredPendingTileAllowed,
+    game,
+    mapUnitAnchorToOverlayPercent,
+  ]);
   useEffect(() => {
     if (!pendingMoveData || pendingMoveData.pending.forceAbstain || pendingMoveDirectAttackOptions.length === 0) {
       setSelectedPendingDirectAttackKey(null);
@@ -73517,9 +75763,9 @@ function Board({
     };
   }, [pendingSourcePoint, viewportSize.height, viewportSize.width]);
   const handlePendingMoveIntentClick = useCallback((intent: MoveAttackIntent) => {
-    if (!hoveredPendingTile || !showPendingMoveIntentChoices) return;
+    if (!hoveredPendingTile || !showPendingMoveMoveChoice) return;
     void onCellClick(hoveredPendingTile.x, hoveredPendingTile.y, { pendingMoveIntent: intent });
-  }, [hoveredPendingTile, showPendingMoveIntentChoices, onCellClick]);
+  }, [hoveredPendingTile, showPendingMoveMoveChoice, onCellClick]);
   const handlePendingMoveRegionIntentClick = useCallback(
     (destination: { x: number; y: number; region: Region }) => {
       void onCellClick(destination.x, destination.y, { pendingMoveRegion: destination.region });
@@ -73690,6 +75936,7 @@ function Board({
                 auraPowerDelta={auraPowerDelta}
                 onOpenMenu={onOpenMenu}
                 onPrimaryAction={onPrimaryAction}
+                secondaryInspectEnabled={secondaryInspectEnabled}
                 avatarEmotes={avatarEmotes}
                 setHoverCarry={setHoverCarry}
                 foregroundUnitId={foregroundUnitId}
@@ -73702,6 +75949,11 @@ function Board({
                 pendingTargetState={pendingTargetState}
                 isPendingTargetHover={hoveredPendingTileKey === cellKey}
                 onPendingTargetHover={pendingTargetOverlay.active ? handlePendingTileHover : undefined}
+                pendingMoveInfo={
+                  pendingMoveData
+                    ? { pid: pendingMoveData.pending.pid as PlayerId, unitId: pendingMoveData.pending.unitId }
+                    : null
+                }
                 harbingerControllers={harbingerControllers}
               />
             )})
@@ -73729,32 +75981,34 @@ function Board({
               type="button"
               className="so-target-magnet-intent abstain"
               style={{
-                left: `${pendingMoveIntentAnchors.abstain.x}%`,
-                top: `${pendingMoveIntentAnchors.abstain.y}%`,
+                left: `${pendingMoveIntentAnchors.move.x}%`,
+                top: `${pendingMoveIntentAnchors.move.y}%`,
               }}
               onClick={(e) => {
                 e.stopPropagation();
                 handlePendingMoveIntentClick('abstain');
               }}
-              title="Move and abstain from attacking"
+              title="Move here without attacking"
             >
-              Abstain
+              Move Here
             </button>
-            <button
-              type="button"
-              className="so-target-magnet-intent attack"
-              style={{
-                left: `${pendingMoveIntentAnchors.attack.x}%`,
-                top: `${pendingMoveIntentAnchors.attack.y}%`,
-              }}
-              onClick={(e) => {
-                e.stopPropagation();
-                handlePendingMoveIntentClick('attack');
-              }}
-              title="Move and attack"
-            >
-              Attack
-            </button>
+            {pendingMoveIntentAnchors.attack && (pendingMoveDirectAttackOptions.length === 0 || pendingMoveHasNonUnitAttackChoice) && (
+              <button
+                type="button"
+                className="so-target-magnet-intent attack"
+                style={{
+                  left: `${pendingMoveIntentAnchors.attack.x}%`,
+                  top: `${pendingMoveIntentAnchors.attack.y}%`,
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handlePendingMoveIntentClick('attack');
+                }}
+                title="Move here and choose an attack target"
+              >
+                Attack Here
+              </button>
+            )}
           </div>
         )}
         {pendingMoveRegionIntentButtons.length > 0 && (
@@ -73994,6 +76248,19 @@ function Board({
               </button>
             </>
           )}
+          <div
+            style={{
+              maxWidth: 112,
+              textAlign: 'center',
+              fontSize: 9,
+              lineHeight: 1.25,
+              color: '#6f8196',
+              letterSpacing: 0.15,
+            }}
+            title="Board interaction shortcut"
+          >
+            {boardActionHint}
+          </div>
         </div>
         </div>
       </div>
@@ -74060,6 +76327,7 @@ function BoardCell({
   auraPowerDelta,
   onOpenMenu,
   onPrimaryAction,
+  secondaryInspectEnabled = false,
   avatarEmotes,
   setHoverCarry,
   foregroundUnitId,
@@ -74072,6 +76340,7 @@ function BoardCell({
   pendingTargetState,
   isPendingTargetHover,
   onPendingTargetHover,
+  pendingMoveInfo,
   harbingerControllers,
 }: {
   cell: Cell
@@ -74103,6 +76372,7 @@ function BoardCell({
       | { kind: 'site'; pos: { x: number; y: number }; site: Site; anchor?: { x: number; y: number } }
       | { kind: 'artifact'; artifact: Artifact; anchor?: { x: number; y: number } }
   ) => void
+  secondaryInspectEnabled?: boolean
   avatarEmotes: Partial<Record<PlayerId, string>>
   setHoverCarry: React.Dispatch<React.SetStateAction<{ arts: Artifact[]; x: number; y: number } | null>>
   foregroundUnitId: string | null
@@ -74115,6 +76385,7 @@ function BoardCell({
   pendingTargetState?: 'legal' | 'soft' | null
   isPendingTargetHover?: boolean
   onPendingTargetHover?: (x: number, y: number, hovered: boolean) => void
+  pendingMoveInfo?: PendingMoveBoardInfo | null
   harbingerControllers?: PlayerId[]
 }) {
   const site = cell.site
@@ -74125,7 +76396,8 @@ function BoardCell({
   const tileHasUndeadFx = tileFxKinds.includes('undead_summon')
   const tileHasDestroyFx = tileFxKinds.includes('unit_destroyed')
   const hasHarbingerMark = (harbingerControllers?.length ?? 0) > 0;
-  const forceCellTargeting = hasPendingBoardAction || hasPendingSpellTargeting
+  const pendingMoveActive = !!pendingMoveInfo;
+  const forceCellTargeting = (hasPendingBoardAction && !pendingMoveActive) || hasPendingSpellTargeting
   const hasPlacementPreview = placementPreviewTiles ? placementPreviewTiles.has(previewKey) : false;
   const anchoredAuras = aurasAtAnchor.get(anchorKey) ?? []
   const adventureFogged = Boolean(adventureTile?.fog);
@@ -74145,20 +76417,36 @@ function BoardCell({
   });
   const avatarsAtCell = renderUnits.filter(unit => unit.kind === 'Avatar');
   const adventureEntered = adventureTile?.entered ?? false;
-  const adventureCardCount = adventureEntered ? (adventureTile?.cards?.length ?? 0) : 0;
-  const adventureBadgeLabel =
-    adventureCardCount > 0
-      ? (adventureFogged
-          ? '?'
-          : String(adventureCardCount))
-      : null;
-  const adventureFinal = adventureTile?.cards?.some(card => card.finalEncounter);
+  const showAdventureHiddenMarkers = false;
   const adventureSiteCard = !adventureFogged && adventureTile
     ? adventureTile.cards.find(card => !card.faceDown && adventureStubIsSite(card))
     : undefined;
-  const adventureFaceDownSite = !adventureFogged && adventureTile
+  const adventureFaceDownSite = showAdventureHiddenMarkers && !adventureFogged && adventureTile
     ? adventureTile.cards.find(card => adventureStubIsSite(card) && card.faceDown !== false)
     : undefined;
+  const adventureVisibleLootDrops = !adventureFogged && adventureTile
+    ? adventureTile.cards.filter(
+        (card) =>
+          adventureStubIsLootDrop(card) &&
+          !adventureStubIsSite(card) &&
+          adventureStubRegion(card) === game.viewRegion,
+      )
+    : [];
+  const adventureFaceUpRewards = !adventureFogged && adventureEntered && adventureTile
+    ? adventureTile.cards.filter(
+        (card) =>
+          !adventureStubIsLootDrop(card) &&
+          !card.faceDown &&
+          !adventureStubIsSite(card) &&
+          adventureStubRegion(card) === game.viewRegion,
+      )
+    : [];
+  const adventureBoardRewards = [
+    ...adventureVisibleLootDrops.map((card) => ({ card, loot: true as const })),
+    ...adventureFaceUpRewards.map((card) => ({ card, loot: false as const })),
+  ];
+  const adventureBadgeLabel = adventureBoardRewards.length > 0 ? String(adventureBoardRewards.length) : null;
+  const adventureFinal = adventureFaceUpRewards.some(card => card.finalEncounter);
   const adventureSiteTemplate = adventureSiteCard
     ? adventureSiteCard.card ?? getCardTemplateByName(adventureSiteCard.name)
     : null;
@@ -74201,11 +76489,14 @@ function BoardCell({
     cellStyle.border = '1px solid #32cd32';
   }
   const canRevealFaceDown = Boolean(adventureTile?.entered && !adventureFogged);
-  const faceDownCards = canRevealFaceDown && adventureTile
-    ? adventureTile.cards.filter(card => card.faceDown)
-    : [];
-  const adventureFaceUpLoot = !adventureFogged && adventureEntered && adventureTile
-    ? adventureTile.cards.filter(card => !card.faceDown && !adventureStubIsSite(card))
+  const faceDownCards = showAdventureHiddenMarkers && canRevealFaceDown && adventureTile
+    ? adventureTile.cards.filter(
+        card =>
+          card.faceDown &&
+          !adventureStubIsSite(card) &&
+          !adventureStubIsLootDrop(card) &&
+          adventureStubRegion(card) === game.viewRegion,
+      )
     : [];
   const faceDownCardWidth = BOARD_AVATAR_W * avatarTileScale * AVATAR_DISPLAY_SCALE;
   const faceDownCardHeight = BOARD_AVATAR_H * avatarTileScale * AVATAR_DISPLAY_SCALE;
@@ -74393,17 +76684,43 @@ function BoardCell({
     if (related?.closest?.('.so-target-magnet-intent-layer, .so-target-magnet-source-layer')) return;
     onPendingTargetHover(x, y, false);
   };
+  const directPendingMoveCellClick = (opts?: PendingMoveTargetSelection) => {
+    if (!pendingMoveActive || !pendingTargetState) return;
+    if (onPendingTargetHover) onPendingTargetHover(x, y, true);
+    void onCellClick(x, y, {
+      pendingMoveTileSelected: !!isPendingTargetHover,
+      ...opts,
+    });
+  };
   const lastTouchActivationRef = React.useRef(0);
   const handleCellClick = () => {
     const now = Date.now();
     if (now - lastTouchActivationRef.current < 350) return;
-    void onCellClick(x, y);
+    if (pendingTargetState && onPendingTargetHover) {
+      onPendingTargetHover(x, y, true);
+    }
+    void onCellClick(
+      x,
+      y,
+      pendingTargetState
+        ? { pendingMoveTileSelected: !!isPendingTargetHover }
+        : undefined,
+    );
   };
   const handleCellPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.pointerType === 'mouse') return;
     lastTouchActivationRef.current = Date.now();
     event.preventDefault();
-    void onCellClick(x, y);
+    if (pendingTargetState && onPendingTargetHover) {
+      onPendingTargetHover(x, y, true);
+    }
+    void onCellClick(
+      x,
+      y,
+      pendingTargetState
+        ? { pendingMoveTileSelected: !!isPendingTargetHover }
+        : undefined,
+    );
   };
 
   return (
@@ -74479,13 +76796,47 @@ function BoardCell({
           hasWard={siteHasWard}
           highlight={site.controller === game.turn && site.controller != null && !site.rubble}
           interactive={!forceCellTargeting}
+          longPressMenuEnabled={!secondaryInspectEnabled}
           onClick={(e) => {
             const latest = getLatestGameState?.() ?? game
-            if (hasPendingBoardAction || stateHasPendingBoardAction(latest)) return
             e.stopPropagation()
+            if (pendingMoveActive) {
+              directPendingMoveCellClick();
+              return;
+            }
+            if (hasPendingBoardAction || stateHasPendingBoardAction(latest)) return
             const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
             const anchor = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
             onPrimaryAction({ kind: 'site', pos: { x, y }, site, anchor })
+          }}
+          onLongPressMenu={(anchor) => {
+            const latest = getLatestGameState?.() ?? game;
+            if (
+              hasPendingBoardAction ||
+              stateHasPendingBoardAction(latest) ||
+              hasPendingSpellTargeting ||
+              stateHasPendingSpellTargeting(latest)
+            ) {
+              return;
+            }
+            onOpenMenu({ kind: 'site', pos: { x, y }, site, anchor });
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!secondaryInspectEnabled) return;
+            const latest = getLatestGameState?.() ?? game;
+            if (
+              hasPendingBoardAction ||
+              stateHasPendingBoardAction(latest) ||
+              hasPendingSpellTargeting ||
+              stateHasPendingSpellTargeting(latest)
+            ) {
+              return;
+            }
+            const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+            const anchor = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+            onOpenMenu({ kind: 'site', pos: { x, y }, site, anchor });
           }}
         />
       )}
@@ -74497,8 +76848,41 @@ function BoardCell({
           compactHighlights={!!portraitMode}
           hasWard={false}
           interactive={!forceCellTargeting}
+          longPressMenuEnabled={!secondaryInspectEnabled}
           onClick={(e) => {
             e.stopPropagation();
+            if (pendingMoveActive) {
+              directPendingMoveCellClick();
+            }
+          }}
+          onLongPressMenu={(anchor) => {
+            const latest = getLatestGameState?.() ?? game;
+            if (
+              hasPendingBoardAction ||
+              stateHasPendingBoardAction(latest) ||
+              hasPendingSpellTargeting ||
+              stateHasPendingSpellTargeting(latest)
+            ) {
+              return;
+            }
+            onOpenMenu({ kind: 'site', pos: { x, y }, site: pseudoAdventureSite, anchor });
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!secondaryInspectEnabled) return;
+            const latest = getLatestGameState?.() ?? game;
+            if (
+              hasPendingBoardAction ||
+              stateHasPendingBoardAction(latest) ||
+              hasPendingSpellTargeting ||
+              stateHasPendingSpellTargeting(latest)
+            ) {
+              return;
+            }
+            const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+            const anchor = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+            onOpenMenu({ kind: 'site', pos: { x, y }, site: pseudoAdventureSite, anchor });
           }}
         />
       )}
@@ -74644,7 +77028,7 @@ function BoardCell({
         </div>
       )}
 
-      {adventureFaceUpLoot.length > 0 && (
+      {adventureBoardRewards.length > 0 && (
         <div
           style={{
             position: 'absolute',
@@ -74658,7 +77042,42 @@ function BoardCell({
             zIndex: 18,
           }}
         >
-          {adventureFaceUpLoot.slice(0, 3).map((card, idx) => {
+          {adventureBoardRewards.slice(0, 3).map(({ card, loot }) => {
+            if (loot) {
+              const backs = adventureCardBacksForKind(card.card?.kind ?? card.kind);
+              return (
+                <div
+                  key={`${card.id}-loot`}
+                  className="so-adventure-loot-drop"
+                  style={{
+                    width: 64 * 0.45,
+                    height: 86 * 0.45,
+                    background: 'rgba(7,12,18,0.92)',
+                    border: '1px solid rgba(246, 205, 110, 0.72)',
+                  }}
+                >
+                  <div className="so-adventure-loot-spark s1" />
+                  <div className="so-adventure-loot-spark s2" />
+                  <div className="so-adventure-loot-spark s3" />
+                  <div className="so-adventure-loot-spark s4" />
+                  <img
+                    src={backs[0]}
+                    data-fallbacks={backs.slice(1).join('|')}
+                    alt="Loot"
+                    draggable={false}
+                    onError={advanceImageFallback}
+                    style={{
+                      position: 'relative',
+                      zIndex: 0,
+                      width: '100%',
+                      height: '100%',
+                      objectFit: 'cover',
+                      opacity: 0.95,
+                    }}
+                  />
+                </div>
+              );
+            }
             const template = card.card ?? getCardTemplateByName(card.name);
             if (!template) return null;
             return (
@@ -74675,7 +77094,7 @@ function BoardCell({
               </div>
             );
           })}
-          {adventureFaceUpLoot.length > 3 && (
+          {adventureBoardRewards.length > 3 && (
             <div
               style={{
                 alignSelf: 'center',
@@ -74688,7 +77107,7 @@ function BoardCell({
                 boxShadow: '0 4px 12px rgba(0,0,0,0.4)',
               }}
             >
-              +{adventureFaceUpLoot.length - 3}
+              +{adventureBoardRewards.length - 3}
             </div>
           )}
         </div>
@@ -74768,8 +77187,14 @@ function BoardCell({
           art={sprite.art}
           style={sprite.style}
           suppressPointer={forceCellTargeting}
+          secondaryInspectEnabled={secondaryInspectEnabled}
+          pendingMoveActive={pendingMoveActive}
           hasPendingBoardAction={hasPendingBoardAction}
           hasPendingSpellTargeting={hasPendingSpellTargeting}
+          onOpenMenu={onOpenMenu}
+          onPendingMoveClick={() => {
+            directPendingMoveCellClick();
+          }}
           onPrimaryAction={onPrimaryAction}
         />
       ))}
@@ -74781,8 +77206,27 @@ function BoardCell({
           className={sprite.className}
           style={sprite.style}
           suppressPointer={forceCellTargeting}
+          secondaryInspectEnabled={secondaryInspectEnabled}
+          pendingMoveActive={pendingMoveActive}
           hasPendingBoardAction={hasPendingBoardAction}
           hasPendingSpellTargeting={hasPendingSpellTargeting}
+          onOpenMenu={onOpenMenu}
+          onPendingMoveClick={(clickedUnit) => {
+            if (!pendingMoveInfo || !pendingTargetState) return;
+            const clickedUnitId = (clickedUnit as any).id as string | undefined;
+            if (!clickedUnitId) {
+              directPendingMoveCellClick();
+              return;
+            }
+            if (clickedUnit.player !== pendingMoveInfo.pid && clickedUnitId !== pendingMoveInfo.unitId) {
+              directPendingMoveCellClick({
+                pendingMoveIntent: 'attack',
+                pendingMoveTargetUnitId: clickedUnitId,
+              });
+              return;
+            }
+            directPendingMoveCellClick();
+          }}
           onPrimaryAction={onPrimaryAction}
           powerWithAura={sprite.powerWithAura}
           carriedArts={sprite.carriedArts}
@@ -74899,13 +77343,82 @@ type AvatarInfo = {
   threshold: Threshold;
 }
 
+function useTouchHoldMenu({
+  enabled,
+  onLongPress,
+  delayMs = 420,
+  cancelDistancePx = 14,
+}: {
+  enabled: boolean;
+  onLongPress: (target: HTMLElement) => void;
+  delayMs?: number;
+  cancelDistancePx?: number;
+}) {
+  const timerRef = React.useRef<number | null>(null);
+  const startRef = React.useRef<{ x: number; y: number } | null>(null);
+  const triggeredRef = React.useRef(false);
+
+  const clearTimer = React.useCallback(() => {
+    if (timerRef.current != null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    startRef.current = null;
+  }, []);
+
+  React.useEffect(() => () => clearTimer(), [clearTimer]);
+
+  const onPointerDown = React.useCallback((event: React.PointerEvent<HTMLElement>) => {
+    if (!enabled) return;
+    if (event.pointerType === 'mouse' || event.button !== 0) return;
+    clearTimer();
+    triggeredRef.current = false;
+    startRef.current = { x: event.clientX, y: event.clientY };
+    const target = event.currentTarget;
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      startRef.current = null;
+      triggeredRef.current = true;
+      onLongPress(target);
+    }, delayMs);
+  }, [clearTimer, delayMs, enabled, onLongPress]);
+
+  const onPointerMove = React.useCallback((event: React.PointerEvent<HTMLElement>) => {
+    if (timerRef.current == null || !startRef.current) return;
+    const dx = event.clientX - startRef.current.x;
+    const dy = event.clientY - startRef.current.y;
+    if ((dx * dx) + (dy * dy) > cancelDistancePx * cancelDistancePx) {
+      clearTimer();
+    }
+  }, [cancelDistancePx, clearTimer]);
+
+  const consumeLongPressClick = React.useCallback(() => {
+    const next = triggeredRef.current;
+    triggeredRef.current = false;
+    return next;
+  }, []);
+
+  return {
+    onPointerDown,
+    onPointerMove,
+    onPointerUp: clearTimer,
+    onPointerLeave: clearTimer,
+    onPointerCancel: clearTimer,
+    consumeLongPressClick,
+  };
+}
+
 function BoardUnitSprite({
   unit,
   className,
   style,
   suppressPointer = false,
+  secondaryInspectEnabled = false,
+  pendingMoveActive = false,
   hasPendingBoardAction,
   hasPendingSpellTargeting,
+  onOpenMenu,
+  onPendingMoveClick,
   onPrimaryAction,
   powerWithAura,
   carriedArts,
@@ -74923,8 +77436,18 @@ function BoardUnitSprite({
   className: string
   style: React.CSSProperties
   suppressPointer?: boolean
+  secondaryInspectEnabled?: boolean
+  pendingMoveActive?: boolean
   hasPendingBoardAction: boolean
   hasPendingSpellTargeting: boolean
+  onOpenMenu: (
+    m:
+      | { kind: 'avatar'; pid: PlayerId; anchor?: { x: number; y: number } }
+      | { kind: 'unit'; unit: Token; anchor?: { x: number; y: number } }
+      | { kind: 'site'; pos: { x: number; y: number }; site: Site; anchor?: { x: number; y: number } }
+      | { kind: 'artifact'; artifact: Artifact; anchor?: { x: number; y: number } }
+  ) => void
+  onPendingMoveClick?: (unit: Unit) => void
   onPrimaryAction: (
     m:
       | { kind: 'avatar'; pid: PlayerId; anchor?: { x: number; y: number } }
@@ -74959,9 +77482,45 @@ function BoardUnitSprite({
   const clearCarryPreview = React.useCallback(() => {
     setHoverCarry(null)
   }, [setHoverCarry])
+  const holdMenu = useTouchHoldMenu({
+    enabled: !secondaryInspectEnabled,
+    onLongPress: (target) => {
+      const latest = getLatestGameState?.();
+      if (
+        hasPendingBoardAction ||
+        (latest && stateHasPendingBoardAction(latest)) ||
+        hasPendingSpellTargeting ||
+        (latest && stateHasPendingSpellTargeting(latest))
+      ) {
+        return;
+      }
+      const rect = target.getBoundingClientRect();
+      const anchor = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      if (unit.kind === 'Avatar') {
+        onOpenMenu({ kind: 'avatar', pid: (unit as Avatar).player, anchor });
+        return;
+      }
+      onOpenMenu({ kind: 'unit', unit: unit as Token, anchor });
+    },
+  });
 
   const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (holdMenu.consumeLongPressClick()) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     const latest = getLatestGameState?.()
+    const livePendingMove = pendingMoveActive && latest ? pendingMoveStateForGame(latest) : null;
+    if (
+      livePendingMove &&
+      !hasPendingSpellTargeting &&
+      !(latest && stateHasPendingSpellTargeting(latest))
+    ) {
+      e.stopPropagation()
+      onPendingMoveClick?.(unit)
+      return
+    }
     if (
       hasPendingBoardAction ||
       (latest && stateHasPendingBoardAction(latest)) ||
@@ -74981,6 +77540,27 @@ function BoardUnitSprite({
     if (unit.kind === 'Avatar') onPrimaryAction({ kind: 'avatar', pid: (unit as Avatar).player, anchor })
     else onPrimaryAction({ kind: 'unit', unit: unit as Token, anchor })
   }
+  const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!secondaryInspectEnabled) return;
+    const latest = getLatestGameState?.();
+    if (
+      hasPendingBoardAction ||
+      (latest && stateHasPendingBoardAction(latest)) ||
+      hasPendingSpellTargeting ||
+      (latest && stateHasPendingSpellTargeting(latest))
+    ) {
+      return;
+    }
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const anchor = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    if (unit.kind === 'Avatar') {
+      onOpenMenu({ kind: 'avatar', pid: (unit as Avatar).player, anchor });
+      return;
+    }
+    onOpenMenu({ kind: 'unit', unit: unit as Token, anchor });
+  }
 
   const handlePointerEnter = (e: React.PointerEvent<HTMLDivElement>) => {
     hb.onPointerEnter(e)
@@ -74993,21 +77573,25 @@ function BoardUnitSprite({
   }
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    holdMenu.onPointerMove(e as React.PointerEvent<HTMLElement>)
     hb.onPointerMove(e)
     updateCarryPreview({ x: e.clientX + 20, y: e.clientY + 20 })
   }
 
   const handlePointerLeave = () => {
+    holdMenu.onPointerLeave()
     hb.onPointerLeave()
     clearCarryPreview()
   }
 
   const handlePointerCancel = () => {
+    holdMenu.onPointerCancel()
     hb.onPointerCancel?.()
     clearCarryPreview()
   }
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    holdMenu.onPointerUp()
     hb.onPointerUp(e)
     updateCarryPreview({ x: e.clientX + 20, y: e.clientY + 20 })
   }
@@ -75053,7 +77637,11 @@ function BoardUnitSprite({
       style={interactiveStyle}
       tabIndex={suppressPointer ? -1 : 0}
       onClick={suppressPointer ? undefined : handleClick}
-      onPointerDown={suppressPointer ? undefined : handlePointerDown}
+      onContextMenu={suppressPointer ? undefined : handleContextMenu}
+      onPointerDown={suppressPointer ? undefined : (e) => {
+        holdMenu.onPointerDown(e as React.PointerEvent<HTMLElement>);
+        handlePointerDown();
+      }}
       onPointerEnter={suppressPointer ? undefined : handlePointerEnter}
       onPointerMove={suppressPointer ? undefined : handlePointerMove}
       onPointerLeave={suppressPointer ? undefined : handlePointerLeave}
@@ -75309,15 +77897,29 @@ function BoardArtifactSprite({
   art,
   style,
   suppressPointer = false,
+  secondaryInspectEnabled = false,
+  pendingMoveActive = false,
   hasPendingBoardAction,
   hasPendingSpellTargeting,
+  onOpenMenu,
+  onPendingMoveClick,
   onPrimaryAction,
 }: {
   art: Artifact;
   style: React.CSSProperties;
   suppressPointer?: boolean;
+  secondaryInspectEnabled?: boolean;
+  pendingMoveActive?: boolean;
   hasPendingBoardAction: boolean;
   hasPendingSpellTargeting: boolean;
+  onOpenMenu: (
+    m:
+      | { kind: 'avatar'; pid: PlayerId; anchor?: { x: number; y: number } }
+      | { kind: 'unit'; unit: Token; anchor?: { x: number; y: number } }
+      | { kind: 'site'; pos: { x: number; y: number }; site: Site; anchor?: { x: number; y: number } }
+      | { kind: 'artifact'; artifact: Artifact; anchor?: { x: number; y: number } }
+  ) => void;
+  onPendingMoveClick?: (artifact: Artifact) => void;
   onPrimaryAction: (
     m:
       | { kind: 'avatar'; pid: PlayerId; anchor?: { x: number; y: number } }
@@ -75342,9 +77944,41 @@ function BoardArtifactSprite({
   const interactiveStyle: React.CSSProperties = suppressPointer
     ? { ...style, pointerEvents: 'none' }
     : style;
+  const holdMenu = useTouchHoldMenu({
+    enabled: !secondaryInspectEnabled,
+    onLongPress: (target) => {
+      const latest = getLatestGameState?.();
+      if (
+        hasPendingBoardAction ||
+        (latest && stateHasPendingBoardAction(latest)) ||
+        hasPendingSpellTargeting ||
+        (latest && stateHasPendingSpellTargeting(latest))
+      ) {
+        return;
+      }
+      const rect = target.getBoundingClientRect();
+      const anchor = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      onOpenMenu({ kind: 'artifact', artifact: art, anchor });
+    },
+  });
 
   const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (holdMenu.consumeLongPressClick()) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     const latest = getLatestGameState?.()
+    const livePendingMove = pendingMoveActive && latest ? pendingMoveStateForGame(latest) : null;
+    if (
+      livePendingMove &&
+      !hasPendingSpellTargeting &&
+      !(latest && stateHasPendingSpellTargeting(latest))
+    ) {
+      e.stopPropagation();
+      onPendingMoveClick?.(art);
+      return;
+    }
     if (
       hasPendingBoardAction ||
       (latest && stateHasPendingBoardAction(latest)) ||
@@ -75358,17 +77992,48 @@ function BoardArtifactSprite({
     const anchor = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
     onPrimaryAction({ kind: 'artifact', artifact: art, anchor });
   };
+  const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!secondaryInspectEnabled) return;
+    const latest = getLatestGameState?.();
+    if (
+      hasPendingBoardAction ||
+      (latest && stateHasPendingBoardAction(latest)) ||
+      hasPendingSpellTargeting ||
+      (latest && stateHasPendingSpellTargeting(latest))
+    ) {
+      return;
+    }
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const anchor = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    onOpenMenu({ kind: 'artifact', artifact: art, anchor });
+  };
 
   return (
     <div
       data-board-interactive={suppressPointer ? undefined : 'true'}
       style={interactiveStyle}
       onClick={suppressPointer ? undefined : handleClick}
+      onContextMenu={suppressPointer ? undefined : handleContextMenu}
+      onPointerDown={suppressPointer ? undefined : (e) => holdMenu.onPointerDown(e as React.PointerEvent<HTMLElement>)}
       onPointerEnter={suppressPointer ? undefined : hb.onPointerEnter}
-      onPointerMove={suppressPointer ? undefined : hb.onPointerMove}
-      onPointerLeave={suppressPointer ? undefined : hb.onPointerLeave}
-      onPointerCancel={suppressPointer ? undefined : hb.onPointerCancel}
-      onPointerUp={suppressPointer ? undefined : hb.onPointerUp}
+      onPointerMove={suppressPointer ? undefined : (e) => {
+        holdMenu.onPointerMove(e as React.PointerEvent<HTMLElement>);
+        hb.onPointerMove(e);
+      }}
+      onPointerLeave={suppressPointer ? undefined : (e) => {
+        holdMenu.onPointerLeave();
+        hb.onPointerLeave();
+      }}
+      onPointerCancel={suppressPointer ? undefined : (e) => {
+        holdMenu.onPointerCancel();
+        hb.onPointerCancel?.();
+      }}
+      onPointerUp={suppressPointer ? undefined : (e) => {
+        holdMenu.onPointerUp();
+        hb.onPointerUp(e);
+      }}
       onFocus={suppressPointer ? undefined : hb.onFocus}
       onBlur={suppressPointer ? undefined : hb.onBlur}
       tabIndex={suppressPointer ? -1 : 0}
@@ -75961,18 +78626,24 @@ function CarrierPile({ unit, artifacts, highlight }: { unit: Unit; artifacts: Ar
 function SiteInCell({
   site,
   onClick,
+  onContextMenu,
+  onLongPressMenu,
   highlight,
   hasWard = false,
   rotateCard90 = true,
   interactive = true,
+  longPressMenuEnabled = false,
   compactHighlights = false,
 }: {
   site: Site;
   onClick?: (e: React.MouseEvent<HTMLDivElement>) => void;
+  onContextMenu?: (e: React.MouseEvent<HTMLDivElement>) => void;
+  onLongPressMenu?: (anchor: { x: number; y: number }) => void;
   highlight?: boolean;
   hasWard?: boolean;
   rotateCard90?: boolean;
   interactive?: boolean;
+  longPressMenuEnabled?: boolean;
   compactHighlights?: boolean;
 }) {
   const hb = useHoverBindingsForCard({ src: site.image, name: site.name, rotate90: rotateCard90, baseWidth: 240, zoom: 1.05 })
@@ -76039,6 +78710,22 @@ function SiteInCell({
   const siteBaseTransform = rotateCard90
     ? (compactHighlights ? 'translateY(37px) scale(0.924) rotate(90deg)' : 'rotate(90deg) scale(1.32)')
     : undefined;
+  const holdMenu = useTouchHoldMenu({
+    enabled: interactive && longPressMenuEnabled && !!onLongPressMenu,
+    onLongPress: (target) => {
+      if (!onLongPressMenu) return;
+      const rect = target.getBoundingClientRect();
+      onLongPressMenu({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+    },
+  });
+  const handleClick = React.useCallback((event: React.MouseEvent<HTMLDivElement>) => {
+    if (holdMenu.consumeLongPressClick()) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    onClick?.(event);
+  }, [holdMenu, onClick]);
   return (
     <div
       className="site"
@@ -76060,13 +78747,27 @@ function SiteInCell({
         boxSizing: 'content-box',
         background: siteImgSrc ? 'transparent' : undefined,
       }}
-      onClick={onClick}
+      onClick={handleClick}
+      onContextMenu={onContextMenu}
       tabIndex={onClick && interactive ? 0 : undefined}
+      onPointerDown={holdMenu.onPointerDown}
       onPointerEnter={hb.onPointerEnter}
-      onPointerMove={hb.onPointerMove}
-      onPointerLeave={hb.onPointerLeave}
-      onPointerCancel={hb.onPointerCancel}
-      onPointerUp={hb.onPointerUp}
+      onPointerMove={(event) => {
+        holdMenu.onPointerMove(event as React.PointerEvent<HTMLElement>);
+        hb.onPointerMove(event);
+      }}
+      onPointerLeave={(event) => {
+        holdMenu.onPointerLeave();
+        hb.onPointerLeave();
+      }}
+      onPointerCancel={(event) => {
+        holdMenu.onPointerCancel();
+        hb.onPointerCancel?.();
+      }}
+      onPointerUp={(event) => {
+        holdMenu.onPointerUp();
+        hb.onPointerUp(event);
+      }}
       onFocus={hb.onFocus}
       onBlur={hb.onBlur}
     >
@@ -79542,6 +82243,41 @@ function attackTargetUnitLabel(g: Game, u: Unit): string {
   return `${name} ${remaining}/${total}`;
 }
 
+function defenseDeclineStoreForTurn(g: Game): { turn: number; pid: PlayerId; keys: Record<string, true> } {
+  const anyG = g as any;
+  const turn = typeof g.turnNumber === 'number' ? g.turnNumber : 0;
+  const pid = (g.turn as PlayerId) ?? 1;
+  const existing = anyG._defenseDeclineStore as
+    | { turn: number; pid: PlayerId; keys: Record<string, true> }
+    | undefined;
+  if (existing && existing.turn === turn && existing.pid === pid) return existing;
+  const created = { turn, pid, keys: {} as Record<string, true> };
+  anyG._defenseDeclineStore = created;
+  return created;
+}
+
+function defenseDeclineKey(opts: {
+  defenderPid: PlayerId;
+  attackerName: string;
+  x: number;
+  y: number;
+  region: Region;
+  kind: 'site' | 'unit' | 'artifact';
+  targetId?: string | null;
+  siteName?: string | null;
+}): string {
+  return [
+    opts.defenderPid,
+    opts.kind,
+    opts.attackerName.trim().toLowerCase(),
+    opts.siteName?.trim().toLowerCase() ?? '',
+    opts.targetId ?? '',
+    opts.region,
+    opts.x,
+    opts.y,
+  ].join('|');
+}
+
 async function resolveMoveAndAttack(
   g: Game,
   pid: PlayerId,
@@ -80084,11 +82820,12 @@ async function resolveMoveAndAttack(
     const siteChoice = choices.find((candidate) => candidate.kind === 'site') ?? null;
     const unitChoices = choices.filter((candidate): candidate is { kind: 'unit'; u: Unit } => candidate.kind === 'unit');
     const artifactChoices = choices.filter((candidate): candidate is { kind: 'artifact'; art: Artifact } => candidate.kind === 'artifact');
-    if (siteChoice) {
+    const actionableCount = unitChoices.length + artifactChoices.length + (siteChoice ? 1 : 0);
+    if (siteChoice && actionableCount === 1) {
       choice = siteChoice;
-    } else if (unitChoices.length === 1) {
+    } else if (unitChoices.length === 1 && actionableCount === 1) {
       choice = unitChoices[0];
-    } else if (artifactChoices.length === 1) {
+    } else if (artifactChoices.length === 1 && actionableCount === 1) {
       choice = artifactChoices[0];
     }
   } else if (cpuAttacker) {
@@ -80253,10 +82990,26 @@ async function resolveMoveAndAttack(
       : tileDefenders.length > 0;
     const canPromptDefend = allEligible.length > 0 || hasOptionalTileDefenders;
     let allowDefend = true;
+    const repeatedDefensePromptKey =
+      adventureActive && isCpuPlayer(g, pid) && choice.kind === 'site'
+        ? defenseDeclineKey({
+            defenderPid,
+            attackerName: unit.name ?? 'attacker',
+            x: to.x,
+            y: to.y,
+            region: to.region,
+            kind: choice.kind,
+            targetId: defenseTargetId ?? null,
+            siteName: site?.name ?? null,
+          })
+        : null;
+    const declinedDefensePrompts = repeatedDefensePromptKey ? defenseDeclineStoreForTurn(g) : null;
     if (dreadThicketReady && dreadThicketSite) {
       (dreadThicketSite as any)._dreadThicketTurn = g.turnNumber;
       allowDefend = false;
       g.log.unshift('Dread Thicket shrouds the assault — defenders cannot be declared.');
+    } else if (repeatedDefensePromptKey && declinedDefensePrompts?.keys[repeatedDefensePromptKey]) {
+      allowDefend = false;
     } else if (canPromptDefend) {
       const label =
         choice.kind === 'unit'
@@ -80273,6 +83026,9 @@ async function resolveMoveAndAttack(
         cancelLabel: 'Decline',
       });
       if (!allowDefend) {
+        if (repeatedDefensePromptKey && declinedDefensePrompts) {
+          declinedDefensePrompts.keys[repeatedDefensePromptKey] = true;
+        }
         g.log.unshift('Defend: declined.');
       }
     }
@@ -80335,6 +83091,9 @@ async function resolveMoveAndAttack(
           g.log.unshift('Defend: no reinforcements remain after movement.');
         }
       } else if (selections) {
+        if (repeatedDefensePromptKey && declinedDefensePrompts) {
+          declinedDefensePrompts.keys[repeatedDefensePromptKey] = true;
+        }
         g.log.unshift('Defend: no reinforcements chosen.');
       }
     }

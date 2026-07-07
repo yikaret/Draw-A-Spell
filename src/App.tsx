@@ -960,6 +960,8 @@ const adventureUnitCountsAsEnemyFor = (g: Game, actingPid: PlayerId, u: Unit): b
   return u.player !== actingPid;
 };
 
+const adventureUnitIsNeutralParty = (u: Unit): boolean => !!(u as any)._adventureNpc;
+
 const adventureSeatIdForSourcePlayer = (
   g: Game,
   pid: PlayerId | null | undefined,
@@ -975,7 +977,7 @@ const ensureAdventureSiteMaterialized = (g: Game, x: number, y: number): Site | 
   if (cell.site) return cell.site;
   const adv: AdventureRuntime | undefined = (g as any)._adventure;
   const tile = adv?.scenario?.tiles?.[advKey(x, y)];
-  const siteStub = tile?.cards?.find((stub) => adventureStubIsSite(stub) && stub.faceDown !== true);
+  const siteStub = tile?.cards?.find((stub) => adventureSiteStubIsAvailable(stub));
   if (!tile || !siteStub) return null;
   placeAdventureSiteFromStub(g, 1 as PlayerId, x, y, siteStub);
   return cell.site ?? null;
@@ -1384,6 +1386,31 @@ const adventureSeatClaimantAt = (
     return adv.party?.seats[0]?.seatId ?? (1 as AdventureSeatPid);
   }
   return null;
+};
+
+const moveAdventureClaimState = (
+  g: Game,
+  fromX: number,
+  fromY: number,
+  toX: number,
+  toY: number,
+): void => {
+  const adv: AdventureRuntime | undefined = (g as any)._adventure;
+  if (!adv?.enabled) return;
+  const fromKey = advKey(fromX, fromY);
+  const toKey = advKey(toX, toY);
+  if (fromKey === toKey) return;
+
+  if (adv.claimedSites && Object.prototype.hasOwnProperty.call(adv.claimedSites, fromKey)) {
+    adv.claimedSites[toKey] = adv.claimedSites[fromKey] ?? null;
+    adv.claimedSites[fromKey] = null;
+  }
+
+  const seatClaims = ensureAdventureSeatClaimStore(adv);
+  if (Object.prototype.hasOwnProperty.call(seatClaims, fromKey)) {
+    seatClaims[toKey] = seatClaims[fromKey] ?? null;
+    seatClaims[fromKey] = null;
+  }
 };
 
 const adventureArtifactSeatId = (g: Game, art: Artifact): AdventureSeatPid | null => {
@@ -2118,6 +2145,12 @@ const adventureTileHasHiddenAtlas = (_tile: AdventureTile | null | undefined) =>
 
 const adventureStubIsSite = (stub: AdventureCardStub): boolean => adventureStubKind(stub) === 'Site';
 
+const adventureSiteStubIsAvailable = (stub: AdventureCardStub | null | undefined): boolean =>
+  !!stub && adventureStubIsSite(stub) && stub.faceDown !== true && stub.resolved !== true;
+
+const adventureTileHasUnresolvedSiteStub = (tile: AdventureTile | null | undefined): boolean =>
+  !!tile?.cards?.some((stub) => adventureStubIsSite(stub) && stub.resolved !== true);
+
 const adventureStubIsLootDrop = (stub: AdventureCardStub): boolean => stub.lootDrop === true;
 
 const adventureStubRegion = (stub: AdventureCardStub): Region => ((stub.region ?? 'surface') as Region);
@@ -2154,7 +2187,7 @@ function adventureRevealedSiteAt(
   const tile = adv.scenario.tiles[advKey(x, y)];
   if (!tile || tile.fog || !tile.revealed) return null;
 
-  const stub = tile.cards.find((card) => adventureStubIsSite(card) && card.faceDown !== true);
+  const stub = tile.cards.find((card) => adventureSiteStubIsAvailable(card));
   if (!stub) return null;
 
   if (materialize) {
@@ -2195,6 +2228,26 @@ function resolveAdventureActionTargetSite(
   const direct = cellOf(g, x, y).site;
   if (direct) return direct;
   return adventureRevealedSiteAt(g, pid, x, y, opts?.materialize === true);
+}
+
+function nearbyTargetableSites(
+  g: Game,
+  pid: PlayerId,
+  x: number,
+  y: number,
+  opts?: { includeCenter?: boolean; materialize?: boolean },
+): Array<{ x: number; y: number; site: Site }> {
+  const out: Array<{ x: number; y: number; site: Site }> = [];
+  for (let yy = y - 1; yy <= y + 1; yy += 1) {
+    for (let xx = x - 1; xx <= x + 1; xx += 1) {
+      if (!inside(g, xx, yy)) continue;
+      if (!opts?.includeCenter && xx === x && yy === y) continue;
+      const site = resolveAdventureActionTargetSite(g, pid, xx, yy, { materialize: opts?.materialize === true });
+      if (!site) continue;
+      out.push({ x: xx, y: yy, site });
+    }
+  }
+  return out;
 }
 
 function siteControlledForPlacement(
@@ -7029,7 +7082,7 @@ function buildPendingTargetOverlay(g: Game): PendingTargetOverlay {
     for (let yy = 0; yy < g.height; yy += 1) {
       for (let xx = 0; xx < g.width; xx += 1) {
         if (xx === pendingWaypoint.a.x && yy === pendingWaypoint.a.y) continue;
-        if (!cellOf(g, xx, yy).site) continue;
+        if (!resolveAdventureActionTargetSite(g, pendingWaypoint.pid as PlayerId, xx, yy, { materialize: false })) continue;
         addLegal(xx, yy);
       }
     }
@@ -7169,15 +7222,15 @@ function buildPendingTargetOverlay(g: Game): PendingTargetOverlay {
       if (/^Sow the Earth$/i.test(name)) {
         for (let yy = 0; yy < g.height; yy += 1) {
           for (let xx = 0; xx < g.width; xx += 1) {
-            const cell = cellOf(g, xx, yy);
+            const site = resolveAdventureActionTargetSite(g, pendingPlay.pid as PlayerId, xx, yy, { materialize: false });
             if (auraByNameAtAny(g, 'Salt the Earth', xx, yy)) continue;
-            if (!cell.site || cell.site.rubble) addLegal(xx, yy);
+            if (!site || site.rubble) addLegal(xx, yy);
           }
         }
       } else if (/^Salt the Earth$/i.test(name)) {
         for (let yy = 0; yy < g.height; yy += 1) {
           for (let xx = 0; xx < g.width; xx += 1) {
-            const site = cellOf(g, xx, yy).site;
+            const site = resolveAdventureActionTargetSite(g, pendingPlay.pid as PlayerId, xx, yy, { materialize: false });
             if (site && !site.rubble) addLegal(xx, yy);
           }
         }
@@ -12932,6 +12985,14 @@ const parseSubTypes = (raw: RawRow['subTypes']): string[] | undefined => {
   return list.length > 0 ? list : undefined
 }
 
+const normalizeUnitSubTypes = (name: string, subTypes: string[] | undefined): string[] | undefined => {
+  const next = Array.isArray(subTypes) ? [...subTypes] : [];
+  if (/^Skeleton$/i.test(name) && !next.some((entry) => /^Undead$/i.test(entry))) {
+    next.push('Undead');
+  }
+  return next.length > 0 ? next : undefined;
+}
+
 const unitQualifiesForTournamentGrounds = (card: Extract<Card, { kind: 'Unit' }>): boolean => {
   if (cardHasSubtype(card, 'Knight')) return true;
   const name = (card.name ?? '').toLowerCase();
@@ -13629,7 +13690,7 @@ function mapRowToCard(r: RawRow): Card | null {
       imageSlug: setInfo.slug ?? r.imageSlug ?? undefined,
       provides: parseProvidesElements(r.rulesText),
       providesGeneric: parseProvidesGeneric(r.rulesText),
-      image, subTypes: parseSubTypes(r.subTypes),
+      image, subTypes: normalizeUnitSubTypes(r.name, parseSubTypes(r.subTypes)),
       size2x2: /^Mountain Giant$/i.test(r.name)
   } as any;
   if (flags.ward) (unit as any)._ward = 1;
@@ -13745,11 +13806,8 @@ function regionAllowedForUnit(g: Game, u: Unit, region: Region, atCell: Cell, x?
   const adventureTile = x != null && y != null ? adventureTileFrom(g, x, y) : null;
   const treatHiddenAsRubble = !atCell.site && adventureTileHasHiddenAtlas(adventureTile);
   const treatAdventureSiteStubAsSurface = !atCell.site && adventureTileHasTraversableSite(adventureTile);
-  const adventureActive = Boolean((g as any)?._adventure?.enabled);
   if (u.kind === 'Avatar') {
-    // In Adventure mode, allow avatars to step onto any surface tile (even if no site is present).
-    if (adventureActive) return region === 'surface';
-    return region === 'surface' && (atCell.site != null || treatHiddenAsRubble);
+    return region === 'surface' && (atCell.site != null || treatHiddenAsRubble || treatAdventureSiteStubAsSurface);
   }
   const t = u as Token
   const silenced = unitIsSilenced(g, u)
@@ -21208,8 +21266,32 @@ function dropAdventureEquippedCardsAtAvatarTile(g: Game, pid: PlayerId, av: Avat
   tile.entered = true;
   for (const card of dropped) {
     clearBaldassareLootId(g, pid, card.id);
-    tile.cards.push(adventureRewardStubFromCard(card));
+    tile.cards.push(adventureRewardStubFromCard(card, { faceDown: true, lootDrop: true }));
   }
+  return droppedNames;
+}
+
+function dropAdventureCarriedArtifactsAtAvatarTile(g: Game, av: Avatar): string[] {
+  const carried = getCarriedArtifacts(g, av);
+  if (carried.length === 0) return [];
+  const cell = inside(g, av.x, av.y) ? cellOf(g, av.x, av.y) : null;
+  if (!cell) return [];
+  const droppedNames: string[] = [];
+  av.carrying = Array.isArray(av.carrying) ? av.carrying : [];
+  for (const artifact of carried) {
+    artifact.carriedBy = null;
+    artifact.x = av.x;
+    artifact.y = av.y;
+    artifact.region = 'surface';
+    if (!cell.artifacts.some((entry) => entry.id === artifact.id)) {
+      cell.artifacts.push(artifact);
+    }
+    syncCarryableArtifactController(g, artifact);
+    handleArtifactRegionChange(g, artifact);
+    av.carrying = av.carrying.filter((id) => id !== artifact.id);
+    droppedNames.push(artifact.name ?? 'Unknown Artifact');
+  }
+  refreshUnitArtifactPassives(g, av);
   return droppedNames;
 }
 
@@ -21228,15 +21310,6 @@ function teleportAdventureAvatarToRespawn(g: Game, av: Avatar, x: number, y: num
   if (!nextCell.units.some((unit) => unit.id === av.id)) {
     nextCell.units.push(av);
   }
-  const carried = g.artifacts.filter((artifact) => artifact.carriedBy === av.id);
-  for (const artifact of carried) {
-    if (prevCell) prevCell.artifacts = prevCell.artifacts.filter((entry) => entry.id !== artifact.id);
-    artifact.x = x;
-    artifact.y = y;
-    artifact.region = 'surface';
-    handleArtifactRegionChange(g, artifact);
-  }
-  if (carried.length > 0) refreshUnitArtifactPassives(g, av);
   const advRuntime: AdventureRuntime | undefined = (g as any)._adventure;
   if (advRuntime?.enabled && advRuntime.scenario) {
     const tile = advRuntime.scenario.tiles[advKey(x, y)];
@@ -21261,6 +21334,7 @@ function handleAdventureAvatarRespawn(g: Game, av: Avatar): boolean {
     seatId: pid === 1 ? adventureEntitySeatId(av) : null,
   });
   const droppedNames = dropAdventureEquippedCardsAtAvatarTile(g, pid, av);
+  const droppedArtifacts = dropAdventureCarriedArtifactsAtAvatarTile(g, av);
   setAdventureProtectedDDForAvatar(g, av, false);
   delete av.deathsDoor;
   delete (av as any)._deathDoorTurn;
@@ -21274,8 +21348,12 @@ function handleAdventureAvatarRespawn(g: Game, av: Avatar): boolean {
     droppedNames.length > 0
       ? ` They drop ${droppedNames.join(', ')}.`
       : '';
+  const artifactLabel =
+    droppedArtifacts.length > 0
+      ? ` Their artifacts fall away: ${droppedArtifacts.join(', ')}.`
+      : '';
   g.log.unshift(
-    `[Adventure] ${av.name} is defeated and respawns at ${tileLabel(g, respawn.x, respawn.y)} with 5 life.${claimLabel}${droppedLabel}`
+    `[Adventure] ${av.name} is defeated and respawns at ${tileLabel(g, respawn.x, respawn.y)} with 5 life.${claimLabel}${droppedLabel}${artifactLabel}`
   );
   return true;
 }
@@ -22307,12 +22385,15 @@ function pendingMoveAttackPossible(
   const moverIsAirborne = !!(unit as any).airborne && attackAt.region === 'surface';
 
   let hereEnemies = unitArrayAtRegion(g, attackAt.x, attackAt.y, attackAt.region).filter(
-    (candidate) => candidate.id !== unit.id && candidate.player !== pid
+    (candidate) =>
+      candidate.id !== unit.id &&
+      adventureUnitCountsAsEnemyFor(g, pid, candidate) &&
+      !unitHiddenByStealthFromPlayer(g, candidate, pid)
   );
   if (siteIsDome && site && site.controller !== pid) {
     hereEnemies = [];
   }
-  let enemySite = !!site && site.controller !== pid && !siteIsDome;
+  let enemySite = !!site && site.controller != null && site.controller !== pid && !siteIsDome;
   if (enemySite && attackAt.region !== 'surface' && !putridPresenceNearby) {
     enemySite = false;
   }
@@ -23035,7 +23116,7 @@ function listAdjacentDefenders(g: Game, defenderPid: PlayerId, x: number, y: num
   for (const [cx, cy] of pts) {
     if (!inside(g, cx, cy)) continue
     for (const u of unitArrayAtRegion(g, cx, cy, region)) {
-       if (u.player === defenderPid && !(u as any)._cannotDefend && canTapToPay(g, u)) out.push(u)
+       if (u.player === defenderPid && !adventureUnitIsNeutralParty(u) && !(u as any)._cannotDefend && canTapToPay(g, u)) out.push(u)
      }
    }
    return out
@@ -23298,7 +23379,7 @@ function castCraterize(g: Game, pid: PlayerId, x: number, y: number): void {
     return;
   }
   const cell = cellOf(g, x, y);
-  const site = cell.site;
+  const site = resolveAdventureActionTargetSite(g, pid, x, y, { materialize: true });
   if (!site || site.rubble) {
     g.log.unshift('Craterize fizzles — the selected tile has no intact site.');
     requestGameSync?.();
@@ -23362,8 +23443,8 @@ function castCraterize(g: Game, pid: PlayerId, x: number, y: number): void {
     const tx = x + dx;
     const ty = y + dy;
     if (!inside(g, tx, ty)) continue;
-    const targetCell = cellOf(g, tx, ty);
-    if (targetCell.site && !targetCell.site.rubble) {
+    const targetSite = resolveAdventureActionTargetSite(g, pid, tx, ty, { materialize: false });
+    if (targetSite && !targetSite.rubble) {
       affectedSites.add(key(tx, ty));
     }
   }
@@ -23383,7 +23464,8 @@ function castCraterize(g: Game, pid: PlayerId, x: number, y: number): void {
     if (!affectedSites.has(key(tx, ty))) return;
     const tileCell = cellOf(g, tx, ty);
     const regions: Region[] = ['surface', 'underground'];
-    if (tileCell.site && tileCell.site.isWater) regions.push('underwater');
+    const tileSite = resolveAdventureActionTargetSite(g, pid, tx, ty, { materialize: false });
+    if (tileSite && isSiteWater(g, tileSite, tx, ty)) regions.push('underwater');
     let count = 0;
     for (const region of regions) {
       const units = unitArrayAtRegion(g, tx, ty, region);
@@ -24688,9 +24770,10 @@ registerSpell({
   resolve(ctx, params) {
     if (params.kind !== 'click') return false;
     const g = ctx.state as Game;
+    const pid = ctx.pid as PlayerId;
     const region = regionFromView(g);
     const cell = cellOf(g, params.x, params.y);
-    const site = cell.site;
+    const site = resolveAdventureActionTargetSite(g, pid, params.x, params.y, { materialize: false });
     if (!site || site.rubble) {
       g.log.unshift('Apply Alkahest finds no site to scour.');
       requestGameSync?.();
@@ -24888,7 +24971,7 @@ registerSpell({
     const g = ctx.state as Game;
     const pid = ctx.pid as PlayerId;
     const cell = cellOf(g, params.x, params.y);
-    const site = cell.site;
+    const site = resolveAdventureActionTargetSite(g, pid, params.x, params.y, { materialize: false });
     if (!site || !isSiteWater(g, site, params.x, params.y)) {
       g.log.unshift('Dredge requires a water site.');
       requestGameSync?.();
@@ -24929,7 +25012,7 @@ registerSpell({
     const g = ctx.state as Game;
     const pid = ctx.pid as PlayerId;
     const cell = cellOf(g, params.x, params.y);
-    const site = cell.site;
+    const site = resolveAdventureActionTargetSite(g, pid, params.x, params.y, { materialize: false });
     if (!site || isSiteWater(g, site, params.x, params.y)) {
       g.log.unshift('Exhume requires a land site.');
       requestGameSync?.();
@@ -25847,7 +25930,7 @@ registerSpell({
     const g = ctx.state as Game;
     const pid = ctx.pid as PlayerId;
     const cell = cellOf(g, params.x, params.y);
-    const site = cell.site;
+    const site = resolveAdventureActionTargetSite(g, pid, params.x, params.y, { materialize: false });
     if (!site || !isSiteWater(g, site, params.x, params.y)) {
       g.log.unshift('Call of the Sea requires a water site.');
       requestGameSync?.();
@@ -26222,7 +26305,7 @@ registerSpell({
       return false;
     }
     const cell = cellOf(g, params.x, params.y);
-    const site = cell.site;
+    const site = resolveAdventureActionTargetSite(g, pid, params.x, params.y, { materialize: false });
     if (!site || site.rubble || !isSiteWater(g, site, params.x, params.y)) {
       g.log.unshift('Baptize needs a water site.');
       requestGameSync?.();
@@ -29735,7 +29818,7 @@ registerSpell({
       return;
     }
     const cell = cellOf(g, params.x, params.y) as Cell & { _homecoming?: boolean };
-    const site = cell.site;
+    const site = resolveAdventureActionTargetSite(g, ctx.pid as PlayerId, params.x, params.y, { materialize: true });
     if (!site || site.rubble) {
       g.log.unshift('Homecoming needs a site to center on.');
       requestGameSync?.();
@@ -30973,8 +31056,8 @@ function teleportHeadlessHaunts(g: Game, pid: PlayerId) {
     const options: Array<{ x: number; y: number; region: Region }> = [];
     for (let y = 0; y < g.height; y++) {
       for (let x = 0; x < g.width; x++) {
-        const cell = cellOf(g, x, y);
-        if (cell.site) options.push({ x, y, region: 'surface' });
+        const site = resolveAdventureActionTargetSite(g, pid, x, y, { materialize: false });
+        if (site) options.push({ x, y, region: 'surface' });
         else if (canVoid) options.push({ x, y, region: 'void' });
       }
     }
@@ -31004,8 +31087,8 @@ function teleportHauntlessHeads(g: Game, pid: PlayerId) {
     const options: Array<{ x: number; y: number; region: Region }> = [];
     for (let y = 0; y < g.height; y++) {
       for (let x = 0; x < g.width; x++) {
-        const cell = cellOf(g, x, y);
-        if (cell.site) options.push({ x, y, region: 'surface' });
+        const site = resolveAdventureActionTargetSite(g, pid, x, y, { materialize: false });
+        if (site) options.push({ x, y, region: 'surface' });
         else if (canVoid) options.push({ x, y, region: 'void' });
       }
     }
@@ -41751,12 +41834,7 @@ function runSiteGenesis(
   }
 
   if (/^(?:Arid|Remote|Red) Desert$/i.test(name)) {
-    const near: Array<{ x: number; y: number }> = [];
-    for (let yy = y - 1; yy <= y + 1; yy++) for (let xx = x - 1; xx <= x + 1; xx++) {
-      if (!inside(g, xx, yy)) continue;
-      if (xx === x && yy === y) continue;
-      if (cellOf(g, xx, yy).site) near.push({ x: xx, y: yy });
-    }
+    const near = nearbyTargetableSites(g, pid, x, y);
     if (near.length === 0) { g.log.unshift('Arid Desert — no nearby site.'); return; }
 
     const resolveDesert = (target: { x: number; y: number }) => {
@@ -41795,7 +41873,7 @@ function runSiteGenesis(
         title: 'Arid Desert',
         message: formatTileText(g, 'Choose a nearby site to scour.'),
         options: near.map((p, i) => ({
-          label: formatTileText(g, `(${p.x + 1}, ${p.y + 1})`),
+          label: formatTileText(g, `${p.site.name} @ (${p.x + 1}, ${p.y + 1})`),
           value: i,
         })),
         allowCancel: true,
@@ -42669,19 +42747,14 @@ function runSiteGenesis(
   }
 
   if (/^(Red|Remote) Desert$/i.test(name)) {
-    const near: Array<{ x: number; y: number }> = [];
-    for (let yy = y - 1; yy <= y + 1; yy++) for (let xx = x - 1; xx <= x + 1; xx++) {
-      if (!inside(g, xx, yy)) continue;
-      if (xx === x && yy === y) continue;
-      if (cellOf(g, xx, yy).site) near.push({ x: xx, y: yy });
-    }
+    const near = nearbyTargetableSites(g, pid, x, y);
     if (near.length === 0) { g.log.unshift(`${name} — no nearby site.`); return; }
     void (async () => {
       const idx = await uiSelectOne<number>({
         title: name,
         message: formatTileText(g, 'Choose a nearby site to scour.'),
         options: near.map((p, i) => ({
-          label: formatTileText(g, `(${p.x + 1}, ${p.y + 1})`),
+          label: formatTileText(g, `${p.site.name} @ (${p.x + 1}, ${p.y + 1})`),
           value: i,
         })),
         allowCancel: true,
@@ -45572,11 +45645,12 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
 
     if (isSow) {
       const cell = cellOf(g, x, y);
+      const targetSite = resolveAdventureActionTargetSite(g, pid, x, y, { materialize: false });
       if (auraByNameAtAny(g, 'Salt the Earth', x, y)) {
         g.log.unshift('Salt the Earth forbids playing a site here.');
         return;
       }
-      if (cell.site && !cell.site.rubble) { g.log.unshift('Sow the Earth must target an empty void square.'); return; }
+      if (targetSite && !targetSite.rubble) { g.log.unshift('Sow the Earth must target an empty void square.'); return; }
       const deck = g.decks?.[pid]?.atlas;
       if (!Array.isArray(deck) || deck.length === 0) { g.log.unshift('Sow the Earth — atlas deck is empty.'); return; }
       const confirmSow = await uiConfirm({
@@ -45625,7 +45699,7 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
     }
     if (isSalt) {
       const cell = cellOf(g, x, y);
-      const site = cell.site;
+      const site = resolveAdventureActionTargetSite(g, pid, x, y, { materialize: true });
       if (!site || site.rubble) {
         g.log.unshift('Salt the Earth must target a standing site.');
         return;
@@ -48478,9 +48552,15 @@ registerAbility('Savior', {
     const candidates = g.board
       .flat()
       .flatMap(cell => cell.units)
-      .filter(u => u.kind !== 'Avatar' && u.player === pid && (u as Token).summonedThisTurn) as Token[];
+      .filter(
+        (u) =>
+          u.kind !== 'Avatar' &&
+          u.player === pid &&
+          (u as Token).summonedThisTurn &&
+          !unitHasSubtype(g, u, 'Evil')
+      ) as Token[];
     if (candidates.length === 0) {
-      g.log.unshift('Savior: no minion summoned this turn to ward.');
+      g.log.unshift('Savior: no non-Evil minion summoned this turn to ward.');
       return;
     }
 
@@ -48489,9 +48569,15 @@ registerAbility('Savior', {
       const refreshed = gState.board
         .flat()
         .flatMap(cell => cell.units)
-        .filter(u => u.kind !== 'Avatar' && u.player === pid && (u as Token).summonedThisTurn) as Token[];
+        .filter(
+          (u) =>
+            u.kind !== 'Avatar' &&
+            u.player === pid &&
+            (u as Token).summonedThisTurn &&
+            !unitHasSubtype(gState, u, 'Evil')
+        ) as Token[];
       if (refreshed.length === 0) {
-        gState.log.unshift('Savior: no summoned minion remains to ward.');
+        gState.log.unshift('Savior: no non-Evil summoned minion remains to ward.');
         requestGameSync?.();
         return;
       }
@@ -61607,7 +61693,14 @@ const buildAvatarActions = (pidFor: PlayerId) => {
             }
             const options = DIRS4
               .map(([dx, dy]) => ({ x: pos.x + dx, y: pos.y + dy }))
-              .filter(p => inside(game!, p.x, p.y) && !cellOf(game!, p.x, p.y).site);
+              .filter((p) => {
+                if (!inside(game!, p.x, p.y)) return false;
+                if (cellOf(game!, p.x, p.y).site) return false;
+                const advTile = adventureTileFrom(game!, p.x, p.y);
+                if (adventureTileHasUnresolvedSiteStub(advTile)) return false;
+                if (adventureTileHasHiddenAtlas(advTile)) return false;
+                return true;
+              });
             if (options.length === 0) {
               game!.log.unshift('Cloud City finds no adjacent void to occupy.');
               setGame(structuredClone(game!));
@@ -61634,8 +61727,28 @@ const buildAvatarActions = (pidFor: PlayerId) => {
             }
             const originCell = cellOf(game!, pos.x, pos.y);
             const destCell = cellOf(game!, choice.x, choice.y);
+            const advRuntime: AdventureRuntime | undefined = (game as any)._adventure;
+            const originAdventureTile = advRuntime?.scenario?.tiles?.[advKey(pos.x, pos.y)];
+            if (originAdventureTile) {
+              for (const stub of originAdventureTile.cards) {
+                if (adventureStubIsSite(stub) && stub.resolved !== true) {
+                  stub.resolved = true;
+                }
+              }
+              originAdventureTile.revealed = true;
+              originAdventureTile.entered = true;
+              originAdventureTile.fog = false;
+            }
+            const destAdventureTile = advRuntime?.scenario?.tiles?.[advKey(choice.x, choice.y)];
+            if (destAdventureTile) {
+              destAdventureTile.revealed = true;
+              destAdventureTile.entered = true;
+              destAdventureTile.fog = false;
+            }
             originCell.site = null;
             destCell.site = site;
+            (site as any)._pos = { x: choice.x, y: choice.y };
+            moveAdventureClaimState(game!, pos.x, pos.y, choice.x, choice.y);
             for (let i = originCell.units.length - 1; i >= 0; i--) {
               const unit = originCell.units[i];
               if ((unit as any).region === 'surface') {
@@ -74268,6 +74381,7 @@ function Board({
   const [hoverCarry, setHoverCarry] = useState<{ arts: Artifact[]; x: number; y: number } | null>(null)
   const [foregroundUnitId, setForegroundUnitId] = useState<string | null>(null);
   const [hoveredPendingTileKey, setHoveredPendingTileKey] = useState<string | null>(null);
+  const [selectedPendingTileKey, setSelectedPendingTileKey] = useState<string | null>(null);
   const [selectedPendingDirectAttackKey, setSelectedPendingDirectAttackKey] = useState<string | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
   const [avatarTileScale, setAvatarTileScale] = useState(1);
@@ -75352,6 +75466,8 @@ function Board({
     if (previousPendingMoveSignatureRef.current === pendingMoveSignature) return;
     previousPendingMoveSignatureRef.current = pendingMoveSignature;
     setHoveredPendingTileKey(null);
+    setSelectedPendingTileKey(null);
+    setSelectedPendingDirectAttackKey(null);
   }, [pendingMoveSignature]);
   const handlePendingTileHover = useCallback((x: number, y: number, hovered: boolean) => {
     const key = pendingTileKey(x, y);
@@ -75360,9 +75476,15 @@ function Board({
       return prev === key ? null : prev;
     });
   }, []);
+  const handlePendingTileSelect = useCallback((x: number, y: number) => {
+    const key = pendingTileKey(x, y);
+    setSelectedPendingTileKey(key);
+    setHoveredPendingTileKey(key);
+  }, []);
   useEffect(() => {
     if (!pendingTargetOverlay.active) {
       setHoveredPendingTileKey((prev) => (prev == null ? prev : null));
+      setSelectedPendingTileKey((prev) => (prev == null ? prev : null));
       return;
     }
     setHoveredPendingTileKey((prev) => {
@@ -75370,19 +75492,45 @@ function Board({
       if (pendingTargetOverlay.legalTiles.has(prev) || pendingTargetOverlay.softTiles.has(prev)) return prev;
       return null;
     });
+    setSelectedPendingTileKey((prev) => {
+      if (!prev) return prev;
+      if (pendingTargetOverlay.legalTiles.has(prev) || pendingTargetOverlay.softTiles.has(prev)) return prev;
+      return null;
+    });
   }, [pendingTargetOverlay]);
-  const hoveredPendingTile = useMemo(() => {
-    if (!hoveredPendingTileKey) return null;
-    const [sx, sy] = hoveredPendingTileKey.split(',');
+  const pendingTileCoordsFromKey = useCallback((key: string | null) => {
+    if (!key) return null;
+    const [sx, sy] = key.split(',');
     const x = Number.parseInt(sx, 10);
     const y = Number.parseInt(sy, 10);
     if (!Number.isFinite(x) || !Number.isFinite(y) || !inside(game, x, y)) return null;
     return { x, y };
-  }, [hoveredPendingTileKey, game]);
+  }, [game]);
+  const hoveredPendingTile = useMemo(() => {
+    return pendingTileCoordsFromKey(hoveredPendingTileKey);
+  }, [hoveredPendingTileKey, pendingTileCoordsFromKey]);
+  const selectedPendingTile = useMemo(() => {
+    return pendingTileCoordsFromKey(selectedPendingTileKey);
+  }, [selectedPendingTileKey, pendingTileCoordsFromKey]);
   const hoveredPendingTileAllowed = useMemo(() => {
     if (!hoveredPendingTileKey) return false;
     return pendingTargetOverlay.legalTiles.has(hoveredPendingTileKey) || pendingTargetOverlay.softTiles.has(hoveredPendingTileKey);
   }, [hoveredPendingTileKey, pendingTargetOverlay]);
+  const selectedPendingTileAllowed = useMemo(() => {
+    if (!selectedPendingTileKey) return false;
+    return pendingTargetOverlay.legalTiles.has(selectedPendingTileKey) || pendingTargetOverlay.softTiles.has(selectedPendingTileKey);
+  }, [selectedPendingTileKey, pendingTargetOverlay]);
+  const activePendingTileKey = selectedPendingTileAllowed
+    ? selectedPendingTileKey
+    : hoveredPendingTileAllowed
+      ? hoveredPendingTileKey
+      : null;
+  const activePendingTile = selectedPendingTileAllowed
+    ? selectedPendingTile
+    : hoveredPendingTileAllowed
+      ? hoveredPendingTile
+      : null;
+  const activePendingTileAllowed = Boolean(activePendingTileKey && activePendingTile);
   const mapUnitAnchorToOverlayPercent = useCallback((unit: Unit) => {
     const ux = Number((unit as any).x);
     const uy = Number((unit as any).y);
@@ -75429,20 +75577,23 @@ function Board({
     mapUnitAnchorToOverlayPercent,
     mapGameCoordToOverlayPercent,
   ]);
-  const hoveredPendingMoveDestination = useMemo(() => {
-    if (!pendingMoveData || !hoveredPendingTile || !hoveredPendingTileAllowed) return null;
-    return pickPendingMoveDestination(pendingMoveData, hoveredPendingTile.x, hoveredPendingTile.y, game.viewRegion);
-  }, [pendingMoveData, hoveredPendingTile, hoveredPendingTileAllowed, game.viewRegion]);
+  const activePendingMoveDestination = useMemo(() => {
+    if (!pendingMoveData || !activePendingTile || !activePendingTileAllowed) return null;
+    return pickPendingMoveDestination(pendingMoveData, activePendingTile.x, activePendingTile.y, game.viewRegion);
+  }, [pendingMoveData, activePendingTile, activePendingTileAllowed, game.viewRegion]);
   const pendingHoverPoint = useMemo(() => {
-    if (!hoveredPendingTile || !hoveredPendingTileAllowed) return null;
-    const tilePoint = mapGameCoordToOverlayPercent(hoveredPendingTile.x, hoveredPendingTile.y);
+    if (!activePendingTile || !activePendingTileAllowed) return null;
+    const tilePoint = mapGameCoordToOverlayPercent(activePendingTile.x, activePendingTile.y);
     if (!tilePoint) return null;
-    if (!pendingMoveData || !hoveredPendingMoveDestination) return tilePoint;
+    if (!pendingMoveData || !activePendingMoveDestination) return tilePoint;
 
     const pid = pendingMoveData.pending.pid as PlayerId;
-    const dest = hoveredPendingMoveDestination;
+    const dest = activePendingMoveDestination;
     const enemyUnits = unitArrayAtRegion(game, dest.x, dest.y, dest.region).filter(
-      (candidate) => candidate.id !== pendingMoveData.unit.id && candidate.player !== pid
+      (candidate) =>
+        candidate.id !== pendingMoveData.unit.id &&
+        adventureUnitCountsAsEnemyFor(game, pid, candidate) &&
+        !unitHiddenByStealthFromPlayer(game, candidate, pid)
     );
     if (enemyUnits.length === 1) {
       const anchoredEnemy = mapUnitAnchorToOverlayPercent(enemyUnits[0]);
@@ -75450,27 +75601,27 @@ function Board({
     }
     return tilePoint;
   }, [
-    hoveredPendingTile,
-    hoveredPendingTileAllowed,
+    activePendingTile,
+    activePendingTileAllowed,
     mapGameCoordToOverlayPercent,
     pendingMoveData,
-    hoveredPendingMoveDestination,
+    activePendingMoveDestination,
     game,
     mapUnitAnchorToOverlayPercent,
   ]);
-  const hoveredPendingMoveAttackPossible = useMemo(() => {
-    if (!pendingMoveData || !hoveredPendingMoveDestination || !hoveredPendingTile) return false;
+  const activePendingMoveAttackPossible = useMemo(() => {
+    if (!pendingMoveData || !activePendingMoveDestination || !activePendingTile) return false;
     if (pendingMoveData.pending.forceAbstain) return false;
     return pendingMoveAttackPossible(
       game,
       pendingMoveData.pending.pid,
       pendingMoveData.unit,
-      hoveredPendingMoveDestination,
-      { x: hoveredPendingTile.x, y: hoveredPendingTile.y, region: hoveredPendingMoveDestination.region },
+      activePendingMoveDestination,
+      { x: activePendingTile.x, y: activePendingTile.y, region: activePendingMoveDestination.region },
     );
-  }, [pendingMoveData, hoveredPendingMoveDestination, hoveredPendingTile, game]);
-  const showPendingMoveMoveChoice = Boolean(hoveredPendingMoveDestination);
-  const showPendingMoveAttackChoice = Boolean(hoveredPendingMoveDestination && hoveredPendingMoveAttackPossible);
+  }, [pendingMoveData, activePendingMoveDestination, activePendingTile, game]);
+  const showPendingMoveMoveChoice = Boolean(activePendingMoveDestination);
+  const showPendingMoveAttackChoice = Boolean(activePendingMoveDestination && activePendingMoveAttackPossible);
   const pendingMoveIntentAnchors = useMemo(() => {
     if (!pendingHoverPoint || !showPendingMoveMoveChoice) return null;
     const clampX = (value: number) => Math.min(95, Math.max(5, value));
@@ -75492,7 +75643,7 @@ function Board({
     };
   }, [boardColumns, boardRows, pendingHoverPoint, showPendingMoveMoveChoice, showPendingMoveAttackChoice]);
   const pendingMoveRegionIntentButtons = useMemo(() => {
-    if (!pendingMoveData || !hoveredPendingTile || !hoveredPendingTileAllowed || !pendingHoverPoint) {
+    if (!pendingMoveData || !activePendingTile || !activePendingTileAllowed || !pendingHoverPoint) {
       return [] as Array<{
         key: string;
         label: string;
@@ -75503,9 +75654,9 @@ function Board({
     }
 
     const matches = pendingMoveData.options.filter((entry) => {
-      if (entry.x === hoveredPendingTile.x && entry.y === hoveredPendingTile.y) return true;
+      if (entry.x === activePendingTile.x && entry.y === activePendingTile.y) return true;
       if ((pendingMoveData.unit as any).size2x2 && entry.region === 'surface') {
-        return size2x2AnchorCoversTile(entry.x, entry.y, hoveredPendingTile.x, hoveredPendingTile.y);
+        return size2x2AnchorCoversTile(entry.x, entry.y, activePendingTile.x, activePendingTile.y);
       }
       return false;
     });
@@ -75578,8 +75729,8 @@ function Board({
     });
   }, [
     pendingMoveData,
-    hoveredPendingTile,
-    hoveredPendingTileAllowed,
+    activePendingTile,
+    activePendingTileAllowed,
     pendingHoverPoint,
     showPendingMoveAttackChoice,
     boardColumns,
@@ -75588,24 +75739,24 @@ function Board({
   const pendingMoveHasNonUnitAttackChoice = useMemo(() => {
     if (
       !pendingMoveData ||
-      !hoveredPendingTile ||
-      !hoveredPendingTileAllowed ||
-      !hoveredPendingMoveDestination ||
+      !activePendingTile ||
+      !activePendingTileAllowed ||
+      !activePendingMoveDestination ||
       pendingMoveData.pending.forceAbstain
     ) {
       return false;
     }
     const pid = pendingMoveData.pending.pid as PlayerId;
     const movingUnit = pendingMoveData.unit;
-    const focus = { x: hoveredPendingTile.x, y: hoveredPendingTile.y, region: hoveredPendingMoveDestination.region };
-    if (!pendingMoveAttackPossible(game, pid, movingUnit, hoveredPendingMoveDestination, focus)) {
+    const focus = { x: activePendingTile.x, y: activePendingTile.y, region: activePendingMoveDestination.region };
+    if (!pendingMoveAttackPossible(game, pid, movingUnit, activePendingMoveDestination, focus)) {
       return false;
     }
     const targetCell = cellOf(game, focus.x, focus.y);
     const putridPresenceNearby = putridPresenceAllowsSubsurfaceAttack(game, focus.x, focus.y);
     const site = targetCell.site;
     const siteIsDome = !!site && /^Dome of Osiros$/i.test(site.name ?? '');
-    let enemySite = !!site && site.controller !== pid && !siteIsDome;
+    let enemySite = !!site && site.controller != null && site.controller !== pid && !siteIsDome;
     if (enemySite && focus.region !== 'surface' && !putridPresenceNearby) {
       enemySite = false;
     }
@@ -75616,16 +75767,16 @@ function Board({
     return enemySite || hostileArtifactsHere.length > 0;
   }, [
     pendingMoveData,
-    hoveredPendingTile,
-    hoveredPendingTileAllowed,
-    hoveredPendingMoveDestination,
+    activePendingTile,
+    activePendingTileAllowed,
+    activePendingMoveDestination,
     game,
   ]);
   const pendingMoveDirectAttackOptions = useMemo(() => {
     if (
       !pendingMoveData ||
-      !hoveredPendingTile ||
-      !hoveredPendingTileAllowed ||
+      !activePendingTile ||
+      !activePendingTileAllowed ||
       pendingMoveData.pending.forceAbstain
     ) return [] as Array<{
       key: string;
@@ -75638,7 +75789,7 @@ function Board({
     const pid = pendingMoveData.pending.pid as PlayerId;
     const movingUnit = pendingMoveData.unit;
     const moverIsAirborne = !!(movingUnit as any).airborne;
-    const hoveredOptions = pendingMoveDestinationsAt(pendingMoveData, hoveredPendingTile.x, hoveredPendingTile.y);
+    const hoveredOptions = pendingMoveDestinationsAt(pendingMoveData, activePendingTile.x, activePendingTile.y);
     if (hoveredOptions.length === 0) {
       return [] as Array<{
         key: string;
@@ -75682,7 +75833,8 @@ function Board({
 
         const enemies = unitArrayAtRegion(game, focusTile.x, focusTile.y, option.region).filter((candidate) => {
           if (candidate.id === movingUnit.id) return false;
-          if (candidate.player === pid) return false;
+          if (!adventureUnitCountsAsEnemyFor(game, pid, candidate)) return false;
+          if (unitHiddenByStealthFromPlayer(game, candidate, pid)) return false;
           const candidateRegion = ((candidate as any).region ?? option.region) as Region;
           const enemyAirborne = candidateRegion === 'surface' && !!(candidate as any).airborne;
           if (enemyAirborne && !moverIsAirborne) return false;
@@ -75728,8 +75880,8 @@ function Board({
     });
   }, [
     pendingMoveData,
-    hoveredPendingTile,
-    hoveredPendingTileAllowed,
+    activePendingTile,
+    activePendingTileAllowed,
     game,
     mapUnitAnchorToOverlayPercent,
   ]);
@@ -75763,9 +75915,9 @@ function Board({
     };
   }, [pendingSourcePoint, viewportSize.height, viewportSize.width]);
   const handlePendingMoveIntentClick = useCallback((intent: MoveAttackIntent) => {
-    if (!hoveredPendingTile || !showPendingMoveMoveChoice) return;
-    void onCellClick(hoveredPendingTile.x, hoveredPendingTile.y, { pendingMoveIntent: intent });
-  }, [hoveredPendingTile, showPendingMoveMoveChoice, onCellClick]);
+    if (!activePendingTile || !showPendingMoveMoveChoice) return;
+    void onCellClick(activePendingTile.x, activePendingTile.y, { pendingMoveIntent: intent });
+  }, [activePendingTile, showPendingMoveMoveChoice, onCellClick]);
   const handlePendingMoveRegionIntentClick = useCallback(
     (destination: { x: number; y: number; region: Region }) => {
       void onCellClick(destination.x, destination.y, { pendingMoveRegion: destination.region });
@@ -75947,8 +76099,10 @@ function Board({
                 tutorialFocusUnitId={tutorialFocusUnitId}
                 tutorialFocusLabel={tutorialFocusLabel}
                 pendingTargetState={pendingTargetState}
-                isPendingTargetHover={hoveredPendingTileKey === cellKey}
+                isPendingTargetHover={activePendingTileKey === cellKey}
+                isPendingTargetSelected={selectedPendingTileKey === cellKey}
                 onPendingTargetHover={pendingTargetOverlay.active ? handlePendingTileHover : undefined}
+                onPendingTargetSelect={pendingTargetOverlay.active ? handlePendingTileSelect : undefined}
                 pendingMoveInfo={
                   pendingMoveData
                     ? { pid: pendingMoveData.pending.pid as PlayerId, unitId: pendingMoveData.pending.unitId }
@@ -76339,7 +76493,9 @@ function BoardCell({
   tutorialFocusLabel,
   pendingTargetState,
   isPendingTargetHover,
+  isPendingTargetSelected,
   onPendingTargetHover,
+  onPendingTargetSelect,
   pendingMoveInfo,
   harbingerControllers,
 }: {
@@ -76384,7 +76540,9 @@ function BoardCell({
   tutorialFocusLabel?: string | null
   pendingTargetState?: 'legal' | 'soft' | null
   isPendingTargetHover?: boolean
+  isPendingTargetSelected?: boolean
   onPendingTargetHover?: (x: number, y: number, hovered: boolean) => void
+  onPendingTargetSelect?: (x: number, y: number) => void
   pendingMoveInfo?: PendingMoveBoardInfo | null
   harbingerControllers?: PlayerId[]
 }) {
@@ -76419,10 +76577,10 @@ function BoardCell({
   const adventureEntered = adventureTile?.entered ?? false;
   const showAdventureHiddenMarkers = false;
   const adventureSiteCard = !adventureFogged && adventureTile
-    ? adventureTile.cards.find(card => !card.faceDown && adventureStubIsSite(card))
+    ? adventureTile.cards.find(card => adventureSiteStubIsAvailable(card))
     : undefined;
   const adventureFaceDownSite = showAdventureHiddenMarkers && !adventureFogged && adventureTile
-    ? adventureTile.cards.find(card => adventureStubIsSite(card) && card.faceDown !== false)
+    ? adventureTile.cards.find(card => adventureStubIsSite(card) && card.faceDown !== false && card.resolved !== true)
     : undefined;
   const adventureVisibleLootDrops = !adventureFogged && adventureTile
     ? adventureTile.cards.filter(
@@ -76686,9 +76844,12 @@ function BoardCell({
   };
   const directPendingMoveCellClick = (opts?: PendingMoveTargetSelection) => {
     if (!pendingMoveActive || !pendingTargetState) return;
+    const wasPendingTargetSelected = !!isPendingTargetSelected;
+    const explicitPendingChoice = !!(opts?.pendingMoveIntent || opts?.pendingMoveTargetUnitId || opts?.pendingMoveRegion);
+    if (onPendingTargetSelect) onPendingTargetSelect(x, y);
     if (onPendingTargetHover) onPendingTargetHover(x, y, true);
     void onCellClick(x, y, {
-      pendingMoveTileSelected: !!isPendingTargetHover,
+      pendingMoveTileSelected: explicitPendingChoice || wasPendingTargetSelected,
       ...opts,
     });
   };
@@ -76696,6 +76857,10 @@ function BoardCell({
   const handleCellClick = () => {
     const now = Date.now();
     if (now - lastTouchActivationRef.current < 350) return;
+    const wasPendingTargetSelected = !!isPendingTargetSelected;
+    if (pendingTargetState && onPendingTargetSelect) {
+      onPendingTargetSelect(x, y);
+    }
     if (pendingTargetState && onPendingTargetHover) {
       onPendingTargetHover(x, y, true);
     }
@@ -76703,7 +76868,7 @@ function BoardCell({
       x,
       y,
       pendingTargetState
-        ? { pendingMoveTileSelected: !!isPendingTargetHover }
+        ? { pendingMoveTileSelected: wasPendingTargetSelected }
         : undefined,
     );
   };
@@ -76711,6 +76876,10 @@ function BoardCell({
     if (event.pointerType === 'mouse') return;
     lastTouchActivationRef.current = Date.now();
     event.preventDefault();
+    const wasPendingTargetSelected = !!isPendingTargetSelected;
+    if (pendingTargetState && onPendingTargetSelect) {
+      onPendingTargetSelect(x, y);
+    }
     if (pendingTargetState && onPendingTargetHover) {
       onPendingTargetHover(x, y, true);
     }
@@ -76718,7 +76887,7 @@ function BoardCell({
       x,
       y,
       pendingTargetState
-        ? { pendingMoveTileSelected: !!isPendingTargetHover }
+        ? { pendingMoveTileSelected: wasPendingTargetSelected }
         : undefined,
     );
   };
@@ -79639,6 +79808,19 @@ function unitHasSubtype(g: Game, u: Unit, subtype: string): boolean {
     if (needle === 'undead' && unitHasBaseSubtype(u, 'Mortal')) return true;
     if (needle === 'demon' && unitHasBaseSubtype(u, 'Angel')) return true;
   }
+  if (needle === 'evil') {
+    const countsAsMonster =
+      unitHasBaseSubtype(u, 'Monster') ||
+      (unitControlledByCorruptor(g, u) &&
+        (unitHasBaseSubtype(u, 'Beast') || (isBowerOfBlissActive(g) && unitHasRawSubtype(u, 'Mortal'))));
+    const countsAsUndead =
+      unitHasBaseSubtype(u, 'Undead') ||
+      (unitControlledByCorruptor(g, u) && unitHasBaseSubtype(u, 'Mortal'));
+    const countsAsDemon =
+      unitHasBaseSubtype(u, 'Demon') ||
+      (unitControlledByCorruptor(g, u) && unitHasBaseSubtype(u, 'Angel'));
+    if (countsAsMonster || countsAsUndead || countsAsDemon) return true;
+  }
   if (needle === 'beast' && isBowerOfBlissActive(g) && unitHasRawSubtype(u, 'Mortal')) return true
   return false
 }
@@ -81963,6 +82145,7 @@ function canDefendAtBattleLocation(
   region: Region,
   opts?: { siteAttack?: boolean },
 ): boolean {
+  if (adventureUnitIsNeutralParty(u)) return false;
   if (!(u as any)._cannotDefend) return true;
   if (!opts?.siteAttack) return false;
   if (!/^Skeleton$/i.test(u.name ?? '')) return false;
@@ -81978,6 +82161,7 @@ function listEligibleDefendersByMovement(g: Game, defenderPid: PlayerId, x: numb
     for (let xx = 0; xx < g.width; xx++) {
       for (const u of g.board[yy][xx].units) {
         if (u.player !== defenderPid) continue;
+        if (adventureUnitIsNeutralParty(u)) continue;
         if ((u as any)._cannotDefend) continue;
         if (!canTapToPay(g, u)) continue;
         if (!canReachCellThisAction(g, u, x, y, region)) continue;
@@ -82367,6 +82551,10 @@ async function resolveMoveAndAttack(
 
   const wasTapped = !!unit.tapped
   const wasInteracted = unit.kind !== 'Avatar' ? !!(unit as Token).interactedThisTurn : false
+  const restoreActionState = (target: Unit) => {
+    target.tapped = wasTapped;
+    if (target.kind !== 'Avatar') (target as Token).interactedThisTurn = wasInteracted;
+  };
 
   let didMove = false
   if (!staying) {
@@ -82376,9 +82564,9 @@ async function resolveMoveAndAttack(
       g.log.unshift(`${unit.name} moves to (${to.x + 1}, ${to.y + 1}) ${to.region}.`)
     } else {
       g.log.unshift(`${unit.name} cannot be moved.`)
+      requestGameSync?.();
+      return;
     }
-  } else {
-    g.log.unshift(`${unit.name} holds position at (${to.x + 1}, ${to.y + 1}) ${to.region}.`)
   }
   unit.tapped = true
   if (unit.kind !== 'Avatar') (unit as Token).interactedThisTurn = true
@@ -82505,6 +82693,17 @@ async function resolveMoveAndAttack(
     if (moverIsAirborne) return enemyAirborne || enemyRanged
     return true
   }
+  let attackerStealthRevealed = false;
+  const revealAttackerStealth = () => {
+    if (attackerStealthRevealed) return;
+    if (unit.kind === 'Avatar') return;
+    const token = unit as Token;
+    if (!token.stealth) return;
+    token.stealth = false;
+    maybeEndInfiltrate(g, token);
+    attackerStealthRevealed = true;
+    g.log.unshift(`${unit.name} reveals itself to attack.`);
+  };
   const maybePromptIntercept = async (messageOverride?: string): Promise<boolean> => {
     if (staying || hereEnemies.length === 0) return false;
     const defenderPid = pid === 1 ? 2 : 1;
@@ -82588,6 +82787,7 @@ async function resolveMoveAndAttack(
     const tileCell = cellOf(g, to.x, to.y);
     const currentSite = tileCell.site;
     if (!currentSite || currentSite.controller == null || currentSite.controller === pid) return;
+    revealAttackerStealth();
     await siegeSiteIfUnopposed(g, pid, unit, to.x, to.y);
   };
   const attackPossible = attackableEnemies.length > 0 || enemySite || hostileArtifactsHere.length > 0;
@@ -82602,6 +82802,7 @@ async function resolveMoveAndAttack(
     if (attackPossible) {
       g.log.unshift('Peace Offering forbids attacks against your foe this turn.');
     }
+    if (staying) restoreActionState(unit);
     requestGameSync?.();
     return;
   }
@@ -82615,6 +82816,11 @@ async function resolveMoveAndAttack(
     if (skipAttack && !staying && attackableEnemies.length > 0) {
       const intercepted = await maybePromptIntercept(`${unit.name} abstains — intercept?`);
       if (intercepted) return;
+    }
+    if (staying) {
+      restoreActionState(unit);
+      requestGameSync?.();
+      return;
     }
     await attemptSiegeIfPossible();
     requestGameSync?.();
@@ -82875,11 +83081,20 @@ async function resolveMoveAndAttack(
   }
 
   if (!choice) {
+    if (staying) {
+      restoreActionState(unit);
+    }
     if (attackSelectionCancelled) {
       g.log.unshift(`${unit.name} cancels the attack.`);
     } else {
       await attemptSiegeIfPossible();
     }
+    requestGameSync?.();
+    return;
+  }
+
+  if (staying && choice.kind === 'none') {
+    restoreActionState(unit);
     requestGameSync?.();
     return;
   }
@@ -82905,10 +83120,15 @@ async function resolveMoveAndAttack(
       cancelLabel: 'Cancel',
     });
     if (!confirmed) {
+      if (staying) restoreActionState(unit);
       g.log.unshift(`${unit.name} cancels the attack.`);
       requestGameSync?.();
       return;
     }
+  }
+
+  if (choice.kind !== 'none') {
+    revealAttackerStealth();
   }
 
   if (choice.kind === 'unit') {
@@ -82975,15 +83195,20 @@ async function resolveMoveAndAttack(
         }
       }
     }
-    const allEligible = listEligibleDefendersByMovement(g, defenderPid, to.x, to.y, to.region)
-      .filter(u => !unitHiddenByStealthFromPlayer(g, u, pid));
-    const tileDefenders = g.board[to.y][to.x].units.filter(u =>
-      u.player === defenderPid &&
-      u.region === to.region &&
-      !unitHiddenByStealthFromPlayer(g, u, pid) &&
-      canDefendAtBattleLocation(u, to.x, to.y, to.region, { siteAttack: choice.kind === 'site' }) &&
-      canTapToPay(g, u)
-    );
+    const defendingNeutralNpc = choice.kind === 'unit' && adventureUnitIsNeutralParty(choice.u);
+    const allEligible = defendingNeutralNpc
+      ? []
+      : listEligibleDefendersByMovement(g, defenderPid, to.x, to.y, to.region)
+          .filter(u => !unitHiddenByStealthFromPlayer(g, u, pid));
+    const tileDefenders = defendingNeutralNpc
+      ? []
+      : g.board[to.y][to.x].units.filter(u =>
+          u.player === defenderPid &&
+          u.region === to.region &&
+          !unitHiddenByStealthFromPlayer(g, u, pid) &&
+          canDefendAtBattleLocation(u, to.x, to.y, to.region, { siteAttack: choice.kind === 'site' }) &&
+          canTapToPay(g, u)
+        );
     const defenseTargetId = choice.kind === 'unit' ? ((choice.u as any).id as string | undefined) : undefined;
     const hasOptionalTileDefenders = defenseTargetId
       ? tileDefenders.some(u => (u as any).id !== defenseTargetId)

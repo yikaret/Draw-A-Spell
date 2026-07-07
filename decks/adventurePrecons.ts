@@ -69,7 +69,7 @@ export const ADVENTURE_PRECONS = {
   },
   Savior: {
     avatarName: 'Savior',
-    description: 'Savior adventure precon. Temporary shorter known-spell list until the remaining cards are added.',
+    description: 'Savior adventure precon.',
     known: [
       ord('Reckless Squire'),
       ord('Weightless Squire'),
@@ -79,12 +79,14 @@ export const ADVENTURE_PRECONS = {
       exc('Battering Ram'),
       exc('Bailey'),
       elite('Drums of Doom'),
+      elite('Valor'),
+      unique('White Hart'),
     ],
     equipped: [exc('Torshammar Trinket'), ord('Power of Flight'), exc('Torshammar Trinket')],
   },
   Sorcerer: {
     avatarName: 'Sorcerer',
-    description: 'Sorcerer adventure precon. Temporary shorter known-spell list until the remaining cards are added.',
+    description: 'Sorcerer adventure precon.',
     known: [
       ord('Magic Missiles'),
       ord('Riptide'),
@@ -93,6 +95,9 @@ export const ADVENTURE_PRECONS = {
       exc('Tide Naiads'),
       exc('Haast Eagle'),
       exc('Phantom Steed'),
+      elite('Black Cat'),
+      elite('Arcane Barrage'),
+      unique('Powerwish'),
     ],
     equipped: [ord('Ominous Owl'), ord('Miracle Workers'), ord('Magic Missiles')],
   },

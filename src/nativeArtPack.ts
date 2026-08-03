@@ -63,6 +63,47 @@ function encodePathSegments(path: string): string {
     .join('/');
 }
 
+function filesystemErrorMessage(error: unknown): string {
+  if (!error) return '';
+  if (typeof error === 'string') return error;
+  if (typeof error === 'object' && typeof (error as { message?: unknown }).message === 'string') {
+    return (error as { message: string }).message;
+  }
+  return '';
+}
+
+function isAlreadyExistsFilesystemError(error: unknown): boolean {
+  const message = filesystemErrorMessage(error).toLowerCase();
+  return (
+    message.includes('already exists') ||
+    message.includes('cannot be overwritten') ||
+    message.includes('file exists') ||
+    message.includes('eexist')
+  );
+}
+
+async function ensureDirectoryExists(path: string): Promise<void> {
+  if (!path) return;
+  try {
+    await Filesystem.mkdir({
+      directory: Directory.Data,
+      path,
+      recursive: true,
+    });
+    return;
+  } catch (error) {
+    if (!isAlreadyExistsFilesystemError(error)) throw error;
+  }
+
+  const stat = await Filesystem.stat({
+    directory: Directory.Data,
+    path,
+  });
+  if (stat.type !== 'directory') {
+    throw new Error(`Art pack install path is not a directory: ${path}`);
+  }
+}
+
 async function ensureRootWebUrl(): Promise<string> {
   await Filesystem.writeFile({
     directory: Directory.Data,
@@ -242,11 +283,7 @@ export async function downloadNativeArtPack(
   for (const entry of manifest.files) {
     const storagePath = storagePathForAsset(entry.path);
     const parentDir = storagePath.slice(0, storagePath.lastIndexOf('/'));
-    await Filesystem.mkdir({
-      directory: Directory.Data,
-      path: parentDir,
-      recursive: true,
-    });
+    await ensureDirectoryExists(parentDir);
     const { uri } = await Filesystem.getUri({
       directory: Directory.Data,
       path: storagePath,

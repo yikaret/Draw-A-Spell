@@ -2,12 +2,19 @@ import React, { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffe
 import { createPortal } from 'react-dom'
 import { getSpellAbility, runSpell, provideSpellHostHelpers, registerSpell } from './abilities/spells'
 import { installGeneratedSpells } from './abilities/spells.impl.generated'
+import { restoreShrinkEffectForTurn } from './abilities/shrink'
 import { provideAvatarHostHelpers } from './abilities/impl.generated'
 import { PRECONS, PRECON_COLLECTIONS, parseLine, PreconName } from "../decks/decks";
 import { ADVENTURE_PRECONS, type AdventurePreconName, type AdventureCardSpec } from "../decks/adventurePrecons";
 import { ADVENTURE_SCENARIO_PRESETS, type AdventureScenarioPreset } from "../decks/adventureScenarios";
 import { createCPU, type CPUHandle } from './ai/aiRuntime'
 import { createSimpleRulesAdapter } from './ai/simpleRulesAdapter'
+import {
+  chooseBestTacticalTargetIndex,
+  scoreDamageOpportunityFromSnapshot,
+  tacticalWeights,
+  type TacticalTargetSnapshot,
+} from './ai/cpu/tacticalScoring'
 import type {
   GameState as AiGameState,
   Action as AiAction,
@@ -29,6 +36,11 @@ import { PlayerHUD } from './ui/presentation/PlayerHUD'
 import { BoardView } from './ui/presentation/BoardView'
 import { CardInspectorBottomSheet, type InspectorAction } from './ui/presentation/CardInspectorBottomSheet'
 import { PixiImpactOverlay } from './ui/presentation/PixiImpactOverlay'
+import type { ThreeBattlefieldTile } from './ui/presentation/ThreeBattlefield'
+import { LandingIntroCinematic, LIGHTNING_BOLT_ART_SRCS } from './ui/presentation/LandingIntroCinematic'
+import { LandingCardBackdrop } from './ui/presentation/LandingCardBackdrop'
+import { FEATURED_LANDING_CARDS } from './ui/presentation/landingCardMontage'
+import { BattlefieldPlaymatFrame } from './ui/presentation/BattlefieldPlaymatFrame'
 import { useViewport } from './ui/layout/useViewport'
 import { MOTION, useReducedMotionPreference } from './ui/motion'
 import { computeDeckStats, type DeckEntry, type CardIndex, type DeckStats } from './brewing/computeDeckStats'
@@ -65,6 +77,11 @@ import {
   extractCuriosaCategoryLists,
   type CuriosaDeckEntry,
 } from './curiosaImport'
+
+const ThreeBattlefield = React.lazy(async () => {
+  const module = await import('./ui/presentation/ThreeBattlefield')
+  return { default: module.ThreeBattlefield }
+})
 // Polyfill structuredClone for older WebViews (prevents blank screen on mobile).
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore
@@ -111,7 +128,7 @@ const CARD_LIBRARY = new Map<string, Card>();
 const RUBBLE_CARD_NAME = 'Rubble';
 const DEFAULT_RUBBLE_IMAGE = '/assets/Images/bet-rubble-bt-s.png';
 type UiLayoutMode = 'landscape' | 'portrait';
-type PortraitBoardViewMode = 'full' | 'focus3x3';
+type BoardPerspectiveMode = 'topdown' | 'isometric';
 type AdventureViewportMode = 'full' | '9x9' | '7x7' | '5x5' | '3x3';
 type NativeArtPackUiState = {
   supported: boolean;
@@ -130,10 +147,10 @@ type PortraitDrawerTabId =
   | 'log'
   | 'notes'
   | 'views'
-  | 'draw'
   | 'hand'
   | 'settings';
 const UI_LAYOUT_MODE_STORAGE_KEY = 'sorcery.ui.layoutMode';
+const BOARD_PERSPECTIVE_STORAGE_KEY = 'sorcery.ui.boardPerspective';
 const SOUND_ENABLED_STORAGE_KEY = 'sorcery.sound.enabled';
 const ADVENTURE_VIEW_MODE_OPTIONS: Array<{
   mode: AdventureViewportMode;
@@ -161,13 +178,24 @@ function cycleAdventureViewportMode(
   return modes[nextIndex] ?? current;
 }
 
-function readStoredLayoutMode(): UiLayoutMode {
-  if (typeof window === 'undefined') return 'landscape';
+export function readStoredLayoutMode(): UiLayoutMode {
+  if (typeof window === 'undefined') return 'portrait';
   try {
     const raw = window.localStorage.getItem(UI_LAYOUT_MODE_STORAGE_KEY);
-    return raw === 'portrait' ? 'portrait' : 'landscape';
+    return raw === 'landscape' ? 'landscape' : 'portrait';
   } catch {
-    return 'landscape';
+    return 'portrait';
+  }
+}
+
+function readStoredBoardPerspective(): BoardPerspectiveMode {
+  if (typeof window === 'undefined') return 'isometric';
+  try {
+    return window.localStorage.getItem(BOARD_PERSPECTIVE_STORAGE_KEY) === 'topdown'
+      ? 'topdown'
+      : 'isometric';
+  } catch {
+    return 'isometric';
   }
 }
 
@@ -279,7 +307,7 @@ const BIG_IMPACT_LOG_PATTERN = /\b(explod|kills?|defeats?|for [4-9]\d*|for [2-9]
 
 type ModalOption<T> = { label: string; value: T; disabled?: boolean; description?: string }
 
-type ModalRequest =
+type ModalRequest = { pid?: PlayerId } & (
   | {
       id: number
       kind: 'single'
@@ -331,11 +359,13 @@ type ModalRequest =
       acknowledgeLabel?: string
       resolve: () => void
     }
+)
 
 let enqueueModalRequest: ((req: ModalRequest) => void) | null = null
 let modalRequestId = 0
 let requestGameSync: (() => void) | null = null
 let getLatestGameState: (() => Game | null) | null = null
+const moveAndAttackLocks = new WeakMap<Game, Set<string>>()
 
 // Multiplayer bridge so global UI helpers (modals) can route decisions across the network.
 type MpBridge = {
@@ -351,111 +381,20 @@ function FrameContainer({ children }: { children: React.ReactNode }) {
     <div
       style={{
         width: '100%',
+        maxWidth: '100%',
+        minWidth: 0,
         height: '100%',
         minHeight: '100vh',
         display: 'flex',
         flexDirection: 'column',
-        overflow: 'auto',
+        overflowX: 'hidden',
+        overflowY: 'auto',
         padding: 0,
         background: 'transparent',
         WebkitOverflowScrolling: 'touch',
       }}
     >
       {children}
-    </div>
-  );
-}
-// Fits the board to the available viewport by auto-scaling so it is never clipped.
-// If the board is smaller than the viewport, it is centered.
-function BoardFitViewport({ children, bottomInset = 0 }: { children: React.ReactNode; bottomInset?: number }) {
-  const outerRef = useRef<HTMLDivElement | null>(null);
-  const innerRef = useRef<HTMLDivElement | null>(null);
-  const [fitScale, setFitScale] = useState(1);
-  const [offset, setOffset] = useState({ x: 0, y: 0 });
-
-  const recompute = useCallback(() => {
-    const outer = outerRef.current;
-    const inner = innerRef.current;
-    if (!outer || !inner) return;
-
-    const o = outer.getBoundingClientRect();
-
-    // Natural content size (not affected by transforms)
-    const contentW = inner.scrollWidth || inner.getBoundingClientRect().width;
-    const contentH = inner.scrollHeight || inner.getBoundingClientRect().height;
-
-    // Safety padding to avoid tiny right/bottom clipping due to rounding/borders.
-    const pad = 16;
-    const reservedBottom = Math.max(0, bottomInset);
-    const usableHeight = Math.max(1, o.height - reservedBottom);
-    const availW = Math.max(1, o.width - pad * 2);
-    const availH = Math.max(1, usableHeight - pad * 2);
-
-    if (!contentW || !contentH) return;
-
-    // Scale down to fit; never scale up above 1.
-    const next = Math.min(1, availW / contentW, availH / contentH);
-
-    const drawW = contentW * next;
-    const drawH = contentH * next;
-
-    // Center the scaled content.
-    const cx = Math.round((o.width - drawW) / 2);
-    const cy = Math.round((usableHeight - drawH) / 2);
-
-    setFitScale(next);
-    setOffset({ x: cx, y: cy });
-  }, [bottomInset]);
-
-  useLayoutEffect(() => {
-    recompute();
-
-    const outer = outerRef.current;
-    const inner = innerRef.current;
-    if (!outer || !inner) return;
-
-    const ro = new SafeResizeObserver(() => {
-      recompute();
-    });
-
-    ro.observe(outer);
-    ro.observe(inner);
-
-    window.addEventListener('resize', recompute);
-    return () => {
-      ro.disconnect();
-      window.removeEventListener('resize', recompute);
-    };
-  }, [recompute]);
-
-  return (
-    <div
-      ref={outerRef}
-      style={{
-        position: 'relative',
-        width: '100%',
-        height: '100%',
-        overflow: 'hidden',
-        borderRadius: 14,
-        background: 'transparent',
-        boxShadow: 'none',
-      }}
-      aria-label="Board fit viewport"
-    >
-      <div
-        style={{
-          position: 'absolute',
-          left: 0,
-          top: 0,
-          transform: `translate(${offset.x}px, ${offset.y}px) scale(${fitScale})`,
-          transformOrigin: 'top left',
-          willChange: 'transform',
-        }}
-      >
-        <div ref={innerRef} style={{ display: 'inline-block' }}>
-          {children}
-        </div>
-      </div>
     </div>
   );
 }
@@ -1629,6 +1568,23 @@ const markAdventureLifeLostForAvatar = (g: Game, av: Avatar): void => {
     markLifeLostThisTurn(g, pid);
   }
 };
+
+function applyAvatarLifeLoss(
+  g: Game,
+  av: Avatar,
+  amount: number,
+  opts?: { deathDoorLog?: string },
+): number {
+  if (amount <= 0) return 0;
+  const prevLife = Math.max(0, Number(av.life ?? 0));
+  if (av.deathsDoor || prevLife <= 0) return 0;
+  av.life = Math.max(0, prevLife - amount);
+  const lost = prevLife - av.life;
+  if (lost <= 0) return 0;
+  markAdventureLifeLostForAvatar(g, av);
+  if (av.life === 0) enterDeathsDoor(g, av, opts?.deathDoorLog);
+  return lost;
+}
 
 const displayedManaForAvatar = (g: Game, av: Avatar): number => {
   const pid = av.player as PlayerId;
@@ -4204,6 +4160,98 @@ const CONSTRUCTED_RARITY_LIMITS: Record<AdvRarity | 'Other', number> = {
   Other: 4,
 };
 
+const BANNED_DECK_CARD_RULES: Record<string, { label: string; reason: string }> = {
+  "erik's curiosa": {
+    label: 'Banned',
+    reason: "Erik's Curiosa is banned and cannot be included in any deck or adventure loadout.",
+  },
+};
+
+function normalizeDeckCardNameKey(name?: string | null): string {
+  return `${name ?? ''}`.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function bannedDeckCardRule(cardOrName?: Card | string | null): { label: string; reason: string } | null {
+  const key = typeof cardOrName === 'string'
+    ? normalizeDeckCardNameKey(cardOrName)
+    : normalizeDeckCardNameKey(cardOrName?.name);
+  if (!key) return null;
+  return BANNED_DECK_CARD_RULES[key] ?? null;
+}
+
+function collectBannedDeckCardNames(cards: Card[]): string[] {
+  const found = new Map<string, string>();
+  for (const card of cards) {
+    const rule = bannedDeckCardRule(card);
+    if (!rule) continue;
+    const key = normalizeDeckCardNameKey(card.name);
+    if (!found.has(key)) found.set(key, card.name ?? key);
+  }
+  return Array.from(found.values());
+}
+
+function deckBannedCardIssues(decks: Decks): string[] {
+  const names = collectBannedDeckCardNames([
+    ...(decks.atlas ?? []),
+    ...(decks.spellbook ?? []),
+    ...collectionOf(decks),
+  ]);
+  return names.map((name) => `${name} is banned and cannot be included in decks.`);
+}
+
+function filterBannedDeckCards<T extends Card>(cards: T[]): { allowed: T[]; blocked: string[] } {
+  const allowed: T[] = [];
+  const blocked = new Map<string, string>();
+  for (const card of cards) {
+    const rule = bannedDeckCardRule(card);
+    if (rule) {
+      const key = normalizeDeckCardNameKey(card.name);
+      if (!blocked.has(key)) blocked.set(key, card.name ?? key);
+      continue;
+    }
+    allowed.push(card);
+  }
+  return { allowed, blocked: Array.from(blocked.values()) };
+}
+
+function sanitizeDeckForConstruction(deck?: Decks): { deck: Decks; blocked: string[] } {
+  const atlasResult = filterBannedDeckCards(deck?.atlas ?? []);
+  const spellResult = filterBannedDeckCards(deck?.spellbook ?? []);
+  const collectionResult = filterBannedDeckCards(deck?.collection ?? []);
+  const blocked = Array.from(new Set([
+    ...atlasResult.blocked,
+    ...spellResult.blocked,
+    ...collectionResult.blocked,
+  ]));
+  return {
+    deck: {
+      atlas: atlasResult.allowed,
+      spellbook: spellResult.allowed,
+      collection: collectionResult.allowed,
+      avatar: deck?.avatar ?? null,
+    },
+    blocked,
+  };
+}
+
+function sanitizeAdventureLoadoutCards(known: Card[] = [], equipped: Card[] = []): {
+  known: Card[];
+  equipped: Card[];
+  blocked: string[];
+} {
+  const knownResult = filterBannedDeckCards(known);
+  const equippedResult = filterBannedDeckCards(equipped);
+  return {
+    known: knownResult.allowed,
+    equipped: equippedResult.allowed,
+    blocked: Array.from(new Set([...knownResult.blocked, ...equippedResult.blocked])),
+  };
+}
+
+function withoutBannedDeckWarnings(warnings: string[]): string[] {
+  return warnings.filter((warning) => !/is banned and cannot be included in decks\.$/i.test(warning.trim()));
+}
+
 function constructedDeckWarnings(decks: Decks): string[] {
   const atlas = decks.atlas ?? [];
   const spells = decks.spellbook ?? [];
@@ -4215,6 +4263,7 @@ function constructedDeckWarnings(decks: Decks): string[] {
   const baseTotal = atlas.length + spells.length;
   if (baseTotal < 90) warnings.push(`Constructed decks need at least 90 cards between Atlas and Spellbook (currently ${baseTotal}).`);
   if (collection.length > 10) warnings.push(`Collection may have up to 10 cards (currently ${collection.length}).`);
+  warnings.push(...deckBannedCardIssues(decks));
 
   type CountInfo = { name?: string; count: number; limit: number };
   const counts = new Map<string, CountInfo>();
@@ -4446,13 +4495,13 @@ function revealAdventureTileCards(g: Game, x: number, y: number, tile: Adventure
         id: uid(),
         kind: 'Artifact',
         name: template.name,
-        player: template.isMonument ? ownerPid : null,
+        player: artifactCardActsAsMonument(template) ? ownerPid : null,
         owner: ownerPid,
         x,
         y,
         region: stubRegion,
         carriedBy: null,
-        isMonument: !!template.isMonument,
+        isMonument: artifactCardActsAsMonument(template),
         isAutomaton: !!template.isAutomaton || (template.subTypes ?? []).some((s) => /automaton/i.test(String(s))),
         image: template.image,
         subTypes: template.subTypes ? [...template.subTypes] : undefined,
@@ -5606,6 +5655,14 @@ function pickFirstEnabled<T>(options: Array<{ value: T; disabled?: boolean }>): 
   return enabled.length > 0 ? enabled[0].value : null;
 }
 
+type SelectOneForPlayer = <T>(pid: PlayerId | null | undefined, params: {
+  title: string
+  message?: React.ReactNode
+  options: Array<{ label: string; value: T; disabled?: boolean; description?: string }>
+  allowCancel?: boolean
+  cancelLabel?: string
+}) => Promise<T | null>
+
 function nextModalId(): number {
   modalRequestId += 1
   return modalRequestId
@@ -5653,6 +5710,7 @@ export async function uiSelectOne<T>(params: {
   return new Promise<T | null>((resolve) => {
     ensureModalManager()({
       id: nextModalId(),
+      pid: g?.turn as PlayerId | undefined,
       kind: 'single',
       title: params.title,
       message: params.message,
@@ -5705,6 +5763,7 @@ async function uiSelectOneForPid<T>(pid: PlayerId | null | undefined, params: {
   return new Promise<T | null>((resolve) => {
     ensureModalManager()({
       id: nextModalId(),
+      pid: pid ?? undefined,
       kind: 'single',
       title: params.title,
       message: params.message,
@@ -5714,6 +5773,44 @@ async function uiSelectOneForPid<T>(pid: PlayerId | null | undefined, params: {
       resolve: (value) => resolve(value as T | null),
     })
   })
+}
+
+async function resolveWizardDenDiscard(
+  g: Game,
+  controller: PlayerId,
+  selectOneForPlayer: SelectOneForPlayer = uiSelectOneForPid,
+): Promise<void> {
+  const spells = g.handSpells[controller].filter(isSpellbookSpellCard)
+  if (spells.length === 0) {
+    g.log.unshift(`Wizard's Den — P${controller} has no spells to discard.`)
+    return
+  }
+
+  const selectedId = await selectOneForPlayer<string>(controller, {
+    title: `Wizard's Den — P${controller}`,
+    message: formatTileText(g, 'Choose a spell to discard.'),
+    options: spells.map(card => ({
+      label: formatTileText(g, card.name ?? 'Spell'),
+      value: card.id,
+    })),
+    allowCancel: false,
+  })
+  const choice = spells.find(card => card.id === selectedId)
+  if (!choice) return
+
+  const handIdx = g.handSpells[controller].findIndex(card => card.id === choice.id)
+  if (handIdx < 0) return
+  g.handSpells[controller].splice(handIdx, 1)
+  sendToCemetery(g, controller, structuredClone(choice))
+  g.log.unshift(`Wizard's Den — P${controller} discards ${choice.name}.`)
+}
+
+export async function resolveWizardDenDiscardForTest(
+  g: Game,
+  controller: PlayerId,
+  selectOneForPlayer: SelectOneForPlayer,
+): Promise<void> {
+  await resolveWizardDenDiscard(g, controller, selectOneForPlayer)
 }
 
 export async function uiSelectMany<T>(params: {
@@ -5773,6 +5870,7 @@ export async function uiSelectMany<T>(params: {
   return new Promise<T[] | null>((resolve) => {
     ensureModalManager()({
       id: nextModalId(),
+      pid: g?.turn as PlayerId | undefined,
       kind: 'multi',
       title: params.title,
       message: params.message,
@@ -5843,6 +5941,7 @@ async function uiSelectManyForPid<T>(pid: PlayerId | null | undefined, params: {
   return new Promise<T[] | null>((resolve) => {
     ensureModalManager()({
       id: nextModalId(),
+      pid: pid ?? undefined,
       kind: 'multi',
       title: params.title,
       message: params.message,
@@ -5887,6 +5986,7 @@ export async function uiConfirm(params: {
   return new Promise<boolean>((resolve) => {
     ensureModalManager()({
       id: nextModalId(),
+      pid: g?.turn as PlayerId | undefined,
       kind: 'confirm',
       title: params.title,
       message: params.message,
@@ -5928,6 +6028,7 @@ async function uiConfirmForPid(pid: PlayerId | null | undefined, params: {
   return new Promise<boolean>((resolve) => {
     ensureModalManager()({
       id: nextModalId(),
+      pid: pid ?? undefined,
       kind: 'confirm',
       title: params.title,
       message: params.message,
@@ -5961,6 +6062,7 @@ export async function uiAlert(params: { title: string; message?: React.ReactNode
   return new Promise<void>((resolve) => {
     ensureModalManager()({
       id: nextModalId(),
+      pid: g?.turn as PlayerId | undefined,
       kind: 'alert',
       title: params.title,
       message: params.message,
@@ -6011,6 +6113,7 @@ export async function uiPrompt(params: {
   return new Promise<string | null>((resolve) => {
     ensureModalManager()({
       id: nextModalId(),
+      pid: g?.turn as PlayerId | undefined,
       kind: 'input',
       title: params.title,
       message: params.message,
@@ -6823,6 +6926,12 @@ type PendingTargetOverlay = {
   pendingMove?: PendingMoveModeState | null;
 };
 
+type HandDragTargetPreview = {
+  cardId: string;
+  overlay: PendingTargetOverlay;
+  hoveredTileKey: string | null;
+};
+
 const pendingTileKey = (x: number, y: number): string => `${x},${y}`;
 
 const pendingRegionIntentLabel = (unit: Unit | null | undefined, region: Region): string => {
@@ -7290,6 +7399,7 @@ export type Site = {
   controller: PlayerId | null
   elements: Elem[]
   isWater: boolean
+  text?: string
   rubble?: boolean
   floodedByPid?: PlayerId | null
   justPlaced?: boolean
@@ -7343,6 +7453,15 @@ type PendingPlayState = {
   forcedCasterId?: string;
 };
 
+type PendingUnitPlayState = {
+  pid: PlayerId;
+  cardId: string;
+  region?: Region;
+  source?: 'hand' | 'cemetery' | 'morgana' | 'algor';
+  morganaId?: string;
+  algorId?: string;
+};
+
 type BorderDir = 'N' | 'S' | 'E' | 'W';
 
 export type Unit = Avatar | Token
@@ -7384,7 +7503,7 @@ export type AvatarCode =
   | 'ARCHIMAGO' | 'BATTLEMAGE' | 'DEATHSPEAKER' | 'DRAGONLORD' | 'DRUID'
   | 'ELEMENTALIST' | 'ENCHANTRESS' | 'PATHFINDER' | 'SEER' | 'SORCERER'
   | 'SPELLSLINGER' | 'TEMPLAR' | 'WITCH' | 'MAGICIAN'
-  | 'NECROMANCER'
+  | 'NECROMANCER' | 'LAVAMANCER'
 
 type Rarity = 'Ordinary' | 'Elite' | 'Exceptional' | 'Unique' | 'Mythic' | 'Legendary' | 'Relic' | string
 
@@ -7398,10 +7517,40 @@ export type Card =
   | { id: string; kind: 'AuraCard'; name: string; element: Elem; cost: number; threshold: Threshold; text?: string; effect?: { powerDeltaAllies?: number; powerDeltaEnemies?: number; manaBonusPerSite?: number; silence?: boolean; drought?: boolean; flood?: boolean; crusade?: boolean; jihad?: boolean; entangleTerrain?: boolean; restInPeace?: boolean; atlanteanFate?: boolean; blizzard?: boolean; marinersCurse?: boolean }; image?: string; rarity?: Rarity; setName?: string; setCode?: string; imageSlug?: string }
   | { id: string; kind: 'Avatar'; name: string; element: Elem; power: number; life: number; text?: string; code: AvatarCode; image?: string; rarity?: Rarity; setName?: string; setCode?: string; imageSlug?: string }
 
+type MagicCard = Extract<Card, { kind: 'Spell' }>;
+type SpellbookSpellCard =
+  | MagicCard
+  | Extract<Card, { kind: 'Unit' }>
+  | Extract<Card, { kind: 'ArtifactCard' }>
+  | Extract<Card, { kind: 'AuraCard' }>;
+type ThresholdSpellCard =
+  | MagicCard
+  | Extract<Card, { kind: 'Unit' }>
+  | Extract<Card, { kind: 'AuraCard' }>;
+
+function isMagicCard(card: Card | null | undefined): card is MagicCard {
+  return !!card && card.kind === 'Spell';
+}
+
+function isSpellbookSpellCard(card: Card | null | undefined): card is SpellbookSpellCard {
+  return !!card && (
+    card.kind === 'Spell' ||
+    card.kind === 'Unit' ||
+    card.kind === 'ArtifactCard' ||
+    card.kind === 'AuraCard'
+  );
+}
+
+function hasThresholdRequirement(card: Card | null | undefined): card is ThresholdSpellCard {
+  return !!card && (card.kind === 'Spell' || card.kind === 'Unit' || card.kind === 'AuraCard');
+}
+
 export type Decks = { atlas: Card[]; spellbook: Card[]; collection?: Card[]; avatar?: Extract<Card, { kind: 'Avatar' }> | null }
 
 const PLAYER_SHELF_KEY = 'sorcery.playerShelfDecks';
+const PLAYER_SHELF_BY_USER_PREFIX = 'sorcery.playerShelfDecks.v2.';
 const SERVER_SAVE_PROFILE_KEY = 'sorcery.serverSaveProfile.v1';
+const SERVER_SAVE_ACCOUNTS_KEY = 'sorcery.serverSaveAccounts.v1';
 const PLAYER_HANDLE_BY_ID_KEY = 'sorcery.playerHandleById.v1';
 const LANDING_CHAT_HANDLE_KEY = 'sorcery.chatHandle.v1';
 const SHARED_CHAT_CACHE_KEY = 'sorcery.sharedChatCache.v1';
@@ -7441,6 +7590,21 @@ type ServerSaveRotateApiResponse = {
   recoveryKey: string;
   createdAt: number;
   rotatedAt?: number;
+};
+type ServerSaveDecksLoadApiResponse = {
+  ok: true;
+  backend?: string;
+  playerId: string;
+  shelf: unknown;
+  hasSave: boolean;
+  updatedAt: number | null;
+};
+type ServerSaveDecksSaveApiResponse = {
+  ok: true;
+  backend?: string;
+  playerId: string;
+  deckCount: number;
+  updatedAt: number;
 };
 type PlayerHandleByIdMap = Record<string, string>;
 type LandingChatMessage = {
@@ -7595,6 +7759,124 @@ const parseServerSaveProfile = (raw: string | null | undefined): ServerSaveProfi
     };
   } catch {
     return null;
+  }
+};
+
+export const playerShelfStorageKey = (playerId?: string | null): string => {
+  const normalized = String(playerId ?? '').trim().toUpperCase();
+  return normalized
+    ? `${PLAYER_SHELF_BY_USER_PREFIX}${encodeURIComponent(normalized)}`
+    : PLAYER_SHELF_KEY;
+};
+
+export const parsePlayerShelfEntries = (value: unknown): PlayerShelfEntry[] => {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((raw): PlayerShelfEntry | null => {
+      if (!raw || typeof raw !== 'object') return null;
+      const entry = raw as Partial<PlayerShelfEntry>;
+      const id = typeof entry.id === 'string' ? entry.id.trim() : '';
+      const name = typeof entry.name === 'string' ? entry.name.trim() : '';
+      const decks = entry.decks as Partial<Decks> | undefined;
+      if (!id || !name || !decks || !Array.isArray(decks.atlas) || !Array.isArray(decks.spellbook)) {
+        return null;
+      }
+      const savedAt = Number(entry.savedAt);
+      const showcase =
+        entry.showcase &&
+        typeof entry.showcase === 'object' &&
+        typeof entry.showcase.name === 'string' &&
+        entry.showcase.name.trim()
+          ? {
+              name: entry.showcase.name.trim(),
+              image: typeof entry.showcase.image === 'string' ? entry.showcase.image : undefined,
+            }
+          : undefined;
+      return {
+        id,
+        name,
+        decks: {
+          atlas: decks.atlas as Card[],
+          spellbook: decks.spellbook as Card[],
+          collection: Array.isArray(decks.collection) ? decks.collection as Card[] : [],
+          avatar: decks.avatar && typeof decks.avatar === 'object'
+            ? decks.avatar as Extract<Card, { kind: 'Avatar' }>
+            : null,
+        },
+        savedAt: Number.isFinite(savedAt) ? savedAt : 0,
+        showcase,
+      };
+    })
+    .filter((entry): entry is PlayerShelfEntry => !!entry)
+    .slice(0, 100);
+};
+
+const readPlayerShelfFromStorage = (
+  playerId?: string | null,
+  options?: { migrateLegacy?: boolean },
+): PlayerShelfEntry[] => {
+  if (typeof window === 'undefined' || !window.localStorage) return [];
+  const key = playerShelfStorageKey(playerId);
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw != null) return parsePlayerShelfEntries(JSON.parse(raw));
+
+    if (playerId && options?.migrateLegacy) {
+      const legacyRaw = window.localStorage.getItem(PLAYER_SHELF_KEY);
+      const legacy = legacyRaw ? parsePlayerShelfEntries(JSON.parse(legacyRaw)) : [];
+      if (legacy.length > 0) {
+        window.localStorage.setItem(key, JSON.stringify(legacy));
+        return legacy;
+      }
+    }
+  } catch {
+    // Treat malformed or unavailable storage as an empty shelf.
+  }
+  return [];
+};
+
+const writePlayerShelfToStorage = (
+  playerId: string | null | undefined,
+  shelf: PlayerShelfEntry[],
+): void => {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(
+      playerShelfStorageKey(playerId),
+      JSON.stringify(parsePlayerShelfEntries(shelf)),
+    );
+  } catch {
+    // Ignore quota/security failures; the UI reports cloud failures separately.
+  }
+};
+
+const readRememberedServerSaveProfiles = (): ServerSaveProfile[] => {
+  if (typeof window === 'undefined' || !window.localStorage) return [];
+  try {
+    const raw = window.localStorage.getItem(SERVER_SAVE_ACCOUNTS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(parsed)) return [];
+    const unique = new Map<string, ServerSaveProfile>();
+    for (const candidate of parsed) {
+      const profile = parseServerSaveProfile(JSON.stringify(candidate));
+      if (profile) unique.set(profile.playerId, profile);
+    }
+    return Array.from(unique.values());
+  } catch {
+    return [];
+  }
+};
+
+const writeRememberedServerSaveProfiles = (profiles: ServerSaveProfile[]): void => {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const unique = new Map<string, ServerSaveProfile>();
+    for (const profile of profiles) {
+      if (profile?.playerId && profile?.recoveryKey) unique.set(profile.playerId, profile);
+    }
+    window.localStorage.setItem(SERVER_SAVE_ACCOUNTS_KEY, JSON.stringify(Array.from(unique.values())));
+  } catch {
+    // Ignore storage failures.
   }
 };
 
@@ -7802,6 +8084,7 @@ export type Game = {
   waveshaperFlood: Record<PlayerId, { x: number; y: number } | null>
   firstTurnSiteLock: Record<PlayerId, boolean>
   soloMode?: boolean
+  hotSeatLayout?: HotSeatLayout
   fxEvents?: FxEvent[]
 }
 
@@ -8053,7 +8336,7 @@ const clearAppealState = (g: Game): AppealState => {
   return state;
 };
 
-type TutorialStepId =
+export type TutorialStepId =
   | 'intro'
   | 'player_draw_opening'
   | 'player_play_spire_18'
@@ -8116,7 +8399,7 @@ type TutorialHudKey =
 
 type TutorialMenuKind = 'avatar' | 'unit' | 'site' | 'artifact';
 
-type TutorialRuntime = {
+export type TutorialRuntime = {
   enabled: boolean;
   step: TutorialStepId;
   title: string;
@@ -8138,47 +8421,36 @@ type TutorialRuntime = {
   zoneViewsSeen?: Partial<Record<Region, boolean>>;
   flags?: Record<string, boolean>;
   lastBlockAt?: number;
+  blockedMessage?: string;
 };
 
-const TUTORIAL_STEPS: TutorialStepId[] = [
+export const TUTORIAL_STEPS: TutorialStepId[] = [
   'intro',
   'player_draw_opening',
   'player_play_spire_18',
   'player_select_spire_hand',
   'player_cast_snow_18',
   'player_pass_after_snow',
-  'enemy_wasteland_8_site',
   'enemy_wasteland_8_vipers',
-  'enemy_wasteland_8_pass',
   'player_draw_zap',
   'player_play_ruins_13',
   'player_cast_huntress_13',
   'player_pass_hold_snow',
-  'enemy_stream_9_site',
-  'enemy_stream_9_naiads',
-  'enemy_stream_9_burrow',
   'enemy_stream_9_move_dromedary',
-  'enemy_stream_9_pass',
   'player_draw_site_dark_tower',
   'player_play_dark_tower_12',
   'player_shoot_dromedary',
   'player_play_spire_lich_12',
   'player_pass_to_enemy_corpse',
-  'enemy_stream_14_site',
-  'enemy_stream_14_move_naiads',
   'enemy_stream_14_corpse_attack',
   'enemy_stream_14_surface_vipers',
-  'enemy_stream_14_pass',
   'player_draw_site',
   'player_avatar_draw_boil',
   'player_move_huntress_8',
   'enemy_intercept_huntress',
   'player_cemetery_lesson',
-  'player_spellcaster_lesson',
   'player_pass_after_lessons',
-  'enemy_draw_spell',
   'enemy_surface_naiads',
-  'enemy_pass_after_surface',
   'player_draw_spell_after_enemy',
   'player_play_ruins_17',
   'player_cast_boil_14',
@@ -8186,6 +8458,139 @@ const TUTORIAL_STEPS: TutorialStepId[] = [
   'endgame_loop',
   'complete',
 ];
+
+export type TutorialChapter = {
+  index: number;
+  total: number;
+  title: string;
+};
+
+type TutorialChapterDefinition = {
+  start: TutorialStepId;
+  end: number;
+  title: string;
+};
+
+const TUTORIAL_CHAPTERS: TutorialChapterDefinition[] = [
+  { start: 'intro', end: 5, title: 'Foundations' },
+  { start: 'enemy_wasteland_8_vipers', end: 10, title: 'Build Your Realm' },
+  { start: 'enemy_stream_9_move_dromedary', end: 16, title: 'Positioning & Regions' },
+  { start: 'enemy_stream_14_corpse_attack', end: 24, title: 'Combat & Recovery' },
+  { start: 'enemy_surface_naiads', end: Number.POSITIVE_INFINITY, title: 'Close the Duel' },
+];
+
+const TUTORIAL_CHECKPOINT_VERSION = 1;
+const TUTORIAL_CHECKPOINT_STORAGE_KEY = 'drawaspell.tutorial.checkpoint.v1';
+
+export type TutorialCheckpointPayload = {
+  version: typeof TUTORIAL_CHECKPOINT_VERSION;
+  savedAt: number;
+  step: TutorialStepId;
+  chapter: TutorialChapter;
+  startGame: Game;
+  chapterGame: Game;
+  progressGame: Game;
+};
+
+export function tutorialChapterForStep(step: TutorialStepId): TutorialChapter {
+  const index = Math.max(0, TUTORIAL_STEPS.indexOf(step));
+  const chapterIndex = Math.max(0, TUTORIAL_CHAPTERS.findIndex((chapter) => index <= chapter.end));
+  return {
+    index: chapterIndex + 1,
+    total: TUTORIAL_CHAPTERS.length,
+    title: TUTORIAL_CHAPTERS[chapterIndex]?.title ?? TUTORIAL_CHAPTERS[0].title,
+  };
+}
+
+export function tutorialChapterStartStep(step: TutorialStepId): TutorialStepId {
+  const chapter = tutorialChapterForStep(step);
+  return TUTORIAL_CHAPTERS[chapter.index - 1]?.start ?? 'intro';
+}
+
+export function tutorialStepSupportsAutoplay(step: TutorialStepId): boolean {
+  return step.startsWith('enemy_') && TUTORIAL_STEPS.includes(step);
+}
+
+function tutorialCheckpointGameIsValid(value: unknown): value is Game {
+  if (!value || typeof value !== 'object') return false;
+  const game = value as Game;
+  const runtime = (game as any)._tutorial as TutorialRuntime | undefined;
+  return (
+    Array.isArray((game as any).board) &&
+    !!runtime?.enabled &&
+    TUTORIAL_STEPS.includes(runtime.step)
+  );
+}
+
+function tutorialCheckpointIsValid(value: unknown): value is TutorialCheckpointPayload {
+  if (!value || typeof value !== 'object') return false;
+  const checkpoint = value as Partial<TutorialCheckpointPayload>;
+  return (
+    checkpoint.version === TUTORIAL_CHECKPOINT_VERSION &&
+    typeof checkpoint.savedAt === 'number' &&
+    typeof checkpoint.step === 'string' &&
+    TUTORIAL_STEPS.includes(checkpoint.step as TutorialStepId) &&
+    tutorialCheckpointGameIsValid(checkpoint.startGame) &&
+    tutorialCheckpointGameIsValid(checkpoint.chapterGame) &&
+    tutorialCheckpointGameIsValid(checkpoint.progressGame)
+  );
+}
+
+export function createTutorialCheckpoint(
+  game: Game,
+  previous: TutorialCheckpointPayload | null = null,
+  savedAt = Date.now(),
+): TutorialCheckpointPayload | null {
+  const runtime = getTutorialRuntime(game);
+  if (!runtime || runtime.step === 'complete') return null;
+  const chapter = tutorialChapterForStep(runtime.step);
+  const canReusePrevious = !!previous && tutorialCheckpointIsValid(previous);
+  const sameChapter = canReusePrevious && previous.chapter.index === chapter.index;
+  return {
+    version: TUTORIAL_CHECKPOINT_VERSION,
+    savedAt,
+    step: runtime.step,
+    chapter,
+    startGame: structuredClone(canReusePrevious ? previous.startGame : game),
+    chapterGame: structuredClone(sameChapter ? previous.chapterGame : game),
+    progressGame: structuredClone(game),
+  };
+}
+
+export function readTutorialCheckpoint(): TutorialCheckpointPayload | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(TUTORIAL_CHECKPOINT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!tutorialCheckpointIsValid(parsed)) {
+      window.localStorage.removeItem(TUTORIAL_CHECKPOINT_STORAGE_KEY);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeTutorialCheckpoint(checkpoint: TutorialCheckpointPayload): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return false;
+  try {
+    window.localStorage.setItem(TUTORIAL_CHECKPOINT_STORAGE_KEY, JSON.stringify(checkpoint));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function clearTutorialCheckpoint(): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.removeItem(TUTORIAL_CHECKPOINT_STORAGE_KEY);
+  } catch {
+    // Storage may be unavailable in private browsing or older embedded WebViews.
+  }
+}
 
 const TUTORIAL_GUIDE_LINES: Partial<Record<TutorialStepId, string>> = {
   intro: 'Welcome. We will walk through the basics one step at a time.',
@@ -8195,7 +8600,7 @@ const TUTORIAL_GUIDE_LINES: Partial<Record<TutorialStepId, string>> = {
   player_cast_snow_18: 'Summon Snow Leopard and learn threshold basics.',
   player_pass_after_snow: 'Pass and let the opposing line develop.',
   enemy_wasteland_8_site: 'Enemy plays Wasteland to Tile 8.',
-  enemy_wasteland_8_vipers: 'Enemy summons Pit Vipers at Tile 8.',
+  enemy_wasteland_8_vipers: 'Enemy establishes Wasteland and summons Pit Vipers at Tile 8.',
   enemy_wasteland_8_pass: 'Enemy passes after setup.',
   player_draw_zap: 'Draw again and prepare a useful spell for later.',
   player_play_ruins_13: 'Ruins improves threshold flexibility.',
@@ -8204,7 +8609,7 @@ const TUTORIAL_GUIDE_LINES: Partial<Record<TutorialStepId, string>> = {
   enemy_stream_9_site: 'Enemy plays Stream to Tile 9.',
   enemy_stream_9_naiads: 'Enemy summons Tide Naiads submerged at Tile 9.',
   enemy_stream_9_burrow: 'Enemy burrows Pit Vipers at Tile 8.',
-  enemy_stream_9_move_dromedary: 'Enemy moves Raal Dromedary from Tile 3 to Tile 8.',
+  enemy_stream_9_move_dromedary: 'Enemy demonstrates alternate Realm regions, then moves Raal Dromedary to Tile 8.',
   enemy_stream_9_pass: 'Enemy passes.',
   player_draw_site_dark_tower: 'Draw a site for your next expansion.',
   player_play_dark_tower_12: 'Secure Dark Tower at Tile 12.',
@@ -8213,18 +8618,18 @@ const TUTORIAL_GUIDE_LINES: Partial<Record<TutorialStepId, string>> = {
   player_pass_to_enemy_corpse: "Observe the enemy's next move.",
   enemy_stream_14_site: 'Enemy plays Stream to Tile 14.',
   enemy_stream_14_move_naiads: 'Enemy repositions Tide Naiads submerged from 9 to 14.',
-  enemy_stream_14_corpse_attack: 'Enemy attacks Tile 13 with Wild Fanatic.',
-  enemy_stream_14_surface_vipers: 'Enemy surfaces Pit Vipers at Tile 8.',
+  enemy_stream_14_corpse_attack: 'Enemy extends its water network and attacks Tile 13 with Wild Fanatic.',
+  enemy_stream_14_surface_vipers: 'Enemy surfaces Pit Vipers at Tile 8, then passes.',
   enemy_stream_14_pass: 'Enemy passes.',
   player_draw_site: 'Draw a site to continue scaling.',
   player_avatar_draw_boil: "Use Sorcerer's special ability to draw a spell.",
   player_move_huntress_8: 'Move to Tile 8 and abstain from attacking to observe intercept risk.',
   enemy_intercept_huntress: 'Pit Vipers intercept and destroy Huntress.',
-  player_cemetery_lesson: 'Review Cemetery and unit loss tracking.',
+  player_cemetery_lesson: 'Review Cemetery, unit loss tracking, and the spellcaster rule.',
   player_spellcaster_lesson: 'Spells require spellcasters; avatars are spellcasters.',
   player_pass_after_lessons: 'Pass to watch the next enemy transition.',
   enemy_draw_spell: 'Enemy taps Avatar to draw a spell.',
-  enemy_surface_naiads: 'Enemy surfaces Tide Naiads and reorients pressure.',
+  enemy_surface_naiads: 'Enemy draws with its Avatar, surfaces Tide Naiads, and passes.',
   enemy_pass_after_surface: 'Enemy passes.',
   player_draw_spell_after_enemy: 'Draw a spell before closing setup.',
   player_play_ruins_17: 'Add Ruins at Tile 17.',
@@ -8329,12 +8734,12 @@ function tutorialStepIndex(step: TutorialStepId): number {
   return idx < 0 ? 0 : idx;
 }
 
-function tutorialNextStep(step: TutorialStepId): TutorialStepId {
+export function tutorialNextStep(step: TutorialStepId): TutorialStepId {
   const idx = tutorialStepIndex(step);
   return TUTORIAL_STEPS[Math.min(TUTORIAL_STEPS.length - 1, idx + 1)];
 }
 
-function getTutorialRuntime(g: Game | null | undefined): TutorialRuntime | null {
+export function getTutorialRuntime(g: Game | null | undefined): TutorialRuntime | null {
   if (!g) return null;
   const t = (g as any)._tutorial as TutorialRuntime | undefined;
   return t?.enabled ? t : null;
@@ -8416,8 +8821,23 @@ function tutorialEnsureSite(
     cell.site.controller = pid;
     return cell.site;
   }
-  const card = tutorialSiteTemplate(name) ?? tutorialSiteTemplate('Spire');
-  if (!card) return null;
+  const fallbackElements: Elem[] = /^Stream$/i.test(name)
+    ? ['Water']
+    : /^Wasteland$/i.test(name)
+      ? ['Fire']
+      : /^Dark Tower$/i.test(name)
+        ? ['Earth']
+        : /^Ruins$/i.test(name)
+          ? ['Air', 'Earth', 'Fire', 'Water']
+          : ['Air'];
+  const fallbackCard: TutorialSiteCard = {
+    id: uid(),
+    kind: 'Site',
+    name,
+    elements: fallbackElements,
+    text: 'Tutorial site.',
+  };
+  const card = tutorialSiteTemplate(name) ?? fallbackCard;
   forcePlaceSite(g, pid, x, y, card, 'Tutorial');
   const placed = cellOf(g, x, y).site;
   return placed ?? null;
@@ -8619,7 +9039,7 @@ function tutorialClearPendingInteractions(
   delete anyG._pendingTeleport;
 }
 
-function tutorialSetStep(g: Game, step: TutorialStepId): void {
+export function tutorialSetStep(g: Game, step: TutorialStepId): void {
   const t = getTutorialRuntime(g);
   if (!t) return;
   const p1 = g.avatars[1];
@@ -8663,6 +9083,7 @@ function tutorialSetStep(g: Game, step: TutorialStepId): void {
   t.expectedDraw = undefined;
   t.focusUnitId = undefined;
   t.focusLabel = undefined;
+  t.blockedMessage = undefined;
   clearPlacementPreview(g);
   tutorialClearPendingInteractions(g, {
     preserveP1SiteSelection: step === 'player_select_spire_hand',
@@ -8672,12 +9093,12 @@ function tutorialSetStep(g: Game, step: TutorialStepId): void {
     case 'intro': {
       t.title = 'Welcome';
       t.body =
-        'Welcome to the tutorial. You will learn the core flow through guided actions and short enemy examples.';
+        'Learn the match loop by doing it: draw, build your Realm, summon, move, fight, recover, and finish a duel.';
       t.objective = 'Read the briefing, then continue.';
       t.hints = [
         `Your Sorcerer starts at Tile ${homeTile}.`,
         `The opposing Sorcerer starts at Tile ${enemyHomeTile}.`,
-        'Follow each highlighted instruction to continue.',
+        'Gold highlights mark the only action needed for the current lesson.',
       ];
       t.canAdvanceManually = true;
       t.lockBoard = true;
@@ -8703,14 +9124,12 @@ function tutorialSetStep(g: Game, step: TutorialStepId): void {
     }
     case 'player_draw_opening': {
       t.title = 'Step 1 — Draw From Spellbook';
-      t.body = 'Draw a spell now.';
-      t.objective = 'Choose Spellbook in the draw window.';
+      t.body = 'Every normal turn begins by choosing one pile: Atlas for a site or Spellbook for a spell or minion.';
+      t.objective = 'Choose Draw a Spell in the turn-opening window.';
       t.hints = [
-        'Tile numbers are shown at the lower-left corner of each tile.',
-        'Click Decks.',
-        'Pick Spellbook.',
-        'Casting spells is the core way to interact with entities in the Realm, and is arguably the most powerful ability in Sorcery.',
-        "If you go first, you skip the opening draw. In this lesson the enemy went first, so draw at the beginning of each of your turns after untapping your Realm cards.",
+        'Tap Draw a Spell on the Spellbook pile shown over the battlefield.',
+        'The Atlas option is disabled because this lesson is teaching the Spellbook draw.',
+        'The first player normally skips the opening draw; this guided match enables one so you can learn the choice immediately.',
       ];
       t.lockBoard = true;
       t.allowHud = ['decks'];
@@ -8751,6 +9170,7 @@ function tutorialSetStep(g: Game, step: TutorialStepId): void {
         'Use the hand panel at the bottom of the board.',
         'Click Spire.',
         `Click Tile ${homeTile} to place it.`,
+        'Confirm Place in the placement window.',
         'Placed sites contribute your mana each turn and establish the threshold needed to cast cards.',
         'That mana is used to cast Spellbook cards and activate special abilities.',
       ];
@@ -8781,6 +9201,7 @@ function tutorialSetStep(g: Game, step: TutorialStepId): void {
         'Select Snow Leopard.',
         'Hover over Snow Leopard and note the Mana Cost marker at the top-left of the preview.',
         `Click Tile ${homeTile} to summon it.`,
+        'Confirm Summon when the placement window appears.',
         'Sites provide thresholds required by cards.',
         'Thresholds identify the element a card is associated with (Air/Earth/Fire/Water).',
         "Some spells require a player to control a number of specific element types, notated by the symbol next to a card's mana cost.",
@@ -8829,23 +9250,29 @@ function tutorialSetStep(g: Game, step: TutorialStepId): void {
       break;
     }
     case 'enemy_wasteland_8_vipers': {
-      t.title = 'Step 6 — Enemy Summons Pit Vipers';
-      t.body = `Enemy summons Pit Vipers at Tile ${enemyFrontTile}.`;
-      t.objective = 'Review this move, then continue.';
+      t.title = 'Enemy Establishes Tile 8';
+      t.body = `The enemy taps Sorcerer, places Wasteland, summons Pit Vipers at Tile ${enemyFrontTile}, then passes.`;
+      t.objective = 'Notice how a site creates a legal summon location, then continue.';
       t.hints = [
-        'Pit Vipers have Lethal.',
+        'A minion normally enters at a friendly site where its threshold is met.',
+        'Pit Vipers have Lethal: any unit they damage in a strike is destroyed.',
       ];
       t.lockBoard = true;
       t.canAdvanceManually = true;
       g.turn = 2;
       g.phase = 'Main';
+      tutorialUntapAvatarOnTurnStart(g, 2);
+      tutorialEnsureSite(g, 2, enemyFront.x, enemyFront.y, 'Wasteland');
+      g.avatars[2].tapped = true;
       tutorialEnsureUnit(g, 2, 'Pit Vipers', enemyFront.x, enemyFront.y, 'surface', {
         lethal: true,
         tapped: false,
         interactedThisTurn: false,
         summonedThisTurn: false,
       });
+      g.log.unshift('Tutorial enemy taps Sorcerer and plays Wasteland at Tile 8.');
       g.log.unshift('Tutorial enemy summons Pit Vipers at Tile 8.');
+      g.log.unshift('Tutorial enemy passes.');
       tutorialSay(g, TUTORIAL_GUIDE_LINES.enemy_wasteland_8_vipers ?? '', 2);
       break;
     }
@@ -8866,10 +9293,10 @@ function tutorialSetStep(g: Game, step: TutorialStepId): void {
     }
     case 'player_draw_zap': {
       t.title = 'Step 6 — Draw A Spell';
-      t.body = 'Draw from your Spellbook.';
-      t.objective = 'Choose Spellbook in the draw window.';
+      t.body = 'Your Realm cards untap, then the turn-opening draw choice appears again.';
+      t.objective = 'Choose Draw a Spell in the turn-opening window.';
       t.hints = [
-        'Draw one spell and keep moving through the lesson.',
+        'Choose the Spellbook pile; Zap! will enter your hand.',
       ];
       t.lockBoard = true;
       t.allowHud = ['decks'];
@@ -8887,13 +9314,16 @@ function tutorialSetStep(g: Game, step: TutorialStepId): void {
       t.body = 'Tap Sorcerer and place Ruins at Tile 13. Ruins grants stronger threshold coverage than a single-element site.';
       t.objective = `Place Ruins at Tile ${frontTile}.`;
       t.hints = [
-        `Tap Avatar at Tile ${homeTile}.`,
-        'Choose Play Site (Tap).',
-        `Place Ruins at Tile ${frontTile}.`,
+        `Tap the highlighted Avatar at Tile ${homeTile}, then confirm Use Play Site (Tap).`,
+        'Select the highlighted Ruins in your Hand.',
+        `Choose Tile ${frontTile}, then confirm Place.`,
       ];
+      t.allowHud = ['hand'];
+      t.highlightHud = ['hand'];
       t.allowMenuKinds = ['avatar'];
       t.allowMenuActionRegex = ['^Play Site \\(Tap\\)$'];
       t.allowCells = [p1Front];
+      t.allowHandNames = ['Ruins'];
       t.focusUnitId = g.avatars[1]?.id;
       t.focusLabel = 'Play Ruins';
       setPlacementPreview(g, t.allowCells);
@@ -9002,16 +9432,34 @@ function tutorialSetStep(g: Game, step: TutorialStepId): void {
       break;
     }
     case 'enemy_stream_9_move_dromedary': {
-      t.title = 'Step 14 — Dromedary Repositions';
-      t.body = `Enemy moves Raal Dromedary from Tile ${enemyHomeTile} to Tile ${enemyFrontTile}.`;
-      t.objective = 'Review this move, then continue.';
+      t.title = 'Enemy Uses Realm Regions';
+      t.body = `The enemy places Stream at Tile ${enemyRightTile}, summons Tide Naiads underwater, burrows Pit Vipers, and moves Raal Dromedary to Tile ${enemyFrontTile}.`;
+      t.objective = 'Compare surface, underground, and underwater positioning, then continue.';
       t.hints = [
-        'Positioning determines future attack lines.',
+        'Surface is the default Realm layer.',
+        'Submerged units occupy underwater; Burrowed units occupy underground.',
+        'The Views drawer switches the layer shown when you need to inspect hidden threats.',
       ];
       t.lockBoard = true;
       t.canAdvanceManually = true;
       g.turn = 2;
       g.phase = 'Main';
+      tutorialUntapAvatarOnTurnStart(g, 2);
+      tutorialEnsureSite(g, 2, enemyRight.x, enemyRight.y, 'Stream');
+      g.avatars[2].tapped = true;
+      tutorialEnsureUnit(g, 2, 'Tide Naiads', enemyRight.x, enemyRight.y, 'underwater', {
+        submerge: true,
+        tapped: false,
+        interactedThisTurn: false,
+        summonedThisTurn: false,
+      });
+      tutorialEnsureUnit(g, 2, 'Pit Vipers', enemyFront.x, enemyFront.y, 'underground', {
+        burrowing: true,
+        lethal: true,
+        tapped: false,
+        interactedThisTurn: false,
+        summonedThisTurn: false,
+      });
       const drom = tutorialEnsureUnit(g, 2, 'Raal Dromedary', enemyHome.x, enemyHome.y, 'surface', {
         tapped: false,
         interactedThisTurn: false,
@@ -9022,7 +9470,10 @@ function tutorialSetStep(g: Game, step: TutorialStepId): void {
         drom.tapped = true;
         drom.interactedThisTurn = true;
       }
+      g.log.unshift('Tutorial enemy plays Stream at Tile 9 and summons Tide Naiads underwater.');
+      g.log.unshift('Tutorial enemy burrows Pit Vipers at Tile 8.');
       g.log.unshift('Tutorial enemy moves Raal Dromedary from Tile 3 to Tile 8.');
+      g.log.unshift('Tutorial enemy passes.');
       tutorialSay(g, TUTORIAL_GUIDE_LINES.enemy_stream_9_move_dromedary ?? '', 2);
       break;
     }
@@ -9043,10 +9494,10 @@ function tutorialSetStep(g: Game, step: TutorialStepId): void {
     }
     case 'player_draw_site_dark_tower': {
       t.title = 'Step 11 — Draw A Site';
-      t.body = 'Draw a site from your Atlas.';
-      t.objective = 'Choose Atlas in the draw window.';
+      t.body = 'Choose the Atlas when you need another site to expand mana, threshold, and board access.';
+      t.objective = 'Choose Draw a Site in the turn-opening window.';
       t.hints = [
-        'Draw one site and continue.',
+        'Choose the Atlas pile; Dark Tower will enter your hand.',
       ];
       t.lockBoard = true;
       t.allowHud = ['decks'];
@@ -9065,13 +9516,18 @@ function tutorialSetStep(g: Game, step: TutorialStepId): void {
       t.body = 'Tap Sorcerer and place the site you drew at Tile 12.';
       t.objective = `Place the site at Tile ${leftFrontTile}.`;
       t.hints = [
-        `Tap Avatar at Tile ${homeTile}.`,
-        'Choose Play Site (Tap).',
-        `Place the site at Tile ${leftFrontTile}.`,
+        `Tap the highlighted Avatar at Tile ${homeTile}, then confirm Use Play Site (Tap).`,
+        'Select the highlighted Dark Tower in your Hand.',
+        `Choose Tile ${leftFrontTile}, then confirm Place.`,
       ];
+      t.allowHud = ['hand'];
+      t.highlightHud = ['hand'];
       t.allowMenuKinds = ['avatar'];
       t.allowMenuActionRegex = ['^Play Site \\(Tap\\)$'];
       t.allowCells = [p1LeftFront];
+      t.allowHandNames = ['Dark Tower'];
+      t.focusUnitId = g.avatars[1]?.id;
+      t.focusLabel = 'Play Dark Tower';
       setPlacementPreview(g, t.allowCells);
       g.turn = 1;
       g.phase = 'Main';
@@ -9198,17 +9654,27 @@ function tutorialSetStep(g: Game, step: TutorialStepId): void {
       break;
     }
     case 'enemy_stream_14_corpse_attack': {
-      t.title = 'Wild Fanatic Pressure';
-      t.body = `Enemy summons Wild Fanatic at Tile ${enemyFrontTile}, then attacks Tile ${frontTile}.`;
-      t.objective = 'Review this move, then continue.';
+      t.title = 'Defending A Friendly Site';
+      t.body = `The enemy extends Stream to Tile ${playerRightTile}, repositions Tide Naiads underwater, then sends Wild Fanatic from Tile ${enemyFrontTile} to attack Tile ${frontTile}.`;
+      t.objective = 'When prompted, move Snow Leopard in to defend.';
       t.hints = [
-        'Sites can be pressured through siege attacks.',
-        `Snow Leopard at Tile ${homeTile} can defend Site ${frontTile}.`,
+        'An undefended strike on your site can damage your Avatar through siege.',
+        `Snow Leopard at Tile ${homeTile} is untapped and adjacent, so it can defend Site ${frontTile}.`,
+        'Choose Move In To Defend in the response window.',
       ];
       t.lockBoard = true;
       t.canAdvanceManually = true;
       g.turn = 2;
       g.phase = 'Main';
+      tutorialUntapAvatarOnTurnStart(g, 2);
+      tutorialEnsureSite(g, 2, playerRightFront.x, playerRightFront.y, 'Stream');
+      g.avatars[2].tapped = true;
+      tutorialEnsureUnit(g, 2, 'Tide Naiads', playerRightFront.x, playerRightFront.y, 'underwater', {
+        submerge: true,
+        tapped: true,
+        interactedThisTurn: true,
+        summonedThisTurn: false,
+      });
       tutorialEnsureSite(g, 2, enemyFront.x, enemyFront.y, 'Wasteland');
       tutorialEnsureUnit(g, 2, 'Pit Vipers', enemyFront.x, enemyFront.y, 'underground', {
         burrowing: true,
@@ -9280,6 +9746,7 @@ function tutorialSetStep(g: Game, step: TutorialStepId): void {
       (fanatic as any)._summonSource = 'effect';
       cellOf(g, enemyFront.x, enemyFront.y).units.push(fanatic);
       g.log.unshift(`Tutorial enemy summons Wild Fanatic at Tile ${enemyFrontTile} under TUTORIAL control.`);
+      g.log.unshift(`Tutorial enemy extends Stream to Tile ${playerRightTile} and repositions Tide Naiads underwater.`);
       if (fanatic) {
         fanatic.tapped = false;
         fanatic.interactedThisTurn = false;
@@ -9325,6 +9792,7 @@ function tutorialSetStep(g: Game, step: TutorialStepId): void {
           !snow.tapped
         );
         if (snowCanDefend) {
+          t.canAdvanceManually = false;
           g.log.unshift(`Defend Site ${frontTile}: Snow Leopard can defend from Tile ${homeTile}.`);
           g.log.unshift(`Player is prompted to move Snow Leopard in to defend against Wild Fanatic's attack.`);
         }
@@ -9421,9 +9889,9 @@ function tutorialSetStep(g: Game, step: TutorialStepId): void {
       break;
     }
     case 'enemy_stream_14_surface_vipers': {
-      t.title = 'Step 23 — Pit Vipers Surface';
-      t.body = `Enemy surfaces Pit Vipers at Tile ${enemyFrontTile}.`;
-      t.objective = 'Review this move, then continue.';
+      t.title = 'Enemy Changes Regions';
+      t.body = `Pit Vipers surface at Tile ${enemyFrontTile}, becoming relevant to surface movement and combat again. The enemy then passes.`;
+      t.objective = 'Notice the region change, then continue to your draw.';
       t.hints = [
         'Region changes alter intercept/defend threats.',
       ];
@@ -9439,6 +9907,7 @@ function tutorialSetStep(g: Game, step: TutorialStepId): void {
       });
       if (vipers) vipers.burrowing = false;
       g.log.unshift('Tutorial enemy surfaces Pit Vipers at Tile 8.');
+      g.log.unshift('Tutorial enemy passes.');
       tutorialSay(g, TUTORIAL_GUIDE_LINES.enemy_stream_14_surface_vipers ?? '', 2);
       break;
     }
@@ -9459,10 +9928,11 @@ function tutorialSetStep(g: Game, step: TutorialStepId): void {
     }
     case 'player_draw_site': {
       t.title = 'Step 17 — Draw A Site';
-      t.body = 'Draw a site from Atlas.';
-      t.objective = 'Choose Atlas in the draw window.';
+      t.body = 'Draw from the Atlas to prepare another site placement later this turn.';
+      t.objective = 'Choose Draw a Site in the turn-opening window.';
       t.hints = [
-        "Next: use Sorcerer's special ability to draw a spell.",
+        'Choose the Atlas pile; Ruins will enter your hand.',
+        "Next you will use Sorcerer's special ability to gain an extra Spellbook draw.",
       ];
       t.lockBoard = true;
       t.allowHud = ['decks'];
@@ -9478,11 +9948,12 @@ function tutorialSetStep(g: Game, step: TutorialStepId): void {
     }
     case 'player_avatar_draw_boil': {
       t.title = 'Avatar Special: Draw A Spell';
-      t.body = "Use Sorcerer's Avatar: Special to draw a spell. Avatars are spellcasters.";
-      t.objective = "Tap your Avatar and select Avatar: Special to draw.";
+      t.body = "Sorcerer's special trades the Avatar's tap for an extra Spellbook draw during your Main phase.";
+      t.objective = 'Tap the highlighted Avatar and confirm Use Avatar: Special.';
       t.hints = [
-        'Spellcasters are required to cast magic.',
-        'Spire Lich is also a spellcaster.',
+        'This is separate from the automatic turn-opening draw you already took.',
+        'The quick-action window should read Sorcerer: Avatar: Special.',
+        'After using it, Boil will be added to your Hand and the Avatar will be tapped.',
       ];
       t.allowMenuKinds = ['avatar'];
       t.allowMenuActionRegex = ['^Avatar: Special$'];
@@ -9506,11 +9977,19 @@ function tutorialSetStep(g: Game, step: TutorialStepId): void {
       t.body = 'Tap Avatar and place Ruins at Tile 17.';
       t.objective = `Place Ruins at Tile ${leftHomeTile}.`;
       t.hints = [
+        `Tap the highlighted Avatar at Tile ${homeTile}, then confirm Use Play Site (Tap).`,
+        'Select the highlighted Ruins in your Hand.',
+        `Choose Tile ${leftHomeTile}, then confirm Place.`,
         'This extends your back-line threshold.',
       ];
+      t.allowHud = ['hand'];
+      t.highlightHud = ['hand'];
       t.allowMenuKinds = ['avatar'];
       t.allowMenuActionRegex = ['^Play Site \\(Tap\\)$'];
       t.allowCells = [p1LeftHome];
+      t.allowHandNames = ['Ruins'];
+      t.focusUnitId = g.avatars[1]?.id;
+      t.focusLabel = 'Play Ruins';
       setPlacementPreview(g, t.allowCells);
       g.turn = 1;
       g.phase = 'Main';
@@ -9589,16 +10068,20 @@ function tutorialSetStep(g: Game, step: TutorialStepId): void {
       break;
     }
     case 'player_cemetery_lesson': {
-      t.title = 'Step 32 — Cemetery';
-      t.body = 'Open Cemetery to review your destroyed units.';
-      t.objective = 'Open Cemetery, then continue.';
+      t.title = 'Cemetery & Spellcasters';
+      t.body = 'Destroyed cards go to their owner\'s Cemetery. Open yours to find Sherwood Huntress, then review who can cast the Boil in your hand.';
+      t.objective = 'Open your Cemetery pile; Continue unlocks after it has been viewed.';
       t.hints = [
-        'Use the Cemetery HUD button.',
+        'Tap the Cemetery pile beside your battlefield.',
+        'Spells require a spellcaster. Avatars are spellcasters, and rules text can grant that ability to minions such as Spire Lich.',
+        'Always read rules text; not every ability is represented by a keyword.',
       ];
-      t.lockBoard = true;
-      t.canAdvanceManually = true;
+      t.lockBoard = false;
+      t.canAdvanceManually = false;
       t.allowHud = ['cemetery'];
       t.highlightHud = ['cemetery'];
+      t.flags ??= {};
+      t.flags.cemeteryOpened = false;
       tutorialSay(g, TUTORIAL_GUIDE_LINES.player_cemetery_lesson ?? '', 2);
       break;
     }
@@ -9647,16 +10130,22 @@ function tutorialSetStep(g: Game, step: TutorialStepId): void {
       break;
     }
     case 'enemy_surface_naiads': {
-      t.title = 'Step 36 — Tide Naiads Surface';
-      t.body = `Enemy surfaces Tide Naiads at Tile ${playerRightTile}.`;
-      t.objective = 'Review this move, then continue.';
+      t.title = 'Enemy Uses An Avatar Ability';
+      t.body = `The enemy taps Sorcerer for an extra Spellbook draw, surfaces Tide Naiads at Tile ${playerRightTile}, then passes.`;
+      t.objective = 'Compare the extra Avatar draw with your normal turn-opening draw, then continue.';
       t.hints = [
+        'Sorcerer can tap during the Main phase to draw an additional spell.',
+        'Using that ability means the Avatar cannot tap for another action this turn.',
         'Region transitions can pivot combat plans.',
       ];
       t.lockBoard = true;
       t.canAdvanceManually = true;
       g.turn = 2;
       g.phase = 'Main';
+      tutorialUntapAvatarOnTurnStart(g, 2);
+      g.avatars[2].tapped = true;
+      const drawn = g.decks[2].spellbook.shift();
+      if (drawn) g.handSpells[2].push(drawn);
       tutorialEnsureSite(g, 2, playerRightFront.x, playerRightFront.y, 'Stream');
       tutorialEnsureUnit(g, 2, 'Tide Naiads', playerRightFront.x, playerRightFront.y, 'surface', {
         submerge: false,
@@ -9664,7 +10153,9 @@ function tutorialSetStep(g: Game, step: TutorialStepId): void {
         interactedThisTurn: false,
         summonedThisTurn: false,
       });
+      g.log.unshift('Tutorial enemy taps Sorcerer and draws a spell.');
       g.log.unshift('Tutorial enemy surfaces Tide Naiads at Tile 14.');
+      g.log.unshift('Tutorial enemy passes.');
       tutorialSay(g, TUTORIAL_GUIDE_LINES.enemy_surface_naiads ?? '', 2);
       break;
     }
@@ -9685,10 +10176,10 @@ function tutorialSetStep(g: Game, step: TutorialStepId): void {
     }
     case 'player_draw_spell_after_enemy': {
       t.title = 'Step 38 — Draw A Spell';
-      t.body = 'Draw a spell from Spellbook.';
-      t.objective = 'Choose Spellbook in the draw window.';
+      t.body = 'Take your normal turn-opening draw from the Spellbook.';
+      t.objective = 'Choose Draw a Spell in the turn-opening window.';
       t.hints = [
-        'This draw supports your closing line.',
+        'Lightning Bolt will enter your hand for the closing sequence.',
       ];
       t.lockBoard = true;
       t.allowHud = ['decks'];
@@ -9704,10 +10195,11 @@ function tutorialSetStep(g: Game, step: TutorialStepId): void {
     }
     case 'player_cast_boil_14': {
       t.title = 'Cast Your Drawn Spell';
-      t.body = `Cast the spell you drew at Tile ${playerRightTile} to remove Tide Naiads.`;
-      t.objective = `Cast your drawn spell targeting Tile ${playerRightTile}.`;
+      t.body = `Cast Boil—the spell drawn earlier with Sorcerer's special—at Tile ${playerRightTile} to remove Tide Naiads.`;
+      t.objective = `Select Boil in your Hand and target Tile ${playerRightTile}.`;
       t.hints = [
-        'Use a spellcaster to cast your drawn spell.',
+        'Your Avatar and Spire Lich are spellcasters, so Boil can be cast.',
+        'Keep the Lightning Bolt from your normal draw for the closing sequence.',
         'This demonstrates removing a surfaced threat on a water site.',
       ];
       t.allowHud = ['hand'];
@@ -9783,14 +10275,14 @@ function tutorialSetStep(g: Game, step: TutorialStepId): void {
   tutorialSyncManaDisplay(g);
 }
 
-function tutorialAdvance(g: Game): void {
+export function tutorialAdvance(g: Game): void {
   const t = getTutorialRuntime(g);
   if (!t) return;
   const next = tutorialNextStep(t.step);
   tutorialSetStep(g, next);
 }
 
-function tutorialStart(g: Game): void {
+export function tutorialStart(g: Game): void {
   const state: TutorialRuntime = {
     enabled: true,
     step: 'intro',
@@ -9834,17 +10326,31 @@ function tutorialMenuKindAllowed(g: Game, kind: TutorialMenuKind): boolean {
   return t.allowMenuKinds.includes(kind);
 }
 
-function tutorialMenuActionAllowed(g: Game, label: string): boolean {
-  const t = getTutorialRuntime(g);
-  if (!t) return true;
-  if (!t.allowMenuActionRegex || t.allowMenuActionRegex.length === 0) return true;
-  return t.allowMenuActionRegex.some((pattern) => {
+function tutorialActionLabelAllowed(patterns: readonly string[], label: string): boolean {
+  if (patterns.length === 0) return true;
+  return patterns.some((pattern) => {
     try {
       return new RegExp(pattern, 'i').test(label);
     } catch {
       return false;
     }
   });
+}
+
+export function tutorialPreferredActionIndex(
+  actions: ReadonlyArray<{ label: string; disabled?: boolean }>,
+  allowPatterns: readonly string[],
+): number {
+  if (allowPatterns.length === 0) return -1;
+  return actions.findIndex(
+    (action) => !action.disabled && tutorialActionLabelAllowed(allowPatterns, String(action.label ?? '')),
+  );
+}
+
+function tutorialMenuActionAllowed(g: Game, label: string): boolean {
+  const t = getTutorialRuntime(g);
+  if (!t) return true;
+  return tutorialActionLabelAllowed(t.allowMenuActionRegex ?? [], label);
 }
 
 function tutorialCellAllowed(g: Game, x: number, y: number): boolean {
@@ -9861,10 +10367,22 @@ function tutorialHandCardAllowed(g: Game, card: Card): boolean {
   return t.allowHandNames.some((name) => name.toLowerCase() === (card.name ?? '').toLowerCase());
 }
 
+function tutorialHandCardHighlighted(g: Game, card: Card): boolean {
+  const t = getTutorialRuntime(g);
+  if (!t || t.allowHandNames === 'any') return false;
+  return t.allowHandNames.some((name) => name.toLowerCase() === (card.name ?? '').toLowerCase());
+}
+
 function tutorialDrawChoiceAllowed(g: Game, deck: 'atlas' | 'spells'): boolean {
   const t = getTutorialRuntime(g);
   if (!t || !t.expectedDraw) return true;
   return t.expectedDraw === deck;
+}
+
+export function tutorialAllowsTurnOpeningPrompt(
+  tutorial: { expectedDraw?: 'atlas' | 'spells' } | null | undefined,
+): boolean {
+  return !tutorial || !!tutorial.expectedDraw;
 }
 
 function tutorialBlock(g: Game, message: string): void {
@@ -9873,8 +10391,29 @@ function tutorialBlock(g: Game, message: string): void {
   const now = Date.now();
   if (t.lastBlockAt && now - t.lastBlockAt < 900) return;
   t.lastBlockAt = now;
+  t.blockedMessage = message;
   g.log.unshift(`[Tutorial] ${message}`);
-  pushAvatarEmote(g, 2, 'Stay on the highlighted objective.');
+  pushAvatarEmote(g, 1, 'Try the highlighted objective.');
+}
+
+export function tutorialContextualHelp(tutorial: TutorialRuntime): string {
+  if (tutorial.blockedMessage) return tutorial.blockedMessage;
+  if (tutorial.expectedDraw === 'atlas') {
+    return 'The Spellbook is locked because this lesson is teaching an Atlas draw. Choose Draw a Site.';
+  }
+  if (tutorial.expectedDraw === 'spells') {
+    return 'The Atlas is locked because this lesson is teaching a Spellbook draw. Choose Draw a Spell.';
+  }
+  if (tutorial.allowHandNames !== 'any' && tutorial.allowHandNames.length > 0) {
+    return `Other cards are paused for this lesson. Use ${tutorial.allowHandNames.join(' or ')}.`;
+  }
+  if (tutorial.allowMenuActionRegex.length > 0) {
+    return 'Other actions are paused so this lesson can demonstrate the highlighted card ability.';
+  }
+  if (tutorial.lockBoard) {
+    return 'The battlefield is paused while you review this lesson. Use the highlighted tutorial control to continue.';
+  }
+  return `Only actions that support this objective are active: ${tutorial.objective}`;
 }
 
 function tutorialRecordView(g: Game, view: Region): boolean {
@@ -10111,8 +10650,8 @@ function tutorialProgress(g: Game): boolean {
         changed = true;
       }
       if (g.winner === 1) {
-        t.enabled = false;
-        g.log.unshift('[Tutorial] Victory achieved. Champion screen unlocked.');
+        g.log.unshift('[Tutorial] Victory achieved. Lesson complete.');
+        tutorialSetStep(g, 'complete');
         return true;
       }
       if ((g.turn as PlayerId) === 1) {
@@ -10208,10 +10747,10 @@ let __suppressAwakenedMummyIntercept = false;
 let __suppressAvatarFollowers = false;
 
 const BOARD_AVATAR_SCALE = 1.7
-const TAPPED_CARD_HEIGHT_RATIO = 64 / 86
 const AVATAR_DISPLAY_SCALE = 0.5
 const BOARD_BASE_CARD_W = 56
 const BOARD_BASE_CARD_H = 76
+const BOARD_TAPPED_CARD_HEIGHT_RATIO = BOARD_BASE_CARD_W / BOARD_BASE_CARD_H
 const BOARD_UNIT_W = BOARD_BASE_CARD_W * BOARD_AVATAR_SCALE
 const BOARD_UNIT_H = BOARD_BASE_CARD_H * BOARD_AVATAR_SCALE
 const BOARD_AVATAR_W = BOARD_BASE_CARD_W * BOARD_AVATAR_SCALE
@@ -10222,12 +10761,23 @@ type OpponentType = 'human' | 'cpu' | 'solo'
 
 type PlayerTypeSetting = 'human' | 'cpu'
 
+export type HotSeatLayout = 'pass-device' | 'opposite-sides'
+
+export function tabletopCardRotationDegrees(
+  owner: PlayerId | null | undefined,
+  tapped: boolean,
+  facePlayerTwoCards: boolean,
+): number {
+  return (facePlayerTwoCards && owner === 2 ? 180 : 0) + (tapped ? 90 : 0)
+}
+
 type MatchConfig = {
   opponent: OpponentType;
   cpuProfileId?: string;
   cpuPlayers: PlayerId[];
   observer?: boolean;
   mode?: 'standard' | 'adventure' | 'test' | 'tutorial' | 'online';
+  hotSeatLayout?: HotSeatLayout;
 }
 
 function cpuProfileById(id?: string): Profile {
@@ -10441,7 +10991,10 @@ function toAiState(game: Game, previous?: AiGameState): AiGameState {
   for (const pid of ids) {
     const key = String(pid) as AiPlayerID;
     const drew = !(game.phase === 'Start' && game.turn === pid);
-    turnFlags[key] = { drewThisTurn: drew };
+    turnFlags[key] = {
+      drewThisTurn: drew,
+      mustPlayOpeningSite: !!game.firstTurnSiteLock?.[pid],
+    };
   }
 
   return {
@@ -10501,6 +11054,11 @@ type LuckyCharmQueuedPick = {
   pick: 0 | 1;
 };
 
+type QueuedRandomIndexPick = {
+  key: string;
+  index: number;
+};
+
 function luckyCharmChoiceKey(count: number, opts?: KytheraChoiceOpts): string {
   const context = opts?.context ?? '';
   const labels = (opts?.labels ?? []).join('\u241f');
@@ -10528,25 +11086,66 @@ function luckyCharmModalLocksFor(g: Game): Partial<Record<PlayerId, boolean>> {
   return anyGame._luckyCharmModalLocks as Partial<Record<PlayerId, boolean>>;
 }
 
+function queuedRandomIndexChoicesFor(g: Game, pid: PlayerId): QueuedRandomIndexPick[] {
+  const anyGame = g as any;
+  if (!anyGame._queuedRandomIndexChoices || typeof anyGame._queuedRandomIndexChoices !== 'object') {
+    anyGame._queuedRandomIndexChoices = {};
+  }
+  const byPid = anyGame._queuedRandomIndexChoices as Partial<Record<PlayerId, QueuedRandomIndexPick[]>>;
+  const existing = byPid[pid];
+  if (Array.isArray(existing)) return existing;
+  const created: QueuedRandomIndexPick[] = [];
+  byPid[pid] = created;
+  return created;
+}
+
+function queuedRandomIndexLocksFor(g: Game): Partial<Record<PlayerId, boolean>> {
+  const anyGame = g as any;
+  if (!anyGame._queuedRandomIndexLocks || typeof anyGame._queuedRandomIndexLocks !== 'object') {
+    anyGame._queuedRandomIndexLocks = {};
+  }
+  return anyGame._queuedRandomIndexLocks as Partial<Record<PlayerId, boolean>>;
+}
+
 function pickRandomIndex(g: Game, count: number, opts?: KytheraChoiceOpts): number {
   if (count <= 0) return -1;
   if (opts?.labels) {
     const oakIdx = opts.labels.findIndex(label => /Blasted Oak/i.test(label));
     if (oakIdx >= 0) return oakIdx;
   }
+  const baseKey = luckyCharmChoiceKey(count, opts);
   const controller = kytheraBearerController(g);
   if (controller && count > 1 && typeof window !== 'undefined') {
     const labels = opts?.labels ?? [];
     const context = opts?.context ? ` for ${opts.context}` : '';
-    const lines = labels.length
-      ? labels.map((label, i) => `${i + 1}) ${label}`).join('\n')
-      : Array.from({ length: count }, (_, i) => `${i + 1}) Option ${i + 1}`).join('\n');
-    const promptText = `Kythera Mechanism — P${controller}, choose an outcome${context}:\n${lines}\n0 = random`;
-
-    const raw = window.prompt(promptText, '1');
-    const parsed = raw ? parseInt(raw, 10) : NaN;
-    if (Number.isFinite(parsed) && parsed >= 1 && parsed <= count) {
-      return parsed - 1;
+    const options = labels.length
+      ? labels.map((label, i) => ({ label, value: i }))
+      : Array.from({ length: count }, (_, i) => ({ label: `Option ${i + 1}`, value: i }));
+    const queueKey = `kythera|${baseKey}`;
+    const queue = queuedRandomIndexChoicesFor(g, controller);
+    const queuedIdx = queue.findIndex((entry) => entry.key === queueKey);
+    if (queuedIdx >= 0) {
+      const [queued] = queue.splice(queuedIdx, 1);
+      if (queued && queued.index >= 0 && queued.index < count) return queued.index;
+    }
+    const locks = queuedRandomIndexLocksFor(g);
+    if (!isCpuPlayer(g, controller) && !locks[controller]) {
+      locks[controller] = true;
+      void (async () => {
+        const selection = await uiSelectOneForPid<number>(controller, {
+          title: 'Kythera Mechanism',
+          message: formatTileText(g, `Choose an outcome${context}.`),
+          options,
+          allowCancel: true,
+          cancelLabel: 'Random',
+        });
+        const latest = getLatestGameState?.() ?? g;
+        if (selection != null && selection >= 0 && selection < count) {
+          queuedRandomIndexChoicesFor(latest, controller).push({ key: queueKey, index: selection });
+        }
+        queuedRandomIndexLocksFor(latest)[controller] = false;
+        requestGameSync?.();
+      })();
     }
   }
 
@@ -10560,15 +11159,34 @@ function pickRandomIndex(g: Game, count: number, opts?: KytheraChoiceOpts): numb
     const chooserPid = opposingPlayer(controllerPid);
     const labels = opts?.labels ?? [];
     const context = opts?.context ? ` for ${opts.context}` : '';
-    const lines = labels.length
-      ? labels.map((label, i) => `${i + 1}) ${label}`).join('\n')
-      : Array.from({ length: count }, (_, i) => `${i + 1}) Option ${i + 1}`).join('\n');
-    const promptText = `Black Cat — P${chooserPid}, choose an outcome${context}:\n${lines}\n0 = random`;
-
-    const raw = window.prompt(promptText, '1');
-    const parsed = raw ? parseInt(raw, 10) : NaN;
-    if (Number.isFinite(parsed) && parsed >= 1 && parsed <= count) {
-      return parsed - 1;
+    const options = labels.length
+      ? labels.map((label, i) => ({ label, value: i }))
+      : Array.from({ length: count }, (_, i) => ({ label: `Option ${i + 1}`, value: i }));
+    const queueKey = `blackcat|${controllerPid}|${baseKey}`;
+    const queue = queuedRandomIndexChoicesFor(g, chooserPid);
+    const queuedIdx = queue.findIndex((entry) => entry.key === queueKey);
+    if (queuedIdx >= 0) {
+      const [queued] = queue.splice(queuedIdx, 1);
+      if (queued && queued.index >= 0 && queued.index < count) return queued.index;
+    }
+    const locks = queuedRandomIndexLocksFor(g);
+    if (!isCpuPlayer(g, chooserPid) && !locks[chooserPid]) {
+      locks[chooserPid] = true;
+      void (async () => {
+        const selection = await uiSelectOneForPid<number>(chooserPid, {
+          title: 'Black Cat',
+          message: formatTileText(g, `Choose an outcome${context}.`),
+          options,
+          allowCancel: true,
+          cancelLabel: 'Random',
+        });
+        const latest = getLatestGameState?.() ?? g;
+        if (selection != null && selection >= 0 && selection < count) {
+          queuedRandomIndexChoicesFor(latest, chooserPid).push({ key: queueKey, index: selection });
+        }
+        queuedRandomIndexLocksFor(latest)[chooserPid] = false;
+        requestGameSync?.();
+      })();
     }
   }
 
@@ -11048,6 +11666,648 @@ function cpuMoveAndAttack(g: Game, pid: PlayerId, action: Extract<AiAction, { ty
   g.log.unshift(`CPU moves ${token.name} to (${dest.x + 1}, ${dest.y + 1}).`)
 }
 
+function cpuProfileForGame(g: Game): Profile {
+  return cpuProfileById((g as any)._cpuProfileId);
+}
+
+function cpuTacticWeights(profile: Profile): {
+  kill: number;
+  removal: number;
+  pressure: number;
+  protect: number;
+} {
+  return tacticalWeights(profile);
+}
+
+function cpuRemainingHp(g: Game, unit: Unit): number {
+  if (unit.kind === 'Avatar') {
+    return Math.max(0, (unit as Avatar).life ?? 0);
+  }
+  return Math.max(0, unitThresholdHPPlus(g, unit) - Math.max(0, (unit as Token).damage ?? 0));
+}
+
+function cpuUnitThreatScore(g: Game, unit: Unit): number {
+  if (unit.kind === 'Avatar') {
+    const av = unit as Avatar;
+    return 6 + Math.max(0, 20 - (av.life ?? 20)) * 0.2 + Math.max(0, av.power ?? 0) * 0.5;
+  }
+  let score = Math.max(1, strikeDamagePlus(g, unit));
+  if (effectiveRanged(g, unit) > 0) score += 2;
+  if ((unit as any).spellcaster) score += 1.5;
+  if ((unit as any).lethal) score += 1.5;
+  if ((unit as any).airborne) score += 0.5;
+  score += Math.min(2, Array.isArray((unit as any).carrying) ? (unit as any).carrying.length : 0);
+  return score;
+}
+
+function cpuTargetSnapshot(g: Game, unit: Unit): TacticalTargetSnapshot {
+  const threat = cpuUnitThreatScore(g, unit);
+  if (unit.kind === 'Avatar') {
+    return {
+      player: Number(unit.player ?? 0),
+      kind: 'Avatar',
+      threat,
+      life: Math.max(0, (unit as Avatar).life ?? 0),
+    };
+  }
+  return {
+    player: Number(unit.player ?? 0),
+    kind: 'Unit',
+    threat,
+    remainingHp: cpuRemainingHp(g, unit),
+  };
+}
+
+function cpuChooseLeastValuableHelper(g: Game, helpers: Unit[]): Unit | null {
+  if (helpers.length === 0) return null;
+  return [...helpers].sort((left, right) => {
+    const leftScore = cpuUnitThreatScore(g, left) + (left.kind === 'Avatar' ? 2 : 0);
+    const rightScore = cpuUnitThreatScore(g, right) + (right.kind === 'Avatar' ? 2 : 0);
+    return leftScore - rightScore;
+  })[0] ?? null;
+}
+
+function cpuScoreDamageOpportunity(
+  g: Game,
+  pid: PlayerId,
+  profile: Profile,
+  target: Unit,
+  amount: number,
+  source?: Unit | null,
+  opts?: { forcedFight?: boolean },
+): number {
+  return scoreDamageOpportunityFromSnapshot(profile, pid, cpuTargetSnapshot(g, target), {
+    amount,
+    sourceLethal: !!source && unitHasLethalAgainst(g, source, target),
+    forcedFight: opts?.forcedFight,
+    sourceRemainingHp: source ? cpuRemainingHp(g, source) : undefined,
+    sourceStrike: source ? Math.max(0, strikeDamagePlus(g, source)) : undefined,
+    targetStrike: Math.max(0, strikeDamagePlus(g, target)),
+    targetHasLethal: !!source && unitHasLethalAgainst(g, target, source),
+  });
+}
+
+function cpuChooseBestTargetOnTile(
+  g: Game,
+  pid: PlayerId,
+  source: Unit,
+  targets: Unit[],
+  opts?: { amount?: number; forcedFight?: boolean },
+): Unit | null {
+  if (targets.length === 0) return null;
+  const profile = cpuProfileForGame(g);
+  const amount = opts?.amount ?? Math.max(0, strikeDamagePlus(g, source));
+  const index = chooseBestTacticalTargetIndex(
+    profile,
+    pid,
+    targets.map((target) => cpuTargetSnapshot(g, target)),
+    (_snapshot, idx) => {
+      const target = targets[idx];
+      return {
+        amount,
+        sourceLethal: unitHasLethalAgainst(g, source, target),
+        forcedFight: opts?.forcedFight,
+        sourceRemainingHp: cpuRemainingHp(g, source),
+        sourceStrike: Math.max(0, strikeDamagePlus(g, source)),
+        targetStrike: Math.max(0, strikeDamagePlus(g, target)),
+        targetHasLethal: unitHasLethalAgainst(g, target, source),
+      };
+    },
+  );
+  return index >= 0 ? targets[index] ?? null : null;
+}
+
+function cpuRollingBoulderPath(
+  g: Game,
+  art: Artifact,
+  dir: 'N' | 'S' | 'E' | 'W',
+  opts?: { forceSurface?: boolean },
+): { region: Region; path: Array<{ x: number; y: number }> } {
+  const delta = dir === 'N'
+    ? [0, -1]
+    : dir === 'S'
+      ? [0, 1]
+      : dir === 'E'
+        ? [1, 0]
+        : [-1, 0];
+  const livePos = getArtifactCurrentPosition(g, art);
+  const region: Region = opts?.forceSurface ? 'surface' : livePos.region;
+  const path: Array<{ x: number; y: number }> = [];
+  let x = livePos.x;
+  let y = livePos.y;
+  while (true) {
+    const nx = x + delta[0];
+    const ny = y + delta[1];
+    if (!inside(g, nx, ny)) break;
+    const cell = cellOf(g, nx, ny);
+    if (!cell.site || cell.site.rubble) break;
+    path.push({ x: nx, y: ny });
+    x = nx;
+    y = ny;
+  }
+  return { region, path };
+}
+
+function cpuScoreRollingBoulderDirection(
+  g: Game,
+  pid: PlayerId,
+  profile: Profile,
+  art: Artifact,
+  dir: 'N' | 'S' | 'E' | 'W',
+  opts?: { forceSurface?: boolean },
+): number {
+  const { region, path } = cpuRollingBoulderPath(g, art, dir, opts);
+  if (path.length === 0) return Number.NEGATIVE_INFINITY;
+  let score = 0;
+  for (const pos of path) {
+    const victims = unitArrayAtRegion(g, pos.x, pos.y, region);
+    for (const victim of victims) {
+      score += cpuScoreDamageOpportunity(g, pid, profile, victim, 4);
+    }
+  }
+  return score;
+}
+
+function cpuLineTargetsInDirection(
+  g: Game,
+  pid: PlayerId,
+  source: Unit,
+  dir: 'N' | 'S' | 'E' | 'W',
+  opts?: { hook?: 'pudge' | 'meat'; projectileStyle?: ProjectileFxStyle; damageOverride?: number; ignoreStealth?: boolean },
+): { target: Unit; score: number } | null {
+  const profile = cpuProfileForGame(g);
+  const region = ((source as any).region ?? 'surface') as Region;
+  const delta = dir === 'N' ? [0, -1] : dir === 'S' ? [0, 1] : dir === 'E' ? [1, 0] : [-1, 0];
+  const sourcePid = (source.player as PlayerId) ?? pid;
+  const sourceX = (source as any).x as number;
+  const sourceY = (source as any).y as number;
+  let x = sourceX;
+  let y = sourceY;
+  while (inside(g, x + delta[0], y + delta[1])) {
+    const nx = x + delta[0];
+    const ny = y + delta[1];
+    if (projectileBlockedBySite(g, { x, y, region }, { x: nx, y: ny, region }, sourcePid, source, { silent: true })) {
+      return null;
+    }
+    x = nx;
+    y = ny;
+    let occupants = unitArrayAtRegion(g, x, y, region)
+      .filter((u) => (opts?.ignoreStealth ? true : !(u as any).stealth));
+    if (opts?.hook === 'meat') {
+      occupants = occupants.filter((u) => !projectileSkipsUnit(g, u));
+    } else if (!opts?.hook) {
+      occupants = occupants.filter((u) => !enemyTargetingBlocked(g, u, sourcePid));
+    }
+    if (occupants.length === 0) continue;
+    if (opts?.hook) {
+      occupants = occupants.filter((u) => !(u as any).size2x2);
+      const anchorCell = cellOf(g, sourceX, sourceY);
+      occupants = occupants.filter((u) => regionAllowedForUnit(g, u, region, anchorCell, sourceX, sourceY));
+    }
+    if (occupants.length === 0) return null;
+    const amount = opts?.hook ? Math.max(0, strikeDamagePlus(g, source)) : Math.max(0, opts?.damageOverride ?? strikeDamagePlus(g, source));
+    const best = cpuChooseBestTargetOnTile(g, pid, source, occupants, {
+      amount,
+      forcedFight: !!opts?.hook,
+    });
+    if (!best) return null;
+    const score = cpuScoreDamageOpportunity(g, pid, profile, best, amount, source, {
+      forcedFight: !!opts?.hook,
+    });
+    return { target: best, score };
+  }
+  return null;
+}
+
+function cpuChooseFlamecallerShot(
+  g: Game,
+  pid: PlayerId,
+  source: Unit,
+  amount: number,
+): { dir: 'N' | 'S' | 'E' | 'W'; target: Unit; score: number } | null {
+  let best: { dir: 'N' | 'S' | 'E' | 'W'; target: Unit; score: number } | null = null;
+  for (const dir of ['N', 'S', 'E', 'W'] as const) {
+    const result = cpuLineTargetsInDirection(g, pid, source, dir, { damageOverride: amount });
+    if (!result || result.score <= 0) continue;
+    if (!best || result.score > best.score) {
+      best = { dir, target: result.target, score: result.score };
+    }
+  }
+  return best;
+}
+
+function cpuCollectBullWhipTargets(g: Game, bearer: Unit): Unit[] {
+  const bx = Number((bearer as any).x);
+  const by = Number((bearer as any).y);
+  const region = ((bearer as any).region ?? 'surface') as Region;
+  if (!Number.isFinite(bx) || !Number.isFinite(by)) return [];
+  const targets: Unit[] = [];
+  for (const [dx, dy] of DIRS4) {
+    const nx = bx + dx;
+    const ny = by + dy;
+    if (!inside(g, nx, ny)) continue;
+    const cell = cellOf(g, nx, ny);
+    for (const unit of cell.units) {
+      if (unit.kind === 'Avatar') continue;
+      if (((unit as any).region ?? 'surface') !== region) continue;
+      targets.push(unit);
+    }
+  }
+  return targets;
+}
+
+function cpuCollectUnitsWithinRange(
+  g: Game,
+  x: number,
+  y: number,
+  region: Region,
+  range: number,
+): Unit[] {
+  const targets: Unit[] = [];
+  for (let yy = y - range; yy <= y + range; yy += 1) {
+    for (let xx = x - range; xx <= x + range; xx += 1) {
+      if (!inside(g, xx, yy)) continue;
+      if (Math.max(Math.abs(xx - x), Math.abs(yy - y)) > range) continue;
+      targets.push(...unitArrayAtRegion(g, xx, yy, region));
+    }
+  }
+  return targets;
+}
+
+function cpuPayloadDiscardPenalty(card: Card): number {
+  const rarity = String((card as any).rarity ?? '').toLowerCase();
+  let penalty = card.kind === 'Site' ? 2.5 : 0.75;
+  if (rarity === 'unique') penalty += 6;
+  else if (rarity === 'elite') penalty += 4;
+  else if (rarity === 'exceptional') penalty += 2.5;
+  else penalty += 1;
+  penalty += Math.max(0, cardManaCost(card)) * 0.15;
+  return penalty;
+}
+
+function cpuBestPayloadTarget(
+  g: Game,
+  pid: PlayerId,
+  profile: Profile,
+  bearer: Unit,
+  damage: number,
+): { x: number; y: number; score: number } | null {
+  const bx = Number((bearer as any).x);
+  const by = Number((bearer as any).y);
+  const region = ((bearer as any).region ?? 'surface') as Region;
+  if (!Number.isFinite(bx) || !Number.isFinite(by) || region !== 'surface' || damage <= 0) {
+    return null;
+  }
+  let best: { x: number; y: number; score: number } | null = null;
+  for (let yy = by - 3; yy <= by + 3; yy += 1) {
+    for (let xx = bx - 3; xx <= bx + 3; xx += 1) {
+      if (!inside(g, xx, yy)) continue;
+      if (Math.max(Math.abs(xx - bx), Math.abs(yy - by)) > 3) continue;
+      const victims = unitArrayAtRegion(g, xx, yy, region);
+      if (victims.length === 0) continue;
+      let score = 0;
+      for (const victim of victims) {
+        score += cpuScoreDamageOpportunity(g, pid, profile, victim, damage, bearer);
+      }
+      if (!best || score > best.score) {
+        best = { x: xx, y: yy, score };
+      }
+    }
+  }
+  return best;
+}
+
+type CpuTacticalCandidate = {
+  label: string;
+  score: number;
+  execute: () => Promise<void>;
+};
+
+async function cpuTryActivatedTactics(g: Game, pid: PlayerId, profile: Profile): Promise<boolean> {
+  if ((g as any).winner) return false;
+  if (g.turn !== pid || g.phase !== 'Main') return false;
+  if (isAdventureEnemyController(g, pid)) return false;
+
+  const candidates: CpuTacticalCandidate[] = [];
+  const pushCandidate = (candidate: CpuTacticalCandidate | null) => {
+    if (!candidate || !Number.isFinite(candidate.score)) return;
+    candidates.push(candidate);
+  };
+
+  const controllables: Unit[] = [];
+  const avatar = g.avatars[pid];
+  if (avatar) controllables.push(avatar);
+  for (const cell of g.board.flat()) {
+    for (const unit of cell.units) {
+      if (unit.player === pid) controllables.push(unit);
+    }
+  }
+
+  for (const unit of controllables) {
+    const ux = Number((unit as any).x);
+    const uy = Number((unit as any).y);
+    const region = ((unit as any).region ?? 'surface') as Region;
+    if (!Number.isFinite(ux) || !Number.isFinite(uy)) continue;
+
+    const boulder =
+      unitCarriesArtifact(g, unit, 'Rolling Boulder') ??
+      rollingBoulderAtLocation(g, ux, uy, region) ??
+      rollingBoulderAt(g, ux, uy);
+    if (boulder && canTapToPay(g, unit)) {
+      let bestDir: 'N' | 'S' | 'E' | 'W' | null = null;
+      let bestScore = Number.NEGATIVE_INFINITY;
+      for (const dir of ['N', 'S', 'E', 'W'] as const) {
+        const score = cpuScoreRollingBoulderDirection(g, pid, profile, boulder, dir, {
+          forceSurface: boulder.carriedBy === (unit as any).id,
+        });
+        if (score > bestScore) {
+          bestScore = score;
+          bestDir = dir;
+        }
+      }
+      pushCandidate(bestDir ? {
+        label: `${unit.name} pushes Rolling Boulder ${bestDir}`,
+        score: bestScore,
+        execute: async () => {
+          const liveUnit = unit.kind === 'Avatar' ? g.avatars[pid] : findUnitOnBoardById(g, (unit as any).id) ?? unit;
+          const liveBoulder = g.artifacts.find((entry) => entry.id === boulder.id);
+          if (!liveBoulder || !canTapToPay(g, liveUnit) || !bestDir) return;
+          liveUnit.tapped = true;
+          if (liveUnit.kind !== 'Avatar') (liveUnit as Token).interactedThisTurn = true;
+          rollBoulder(g, liveBoulder, bestDir, liveUnit.name ?? 'Ally', {
+            forceSurface: liveBoulder.carriedBy === (liveUnit as any).id,
+          });
+        },
+      } : null);
+    }
+
+    const bullWhip = unitCarriesArtifact(g, unit, 'Bull Whip');
+    if (bullWhip && !artifactIsSilenced(g, bullWhip) && (bullWhip as any)._bullWhipTurn !== (g.turnNumber ?? 0)) {
+      const bestTarget = cpuChooseBestTargetOnTile(g, pid, unit, cpuCollectBullWhipTargets(g, unit), { amount: 1 });
+      const bestScore = bestTarget
+        ? cpuScoreDamageOpportunity(g, pid, profile, bestTarget, 1, unit) + (bestTarget.player !== pid ? 0.4 : -1)
+        : Number.NEGATIVE_INFINITY;
+      pushCandidate(bestTarget ? {
+        label: `${unit.name} lashes ${bestTarget.name} with Bull Whip`,
+        score: bestScore,
+        execute: async () => {
+          const liveUnit = unit.kind === 'Avatar' ? g.avatars[pid] : findUnitOnBoardById(g, (unit as any).id) ?? unit;
+          const liveWhip = unitCarriesArtifact(g, liveUnit, 'Bull Whip');
+          if (!liveWhip || artifactIsSilenced(g, liveWhip) || (liveWhip as any)._bullWhipTurn === (g.turnNumber ?? 0)) return;
+          const target = cpuChooseBestTargetOnTile(g, pid, liveUnit, cpuCollectBullWhipTargets(g, liveUnit), { amount: 1 });
+          if (!target || target.kind === 'Avatar') return;
+          (liveWhip as any)._bullWhipTurn = g.turnNumber ?? 0;
+          if (liveUnit.kind !== 'Avatar') (liveUnit as Token).interactedThisTurn = true;
+          damageUnit(g, target, 1, { sourceUnit: liveUnit });
+          g.log.unshift(`${liveUnit.name} lashes ${target.name} with Bull Whip for 1 damage.`);
+        },
+      } : null);
+    }
+
+    const siegeBallista = unitCarriesArtifact(g, unit, 'Siege Ballista');
+    if (siegeBallista && canTapToPay(g, unit) && !artifactIsSilenced(g, siegeBallista)) {
+      const helpers = unitArrayAtRegion(g, ux, uy, region)
+        .filter((other) => other.id !== (unit as any).id && other.player === pid && canTapToPay(g, other));
+      const helper = cpuChooseLeastValuableHelper(g, helpers);
+      const targets = cpuCollectUnitsWithinRange(g, ux, uy, region, 2)
+        .filter((target) => target.id !== (unit as any).id);
+      const bestTarget = cpuChooseBestTargetOnTile(g, pid, unit, targets, { amount: 3 });
+      const bestScore = bestTarget && helper
+        ? cpuScoreDamageOpportunity(g, pid, profile, bestTarget, 3, unit) - cpuUnitThreatScore(g, helper) * 0.15
+        : Number.NEGATIVE_INFINITY;
+      pushCandidate(bestTarget && helper ? {
+        label: `${unit.name} fires Siege Ballista at ${bestTarget.name}`,
+        score: bestScore,
+        execute: async () => {
+          const liveUnit = unit.kind === 'Avatar' ? g.avatars[pid] : findUnitOnBoardById(g, (unit as any).id) ?? unit;
+          const liveBallista = unitCarriesArtifact(g, liveUnit, 'Siege Ballista');
+          if (!liveBallista || artifactIsSilenced(g, liveBallista) || !canTapToPay(g, liveUnit)) return;
+          const lx = Number((liveUnit as any).x);
+          const ly = Number((liveUnit as any).y);
+          const lRegion = ((liveUnit as any).region ?? 'surface') as Region;
+          if (!Number.isFinite(lx) || !Number.isFinite(ly)) return;
+          const liveHelpers = unitArrayAtRegion(g, lx, ly, lRegion)
+            .filter((other) => other.id !== (liveUnit as any).id && other.player === pid && canTapToPay(g, other));
+          const liveHelper = cpuChooseLeastValuableHelper(g, liveHelpers);
+          const target = cpuChooseBestTargetOnTile(
+            g,
+            pid,
+            liveUnit,
+            cpuCollectUnitsWithinRange(g, lx, ly, lRegion, 2).filter((entry) => entry.id !== (liveUnit as any).id),
+            { amount: 3 },
+          );
+          if (!liveHelper || !target || !canTapToPay(g, liveUnit) || !canTapToPay(g, liveHelper)) return;
+          liveUnit.tapped = true;
+          if (liveUnit.kind !== 'Avatar') (liveUnit as Token).interactedThisTurn = true;
+          liveHelper.tapped = true;
+          if (liveHelper.kind !== 'Avatar') (liveHelper as Token).interactedThisTurn = true;
+          damageUnit(g, target, 3, { sourceUnit: liveUnit, isRangedStrike: true });
+          g.log.unshift(`Siege Ballista bolts ${target.name ?? 'the unit'} for 3 damage.`);
+        },
+      } : null);
+    }
+
+    const payloadTrebuchet = unitCarriesArtifact(g, unit, 'Payload Trebuchet');
+    if (payloadTrebuchet && canTapToPay(g, unit) && !artifactIsSilenced(g, payloadTrebuchet) && region === 'surface') {
+      const helpers = unitArrayAtRegion(g, ux, uy, region)
+        .filter((other) => other.id !== (unit as any).id && other.player === pid && canTapToPay(g, other));
+      const helper = cpuChooseLeastValuableHelper(g, helpers);
+      const handChoices = [
+        ...g.handSpells[pid].map((card) => ({ zone: 'spells' as const, card })),
+        ...g.handAtlas[pid].map((card) => ({ zone: 'atlas' as const, card })),
+      ].filter((entry) => cardManaCost(entry.card) > 0);
+      let bestPayload:
+        | { zone: 'spells' | 'atlas'; card: Card; damage: number; target: { x: number; y: number; score: number }; score: number }
+        | null = null;
+      if (helper) {
+        for (const entry of handChoices) {
+          const damage = cardManaCost(entry.card);
+          const target = cpuBestPayloadTarget(g, pid, profile, unit, damage);
+          if (!target) continue;
+          const score = target.score - cpuPayloadDiscardPenalty(entry.card) - cpuUnitThreatScore(g, helper) * 0.12;
+          if (!bestPayload || score > bestPayload.score) {
+            bestPayload = { zone: entry.zone, card: entry.card, damage, target, score };
+          }
+        }
+      }
+      pushCandidate(bestPayload ? {
+        label: `${unit.name} fires Payload Trebuchet`,
+        score: bestPayload.score,
+        execute: async () => {
+          const liveUnit = unit.kind === 'Avatar' ? g.avatars[pid] : findUnitOnBoardById(g, (unit as any).id) ?? unit;
+          const livePayload = unitCarriesArtifact(g, liveUnit, 'Payload Trebuchet');
+          if (!livePayload || artifactIsSilenced(g, livePayload) || !canTapToPay(g, liveUnit)) return;
+          const lx = Number((liveUnit as any).x);
+          const ly = Number((liveUnit as any).y);
+          const lRegion = ((liveUnit as any).region ?? 'surface') as Region;
+          if (!Number.isFinite(lx) || !Number.isFinite(ly) || lRegion !== 'surface') return;
+          const liveHelpers = unitArrayAtRegion(g, lx, ly, lRegion)
+            .filter((other) => other.id !== (liveUnit as any).id && other.player === pid && canTapToPay(g, other));
+          const liveHelper = cpuChooseLeastValuableHelper(g, liveHelpers);
+          const hand = bestPayload.zone === 'spells' ? g.handSpells[pid] : g.handAtlas[pid];
+          const cardIndex = hand.findIndex((entry) => entry.id === bestPayload?.card.id);
+          if (!liveHelper || cardIndex < 0 || !canTapToPay(g, liveUnit) || !canTapToPay(g, liveHelper)) return;
+          const [discarded] = hand.splice(cardIndex, 1);
+          if (!discarded) return;
+          sendToCemetery(g, pid, structuredClone(discarded));
+          liveUnit.tapped = true;
+          if (liveUnit.kind !== 'Avatar') (liveUnit as Token).interactedThisTurn = true;
+          liveHelper.tapped = true;
+          if (liveHelper.kind !== 'Avatar') (liveHelper as Token).interactedThisTurn = true;
+          const damage = cardManaCost(discarded);
+          const target = cpuBestPayloadTarget(g, pid, profile, liveUnit, damage);
+          if (!target) return;
+          const victims = unitArrayAtRegion(g, target.x, target.y, lRegion);
+          let hits = 0;
+          for (const victim of victims) {
+            damageUnit(g, victim, damage, { sourceElement: 'Earth' });
+            hits += 1;
+          }
+          if (hits > 0) {
+            g.log.unshift(
+              `Payload Trebuchet hurls ${discarded.name ?? 'their card'}, dealing ${damage} to ${hits} unit(s) at (${target.x + 1}, ${target.y + 1}).`,
+            );
+          } else {
+            g.log.unshift(`Payload Trebuchet shells (${target.x + 1}, ${target.y + 1}) with ${discarded.name ?? 'their card'}, but no units are hit.`);
+          }
+        },
+      } : null);
+    }
+
+    if (unit.kind !== 'Avatar') {
+      const token = unit as Token;
+      if (/^Pudge Butcher$/i.test(token.name ?? '') && canTapToPay(g, token)) {
+        let bestDir: 'N' | 'S' | 'E' | 'W' | null = null;
+        let bestScore = Number.NEGATIVE_INFINITY;
+        for (const dir of ['N', 'S', 'E', 'W'] as const) {
+          const result = cpuLineTargetsInDirection(g, pid, token, dir, { hook: 'pudge' });
+          const score = result?.score ?? Number.NEGATIVE_INFINITY;
+          if (score > bestScore) {
+            bestScore = score;
+            bestDir = dir;
+          }
+        }
+        pushCandidate(bestDir ? {
+          label: `Pudge Butcher hooks ${bestDir}`,
+          score: bestScore,
+          execute: async () => {
+            const live = findUnitOnBoardById(g, token.id) as Token | null;
+            if (!live || !canTapToPay(g, live) || !bestDir) return;
+            live.tapped = true;
+            live.interactedThisTurn = true;
+            await pudgeButcherHook(g, live, bestDir);
+          },
+        } : null);
+      }
+
+      const meatHook = unitCarriesArtifact(g, token, 'Meat Hook');
+      if (meatHook && canTapToPay(g, token)) {
+        let bestDir: 'N' | 'S' | 'E' | 'W' | null = null;
+        let bestScore = Number.NEGATIVE_INFINITY;
+        for (const dir of ['N', 'S', 'E', 'W'] as const) {
+          const result = cpuLineTargetsInDirection(g, pid, token, dir, { hook: 'meat' });
+          const score = result?.score ?? Number.NEGATIVE_INFINITY;
+          if (score > bestScore) {
+            bestScore = score;
+            bestDir = dir;
+          }
+        }
+        pushCandidate(bestDir ? {
+          label: `${token.name} throws Meat Hook ${bestDir}`,
+          score: bestScore,
+          execute: async () => {
+            const live = findUnitOnBoardById(g, token.id) as Token | null;
+            if (!live || !canTapToPay(g, live) || !bestDir) return;
+            live.tapped = true;
+            live.interactedThisTurn = true;
+            await meatHookPull(g, live, bestDir);
+          },
+        } : null);
+      }
+
+      if (/^Ormund Harpooneers$/i.test(token.name ?? '') && canTapToPay(g, token)) {
+        const tx = token.x;
+        const ty = token.y;
+        const waterTargets: Unit[] = [];
+        for (const [dx, dy] of DIRS4) {
+          const nx = tx + dx;
+          const ny = ty + dy;
+          if (!inside(g, nx, ny)) continue;
+          const cell = cellOf(g, nx, ny);
+          const site = cell.site;
+          if (!site || site.rubble || !isSiteWater(g, site, nx, ny)) continue;
+          waterTargets.push(
+            ...unitArrayAtRegion(g, nx, ny, 'surface').filter((u) => u.kind !== 'Avatar'),
+            ...unitArrayAtRegion(g, nx, ny, 'underwater').filter((u) => u.kind !== 'Avatar'),
+          );
+        }
+        const bestTarget = cpuChooseBestTargetOnTile(g, pid, token, waterTargets, { amount: 1, forcedFight: false });
+        const bestScore = bestTarget
+          ? cpuScoreDamageOpportunity(g, pid, profile, bestTarget, 1, token) + (bestTarget.player !== pid ? 1.5 : -2)
+          : Number.NEGATIVE_INFINITY;
+        pushCandidate(bestTarget ? {
+          label: `Ormund Harpooneers reel ${bestTarget.name}`,
+          score: bestScore,
+          execute: async () => {
+            const live = findUnitOnBoardById(g, token.id) as Token | null;
+            const liveTarget = bestTarget ? findUnitById(g, (bestTarget as any).id) : null;
+            if (!live || !liveTarget || liveTarget.kind === 'Avatar' || !canTapToPay(g, live)) return;
+            const hx = Number((live as any).x);
+            const hy = Number((live as any).y);
+            if (!Number.isFinite(hx) || !Number.isFinite(hy)) return;
+            damageUnit(g, liveTarget, 1, { sourceUnit: live, sourceElement: 'Water' });
+            live.tapped = true;
+            live.interactedThisTurn = true;
+            if (unitIsAlive(g, liveTarget)) {
+              const destRegion = ((live as any).region ?? 'surface') as Region;
+              const moved = moveUnitTo(g, liveTarget, hx, hy, destRegion, { sourcePlayer: pid });
+              g.log.unshift(
+                moved
+                  ? `Ormund Harpooneers skewer ${liveTarget.name}, dealing 1 damage and reeling it in.`
+                  : `Ormund Harpooneers strike ${liveTarget.name}, but it resists the drag.`,
+              );
+            } else {
+              g.log.unshift(`Ormund Harpooneers skewer ${liveTarget.name}, felling it outright.`);
+            }
+          },
+        } : null);
+      }
+    }
+
+    if (canTapToPay(g, unit) && effectiveRanged(g, unit) > 0) {
+      let bestDir: 'N' | 'S' | 'E' | 'W' | null = null;
+      let bestScore = Number.NEGATIVE_INFINITY;
+      for (const dir of ['N', 'S', 'E', 'W'] as const) {
+        const result = cpuLineTargetsInDirection(g, pid, unit, dir, {
+          damageOverride: Math.max(0, strikeDamagePlus(g, unit)),
+        });
+        const score = result?.score ?? Number.NEGATIVE_INFINITY;
+        if (score > bestScore) {
+          bestScore = score;
+          bestDir = dir;
+        }
+      }
+      pushCandidate(bestDir ? {
+        label: `${unit.name} shoots ${bestDir}`,
+        score: bestScore,
+        execute: async () => {
+          const live = unit.kind === 'Avatar' ? g.avatars[pid] : findUnitOnBoardById(g, (unit as any).id) ?? unit;
+          if (!live || !canTapToPay(g, live) || !bestDir) return;
+          await shootProjectile(g, pid, (live as any).id, bestDir);
+        },
+      } : null);
+    }
+  }
+
+  const actionable = candidates
+    .filter((candidate) => candidate.score >= 1.5)
+    .sort((a, b) => b.score - a.score);
+  const chosen = actionable[0];
+  if (!chosen) return false;
+  await chosen.execute();
+  return true;
+}
+
 function cpuSummonUnitFromCard(
   g: Game,
   pid: PlayerId,
@@ -11105,6 +12365,7 @@ function cpuSummonUnitFromCard(
     providesGeneric: card.providesGeneric,
   };
   (token as any)._srcCard = card;
+  (token as any)._summonSource = 'hand';
   cell.units.push(token);
   handleUnitSummoned(g, pid, token, card);
   g.log.unshift(`CPU summons ${token.name} at (${location.x + 1}, ${location.y + 1}).`);
@@ -11349,6 +12610,14 @@ function cpuCandidateSummonLocations(
   return out;
 }
 
+export function bookOfDeadCastingLocations(
+  g: Game,
+  pid: PlayerId,
+  card: Extract<Card, { kind: 'Unit' }>,
+): Array<{ x: number; y: number; region: Region }> {
+  return cpuCandidateSummonLocations(g, pid, card);
+}
+
 async function cpuResolvePendingAtCell(g: Game, pid: PlayerId, x: number, y: number): Promise<boolean> {
   const before = cpuGameDigest(g);
 
@@ -11367,7 +12636,7 @@ async function cpuResolvePendingAtCell(g: Game, pid: PlayerId, x: number, y: num
     }
     const prevVR = g.viewRegion;
     g.viewRegion = st.region;
-    const resolved = runSpell(g, st.pid, st.cardSnap, { kind: 'click', x, y });
+    const resolved = await runSpell(g, st.pid, st.cardSnap, { kind: 'click', x, y });
     g.viewRegion = prevVR;
     if (resolved) {
       applyHoundsAuraForAll(g);
@@ -11489,6 +12758,29 @@ async function cpuResolvePendingState(g: Game, pid: PlayerId): Promise<boolean> 
   return cpuGameDigest(g) !== before;
 }
 
+function cpuFindLegalSitePlacement(
+  g: Game,
+  pid: PlayerId,
+): { cardId: string; x: number; y: number } | null {
+  const anyGame = g as any;
+  const previousPending = anyGame._pendingSiteMode;
+  try {
+    for (const card of g.handAtlas[pid] ?? []) {
+      if (card.kind !== 'Site') continue;
+      anyGame._pendingSiteMode = { pid, cardId: card.id };
+      for (const cell of cpuPreferredCells(g, pid)) {
+        if (legalSitePlacement(g, pid, cell.x, cell.y)) {
+          return { cardId: card.id, x: cell.x, y: cell.y };
+        }
+      }
+    }
+    return null;
+  } finally {
+    if (previousPending === undefined) delete anyGame._pendingSiteMode;
+    else anyGame._pendingSiteMode = previousPending;
+  }
+}
+
 function cpuTryPlaySiteFallback(g: Game, pid: PlayerId): boolean {
   const before = cpuGameDigest(g);
   if (g.turn !== pid || g.phase !== 'Main') return false;
@@ -11497,20 +12789,20 @@ function cpuTryPlaySiteFallback(g: Game, pid: PlayerId): boolean {
   const avatar = g.avatars[pid];
   if (!avatar || avatar.tapped) return false;
 
-  tapAvatarForSite(g, pid);
-  const pending = (g as any)._pendingSiteMode as { pid?: PlayerId; cardId?: string } | undefined;
-  if (pending?.pid === pid) {
-    pending.cardId = pending.cardId && g.handAtlas[pid].some((card) => card.id === pending.cardId)
-      ? pending.cardId
-      : g.handAtlas[pid][0]?.id;
-    for (const cell of cpuPreferredCells(g, pid)) {
-      placeSite(g, pid, cell.x, cell.y);
-      if ((g as any)._pendingSiteMode?.pid !== pid) break;
+  const plan = cpuFindLegalSitePlacement(g, pid);
+  if (plan) {
+    tapAvatarForSite(g, pid);
+    const pending = (g as any)._pendingSiteMode as { pid?: PlayerId; cardId?: string } | undefined;
+    if (pending?.pid === pid) {
+      pending.cardId = plan.cardId;
+      placeSite(g, pid, plan.x, plan.y);
     }
-    if ((g as any)._pendingSiteMode?.pid === pid) {
-      drawSiteInstead(g, pid);
-      if ((g as any)._pendingSiteMode?.pid === pid) delete (g as any)._pendingSiteMode;
-    }
+    return cpuGameDigest(g) !== before;
+  }
+
+  if (!g.firstTurnSiteLock?.[pid]) {
+    tapAvatarForSite(g, pid);
+    drawSiteInstead(g, pid);
   }
   return cpuGameDigest(g) !== before;
 }
@@ -11635,7 +12927,7 @@ async function cpuTryAvatarSpecialAbility(g: Game, pid: PlayerId): Promise<boole
   return true;
 }
 
-async function applyCpuFailsafeAction(g: Game, playerId: PlayerId): Promise<boolean> {
+async function applyCpuFailsafeAction(g: Game, playerId: PlayerId, profile: Profile = cpuProfileForGame(g)): Promise<boolean> {
   if ((g as any).winner) return false;
   if (g.turn !== playerId) return false;
   const before = cpuGameDigest(g);
@@ -11658,6 +12950,7 @@ async function applyCpuFailsafeAction(g: Game, playerId: PlayerId): Promise<bool
     if (cpuTryPlaySiteFallback(g, playerId)) return true;
     if (await cpuTryCastFromHandFallback(g, playerId)) return true;
     if (await cpuResolvePendingState(g, playerId)) return true;
+    if (await cpuTryActivatedTactics(g, playerId, profile)) return true;
     if (await cpuTryMoveFallback(g, playerId)) return true;
     if (await cpuTryAvatarSpecialAbility(g, playerId)) return true;
   }
@@ -11684,10 +12977,14 @@ async function applyCpuActionToGame(g: Game, action: AiAction, playerId: PlayerI
     case 'AvatarPlayOrDrawSite': {
       const avatar = g.avatars[playerId]
       if (action.choice === 'play' && action.location) {
-        if (!avatar.tapped) avatar.tapped = true
         ;(g as any)._pendingSiteMode = { pid: playerId, cardId: action.siteCardId }
+        if (!legalSitePlacement(g, playerId, action.location.x, action.location.y)) {
+          delete (g as any)._pendingSiteMode
+          return false
+        }
+        if (!avatar.tapped) avatar.tapped = true
         placeSite(g, playerId, action.location.x, action.location.y)
-        delete (g as any)._pendingSiteMode
+        if ((g as any)._pendingSiteMode?.pid === playerId) delete (g as any)._pendingSiteMode
         g.phase = 'Main'
       } else if (action.choice === 'draw') {
         if (!avatar.tapped) {
@@ -11820,6 +13117,187 @@ function ElemIconImg({ e, size = 14, title }: { e: Elem; size?: number; title?: 
     />
   );
 }
+
+export type CardFallbackSummary = {
+  name: string;
+  kind: string;
+  cost: number | null;
+  power: number | null;
+  defense: number | null;
+  life: number | null;
+  threshold: Array<{ element: Elem; count: number }>;
+  thresholdLabel: 'Threshold' | 'Provides';
+  rulesText: string;
+  element: Elem | null;
+};
+
+export function cardFallbackSummaryForTest(card: any): CardFallbackSummary {
+  const template = card?.name ? getCardTemplateByName(String(card.name)) as any : null;
+  const value = (key: string) => card?.[key] ?? template?.[key];
+  const rawKind = String(value('kind') ?? 'Card');
+  const kind = rawKind === 'Token' ? 'Unit' : rawKind;
+  const element = isElem(value('element')) ? value('element') as Elem : null;
+  const thresholdRaw = value('threshold') as Threshold | undefined;
+  let threshold = (['Air', 'Earth', 'Fire', 'Water'] as Elem[])
+    .map((entry) => ({ element: entry, count: Math.max(0, Number(thresholdRaw?.[entry] ?? 0)) }))
+    .filter(entry => entry.count > 0);
+  let thresholdLabel: 'Threshold' | 'Provides' = 'Threshold';
+  if (threshold.length === 0 && kind === 'Site') {
+    const elements = normalizeElementList(value('elements'));
+    threshold = elements.map(entry => ({ element: entry, count: 1 }));
+    thresholdLabel = 'Provides';
+  }
+  const rulesText = String(value('text') ?? value('rulesText') ?? '').replace(/\s+/g, ' ').trim();
+  const costValue = Number(value('cost'));
+  const powerValue = Number(value('atk') ?? value('power'));
+  const defenseValue = Number(value('def') ?? value('defence'));
+  const lifeValue = Number(value('life'));
+  return {
+    name: String(value('name') ?? 'Unknown Card'),
+    kind,
+    cost: Number.isFinite(costValue) ? costValue : null,
+    power: Number.isFinite(powerValue) ? powerValue : null,
+    defense: Number.isFinite(defenseValue) ? defenseValue : null,
+    life: Number.isFinite(lifeValue) ? lifeValue : null,
+    threshold,
+    thresholdLabel,
+    rulesText: rulesText || `${kind} — rules text unavailable.`,
+    element,
+  };
+}
+
+function CardFallbackFace({ card, landscape = false }: { card: any; landscape?: boolean }) {
+  const summary = cardFallbackSummaryForTest(card);
+  const accent = summary.element === 'Fire'
+    ? '#b9452f'
+    : summary.element === 'Water'
+      ? '#3076a8'
+      : summary.element === 'Earth'
+        ? '#7b6739'
+        : summary.element === 'Air'
+          ? '#7ba6ae'
+          : '#b5914a';
+  const statParts = [
+    summary.power != null ? `${ICON.power} ${summary.power}` : null,
+    summary.defense != null ? `DEF ${summary.defense}` : null,
+    summary.life != null ? `${ICON.life} ${summary.life}` : null,
+  ].filter(Boolean);
+  return (
+    <div
+      data-card-fallback="true"
+      aria-label={`${summary.name} fallback card face`}
+      style={{
+        position: 'absolute',
+        inset: 0,
+        zIndex: 0,
+        display: 'grid',
+        gridTemplateRows: 'auto auto 1fr auto',
+        gap: landscape ? '2%' : '3%',
+        padding: landscape ? '3% 4%' : '6%',
+        overflow: 'hidden',
+        boxSizing: 'border-box',
+        containerType: 'inline-size',
+        color: '#f7edcf',
+        background: `radial-gradient(circle at 50% 18%, ${accent}55, transparent 42%), linear-gradient(160deg, #1b2028 0%, #090d12 68%, #17120a 100%)`,
+        border: `1px solid ${accent}aa`,
+        borderRadius: 'inherit',
+        boxShadow: `inset 0 0 0 2px rgba(5,8,12,0.7), inset 0 0 24px ${accent}22`,
+        pointerEvents: 'none',
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '4%' }}>
+        <strong
+          style={{
+            minWidth: 0,
+            fontFamily: 'Georgia, serif',
+            fontSize: landscape ? '7cqw' : '12cqw',
+            lineHeight: 1.02,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: landscape ? 'nowrap' : 'normal',
+            textShadow: '0 1px 2px #000',
+          }}
+        >
+          {summary.name}
+        </strong>
+        {summary.cost != null && (
+          <span style={{ flex: '0 0 auto', fontSize: landscape ? '6cqw' : '10cqw', fontWeight: 900 }}>
+            {summary.cost}
+          </span>
+        )}
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '3%', minHeight: 0, fontSize: landscape ? '4cqw' : '6.5cqw', color: '#d8c99f' }}>
+        <span>{summary.thresholdLabel}</span>
+        {summary.threshold.length > 0
+          ? summary.threshold.map(({ element: entry, count }) => (
+              <span key={entry}>{elemIcon(entry)}{count > 1 ? count : ''}</span>
+            ))
+          : <span>—</span>}
+      </div>
+      <div
+        style={{
+          alignSelf: 'stretch',
+          overflow: 'hidden',
+          padding: landscape ? '2% 3%' : '5%',
+          border: '1px solid rgba(234,214,165,0.25)',
+          borderRadius: landscape ? 4 : 6,
+          background: 'rgba(5,8,12,0.6)',
+          color: '#e6dcc1',
+          fontSize: landscape ? '4.2cqw' : '7.1cqw',
+          lineHeight: 1.18,
+          whiteSpace: 'normal',
+          textOverflow: 'ellipsis',
+        }}
+      >
+        {summary.rulesText}
+      </div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '4%', fontSize: landscape ? '4.2cqw' : '7cqw', fontWeight: 800 }}>
+        <span>{summary.kind}</span>
+        <span>{statParts.join('  ') || 'Rules card'}</span>
+      </div>
+    </div>
+  );
+}
+
+function CardArtworkWithFallback({
+  card,
+  image,
+  alt,
+  imageStyle,
+  className,
+  landscape = false,
+}: {
+  card: any;
+  image?: string | null;
+  alt: string;
+  imageStyle?: React.CSSProperties;
+  className?: string;
+  landscape?: boolean;
+}) {
+  const imageSrcs = useMemo(() => buildAssetFallbacks(image ?? card?.image), [image, card?.image]);
+  const [sourceIndex, setSourceIndex] = useState(0);
+  useEffect(() => setSourceIndex(0), [imageSrcs.join('|')]);
+  const src = imageSrcs[sourceIndex];
+  return (
+    <>
+      <CardFallbackFace card={card} landscape={landscape} />
+      {src && (
+        <img
+          src={src}
+          alt={alt}
+          className={className}
+          onError={() => setSourceIndex(index => index + 1)}
+          style={{
+            ...imageStyle,
+            pointerEvents: imageStyle?.pointerEvents ?? 'none',
+            zIndex: Math.max(1, Number(imageStyle?.zIndex ?? 1)),
+          }}
+          draggable={false}
+        />
+      )}
+    </>
+  );
+}
 const cap = (s?: string | null): Elem | undefined =>
   !s ? undefined : (s[0].toUpperCase() + s.slice(1).toLowerCase()) as Elem
 const KNOWN_ELEMS: Elem[] = ['Air', 'Earth', 'Fire', 'Water'];
@@ -11884,6 +13362,7 @@ const cloneSiteCardFromSite = (site: Site): Extract<Card, { kind: 'Site' }> => {
     elements: [...site.elements],
     siteGenesis,
     image: site.image,
+    text: site.text,
   };
 }
 const DIRS4: Array<[number, number]> = [[1, 0], [-1, 0], [0, 1], [0, -1]]
@@ -12049,7 +13528,7 @@ async function castSpellForFree(
   g.viewRegion = casterRegion;
   (g as any)._lastCasterId = (caster as any)?.id ?? 'AVATAR';
   (g as any)._currentSpellCasting = { name: card.name, pid, element: card.element, id: card.id, source: 'hand' };
-  const resolved = runSpell(g, pid, card, { kind: 'immediate' });
+  const resolved = await runSpell(g, pid, card, { kind: 'immediate' });
   delete (g as any)._currentSpellCasting;
   g.viewRegion = prevRegion;
   if (!resolved && code === 'BONE_SPEAR') {
@@ -12167,9 +13646,65 @@ type RawRow = {
   subTypes?: string | string[] | null
   rulesText?: string | null
   imageSlug?: string | null
+  imagePath?: string | null
   sets?: Array<{ name?: string | null; variants?: Array<{ slug?: string | null; finish?: string | null }> }>
   setName?: string | null
 }
+
+const SUPPLEMENTAL_CARD_ROWS: RawRow[] = [
+  {
+    name: 'Court of Equity',
+    type: 'Site',
+    rarity: 'Elite',
+    elements: 'Earth',
+    rulesText: 'Elite spells cost an additional (1) to cast, and Uniques (2).',
+    imageSlug: '999-court_of_equity-d-s',
+    imagePath: '/assets/Images/999-court_of_equity-d-s.webp',
+    setName: 'Promotional',
+  },
+  {
+    name: 'Mobbed Court',
+    type: 'Site',
+    rarity: 'Elite',
+    elements: 'Fire',
+    rulesText: 'Players lose 1 life whenever they cast an Elite spell, and 2 for Uniques.',
+    imageSlug: '999-mobbed_court-d-s',
+    imagePath: '/assets/Images/999-mobbed_court-d-s.webp',
+    setName: 'Promotional',
+  },
+  {
+    name: 'Mock Court',
+    type: 'Site',
+    rarity: 'Elite',
+    elements: 'Air',
+    rulesText: 'Ordinary minions cost an additional (1) to summon.',
+    imageSlug: '999-mock_court-d-s',
+    imagePath: '/assets/Images/999-mock_court-d-s.webp',
+    setName: 'Promotional',
+  },
+  {
+    name: 'Overflowing Court',
+    type: 'Site',
+    rarity: 'Elite',
+    elements: 'Water',
+    rulesText: 'Genesis → Other Courts are disabled until your next turn.',
+    imageSlug: '999-overflowing_court-d-s',
+    imagePath: '/assets/Images/999-overflowing_court-d-s.webp',
+    setName: 'Promotional',
+  },
+  {
+    name: 'Lavamancer',
+    type: 'Avatar',
+    rarity: 'Elite',
+    element: 'Fire',
+    attack: 1,
+    life: 20,
+    thresholds: { fire: 4 },
+    rulesText: 'Tap → Play or draw a site.\n🔥🔥🔥🔥, (3) → Pull apart a partial row or column, filling the resulting void with Rubble that deals 1 damage to minions near it.',
+    imagePath: '/assets/Images/lavamancer-placeholder.webp',
+    setName: 'Frost Mage vs. Lavamancer',
+  },
+];
 
 const RAW_ROW_TYPES: RawRow['type'][] = ['Site', 'Magic', 'Minion', 'Artifact', 'Aura', 'Avatar'];
 const isValidRawType = (t?: string | null): t is RawRow['type'] =>
@@ -12273,10 +13808,11 @@ const normalizeAssetSrc = (src?: string | null): string | undefined => {
   const cleaned = `${src}`.trim();
   if (!cleaned) return undefined;
   if (/^(data|blob):/i.test(cleaned)) return cleaned;
-  if (/^https?:\/\//i.test(cleaned)) return cleaned;
-  const stripped = cleaned.replace(/^\.?\//, '');
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(cleaned)) return cleaned;
   const base = baseHref.endsWith('/') ? baseHref : `${baseHref}/`;
-  const normalized = `${base}${stripped}`.replace(/\/{2,}/g, '/');
+  const normalized = cleaned.startsWith('/')
+    ? cleaned.replace(/\/{2,}/g, '/')
+    : `${base}${cleaned.replace(/^\.?\//, '')}`.replace(/\/{2,}/g, '/');
   const nativeArtSrc = resolveNativeArtPackSrc(normalized);
   if (nativeArtSrc) return nativeArtSrc;
   if (assetUsesCdn(normalized)) return `${assetCdnBase}${normalized}`;
@@ -12288,10 +13824,11 @@ const normalizeAssetSrcDirect = (src?: string | null): string | undefined => {
   const cleaned = `${src}`.trim();
   if (!cleaned) return undefined;
   if (/^(data|blob):/i.test(cleaned)) return cleaned;
-  if (/^https?:\/\//i.test(cleaned)) return cleaned;
-  const stripped = cleaned.replace(/^\.?\//, '');
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(cleaned)) return cleaned;
   const base = baseHref.endsWith('/') ? baseHref : `${baseHref}/`;
-  const normalized = `${base}${stripped}`.replace(/\/{2,}/g, '/');
+  const normalized = cleaned.startsWith('/')
+    ? cleaned.replace(/\/{2,}/g, '/')
+    : `${base}${cleaned.replace(/^\.?\//, '')}`.replace(/\/{2,}/g, '/');
   if (assetUsesCdn(normalized)) return `${assetCdnBase}${normalized}`;
   return normalized;
 };
@@ -12751,8 +14288,12 @@ const pickVariantSlug = (sets: any): string | undefined => {
   if (!Array.isArray(sets)) return undefined;
   for (const set of sets) {
     const variants = Array.isArray(set?.variants) ? set.variants : [];
-    const preferred = variants.find((v: any) => `${v?.finish ?? ''}`.toLowerCase() === 'standard') ?? variants[0];
-    if (preferred?.slug) return preferred.slug as string;
+    const standard = variants.find((v: any) => `${v?.finish ?? ''}`.toLowerCase() === 'standard');
+    if (standard?.slug) return standard.slug as string;
+  }
+  for (const set of sets) {
+    const variants = Array.isArray(set?.variants) ? set.variants : [];
+    if (variants[0]?.slug) return variants[0].slug as string;
   }
   return undefined;
 };
@@ -12850,6 +14391,7 @@ const NAME_TO_CODE: Record<string, AvatarCode> = {
   'Elementalist':'ELEMENTALIST','Enchantress':'ENCHANTRESS','Pathfinder':'PATHFINDER','Seer':'SEER','Sorcerer':'SORCERER',
   'Spellslinger':'SPELLSLINGER','Templar':'TEMPLAR','Witch':'WITCH','Magician':'MAGICIAN',
   'Necromancer':'NECROMANCER',
+  'Lavamancer':'LAVAMANCER',
 }
 
 const NAME_TO_SPELLCODE: Record<string, string> = {
@@ -12879,7 +14421,7 @@ const thFromRow = (r: RawRow): Threshold => {
 }
 const parseFlagsFromText = (text?: string | null) => {
   const f: Partial<Record<
-    'airborne'|'burrowing'|'submerge'|'voidwalk'|'charge'|'lethal'|'stealth'|'strikeFirst'|'hasLance'|'immobile'|'ward',
+    'airborne'|'burrowing'|'submerge'|'voidwalk'|'charge'|'lethal'|'stealth'|'strikeFirst'|'hasLance'|'immobile'|'ward'|'waterbound',
     boolean
   >> & { ranged?: number; movementPlus?: number; spellcaster?: boolean } = {}
 
@@ -12888,6 +14430,10 @@ const parseFlagsFromText = (text?: string | null) => {
   const hasWardKeywordLine =
     /^ward(?:\s*[,.]|$)/i.test(firstRuleLine) ||
     /(?:^|,\s*)ward(?:\s*,|$)/i.test(firstRuleLine)
+  const hasStealthKeywordLine =
+    /^stealth(?:\s*[,.]|$)/i.test(firstRuleLine) ||
+    /(?:^|,\s*)stealth(?:\s*,|$)/i.test(firstRuleLine)
+  const hasStealthStatement = /\b(?:has|have)\s+stealth\b/i.test(T)
   const hasWardStatement = /\b(?:has|have)\s+ward\b/i.test(T)
 
   if (/airborne/i.test(T)) f.airborne = true
@@ -12896,7 +14442,8 @@ const parseFlagsFromText = (text?: string | null) => {
   if (/voidwalk/i.test(T)) f.voidwalk = true
   if (/charge/i.test(T)) f.charge = true
   if (/lethal/i.test(T)) f.lethal = true
-  if (/stealth/i.test(T)) f.stealth = true
+  if (hasStealthKeywordLine || hasStealthStatement) f.stealth = true
+  if (/\bwaterbound\b/i.test(T)) f.waterbound = true
   if (/strikes?\s*first/i.test(T)) f.strikeFirst = true
   if (/\bimmobile\b/i.test(T)) f.immobile = true
   if (/\blance\b/i.test(T)) f.hasLance = true
@@ -12973,6 +14520,40 @@ function parseProvidesGeneric(text?: string | null): number | undefined {
     if (amount) total += amount;
   }
   return total > 0 ? total : undefined;
+}
+
+function cardHasWaterboundKeyword(card: { text?: string | null } | null | undefined): boolean {
+  if (!card) return false;
+  if ((card as any)._waterbound === true) return true;
+  return /\bwaterbound\b/i.test(String(card.text ?? ''));
+}
+
+function unitHasWaterboundKeyword(unit: Unit | null | undefined): boolean {
+  if (!unit || unit.kind === 'Avatar') return false;
+  if ((unit as any)._waterbound === true) return true;
+  const src = (unit as any)._srcCard as ({ text?: string | null; _waterbound?: boolean } | undefined);
+  if (src?._waterbound === true) return true;
+  const combined = `${String((unit as any).text ?? '')}\n${String(src?.text ?? '')}`;
+  return /\bwaterbound\b/i.test(combined);
+}
+
+function cardIdentityElements(card: Card | null | undefined): Elem[] {
+  if (!card) return [];
+  const elems = new Set<Elem>();
+  if ('elements' in card && Array.isArray((card as any).elements)) {
+    for (const elem of (card as any).elements as Elem[]) {
+      if (isElem(elem)) elems.add(elem);
+    }
+  }
+  const single = (card as any).element;
+  if (isElem(single)) elems.add(single);
+  const threshold = (card as any).threshold as Threshold | undefined;
+  if (threshold) {
+    for (const elem of KNOWN_ELEMS) {
+      if ((threshold[elem] ?? 0) > 0) elems.add(elem);
+    }
+  }
+  return Array.from(elems);
 }
 
 const parseSubTypes = (raw: RawRow['subTypes']): string[] | undefined => {
@@ -13154,7 +14735,7 @@ const wormelowTumpProtects = (g: Game, owner: PlayerId): boolean => {
     const site = g.board[y][x].site;
     if (!site || site.rubble) continue;
     if (site.controller !== owner) continue;
-    if (/^Wormelow Tump$/i.test(site.name ?? '')) return true;
+    if (/^Wormelow Tump$/i.test(site.name ?? '') && !siteAbilitiesSuppressedAt(g, x, y, site)) return true;
   }
   return false;
 };
@@ -13508,12 +15089,10 @@ function applyVindictiveNationPenalty(
   const amount = changeType === 'modify' ? 1 : changeType === 'move' ? 3 : 7;
   const av = g.avatars[sourcePid];
   if (!av) return false;
-  const prev = av.life ?? 0;
-  av.life = Math.max(0, prev - amount);
-  if (av.life < prev) markLifeLostThisTurn(g, sourcePid);
-  if (av.life === 0 && prev > 0) {
-    enterDeathsDoor(g, av, `Vindictive Nation drags ${av.name} to Death's Door.`);
-  } else {
+  const lost = applyAvatarLifeLoss(g, av, amount, {
+    deathDoorLog: `Vindictive Nation drags ${av.name} to Death's Door.`,
+  });
+  if (lost > 0 && (av.life ?? 0) > 0) {
     g.log.unshift(
       `Vindictive Nation punishes P${sourcePid} for ${changeType}d ground at (${site.x + 1}, ${site.y + 1}) — lose ${amount} life.`
     );
@@ -13643,7 +15222,7 @@ function talamhAdjacentSiteBonus(g: Game, u: Token): number {
 
 function mapRowToCard(r: RawRow): Card | null {
   const setInfo = setInfoFromRow(r);
-  const image = normalizeAssetSrc(imageFromSlug(setInfo.slug ?? r.imageSlug))
+  const image = normalizeAssetSrc(r.imagePath ?? imageFromSlug(setInfo.slug ?? r.imageSlug))
   if (r.type === 'Site') {
   const elems: Elem[] = parseSiteElements(r.elements ?? r.element ?? '');
 
@@ -13677,7 +15256,7 @@ function mapRowToCard(r: RawRow): Card | null {
       spellCode: NAME_TO_SPELLCODE[r.name] ?? toSpellCode(r.name) }
   }
   if (r.type === 'Minion') {
-  const e = cap(r.element) ?? 'Earth'
+  const e = cap((r.element ?? r.elements) as string | null | undefined) ?? 'Earth'
   const flags = parseFlagsFromText(r.rulesText)
   const unit: Extract<Card, { kind: 'Unit' }> = {
       id: uid(), kind: 'Unit', name: r.name, element: e, cost: r.cost ?? 0, threshold: thFromRow(r), text: r.rulesText ?? undefined,
@@ -13694,13 +15273,14 @@ function mapRowToCard(r: RawRow): Card | null {
       size2x2: /^Mountain Giant$/i.test(r.name)
   } as any;
   if (flags.ward) (unit as any)._ward = 1;
+  if (flags.waterbound) (unit as any)._waterbound = true;
   return unit;
 }
   if (r.type === 'Artifact') {
-    return { id: uid(), kind: 'ArtifactCard', name: r.name, element: cap(r.element), cost: r.cost ?? 0, text: r.rulesText ?? undefined, image, subTypes: parseSubTypes(r.subTypes), rarity: parseRarity(r.rarity), setName: setInfo.name, setCode: setInfo.code, imageSlug: setInfo.slug ?? r.imageSlug ?? undefined }
+    return { id: uid(), kind: 'ArtifactCard', name: r.name, element: cap((r.element ?? r.elements) as string | null | undefined), cost: r.cost ?? 0, text: r.rulesText ?? undefined, image, subTypes: parseSubTypes(r.subTypes), rarity: parseRarity(r.rarity), setName: setInfo.name, setCode: setInfo.code, imageSlug: setInfo.slug ?? r.imageSlug ?? undefined }
   }
   if (r.type === 'Aura') {
-    const element = cap(r.element) ?? 'Air'
+    const element = cap((r.element ?? r.elements) as string | null | undefined) ?? 'Air'
     const effect: Aura['effect'] | undefined =
       r.name === 'Abundance'
         ? { manaBonusPerSite: 1 }
@@ -13730,7 +15310,7 @@ function mapRowToCard(r: RawRow): Card | null {
     return { id: uid(), kind: 'AuraCard', name: r.name, element, cost: r.cost ?? 0, threshold: thFromRow(r), text: r.rulesText ?? undefined, image, effect, rarity: parseRarity(r.rarity), setName: setInfo.name, setCode: setInfo.code, imageSlug: setInfo.slug ?? r.imageSlug ?? undefined }
   }
   if (r.type === 'Avatar') {
-    const e = cap(r.element) ?? 'Air'
+    const e = cap((r.element ?? r.elements) as string | null | undefined) ?? 'Air'
     const code = NAME_TO_CODE[r.name]
     return { id: uid(), kind: 'Avatar', name: r.name, element: e, power: r.attack ?? 1, life: r.life ?? 20, text: r.rulesText ?? undefined, code, image, rarity: parseRarity(r.rarity), setName: setInfo.name, setCode: setInfo.code, imageSlug: setInfo.slug ?? r.imageSlug ?? undefined }
   }
@@ -13772,6 +15352,10 @@ async function loadPoolRows(): Promise<RawRow[]> {
 
 async function fetchLocalPool(): Promise<Card[]> {
   const rows: RawRow[] = await loadPoolRows();
+  const knownNames = new Set(rows.map((row) => row.name.trim().toLowerCase()));
+  for (const row of SUPPLEMENTAL_CARD_ROWS) {
+    if (!knownNames.has(row.name.toLowerCase())) rows.push(row);
+  }
 
   for (const r of rows) {
     if (r.type === 'Magic' && !NAME_TO_SPELLCODE[r.name]) {
@@ -13829,6 +15413,9 @@ function regionAllowedForUnit(g: Game, u: Unit, region: Region, atCell: Cell, x?
     if (region !== 'surface') return false
     if (!site) return false
     if (siteIsWater) return false
+  }
+  if (unitHasWaterboundKeyword(u) && region === 'surface') {
+    if (!site || !siteIsWater) return false;
   }
   if (x != null && y != null && region !== 'void') {
     const blockers = atCell.units.some(
@@ -13914,8 +15501,9 @@ function applyDarkAlleyEntry(g: Game, unit: Unit): void {
   if (!site || site.rubble || !/^Dark Alley$/i.test(site.name ?? '')) return;
   if ((site as any)._darkAlleyUsed) return;
   (site as any)._darkAlleyUsed = true;
-  token.stealth = true;
-  g.log.unshift(`Dark Alley shrouds ${token.name} in Stealth.`);
+  if (grantUnitStealth(g, token)) {
+    g.log.unshift(`Dark Alley shrouds ${token.name} in Stealth.`);
+  }
 }
 
 function triggerOldMortimersDen(g: Game, unit: Unit): boolean {
@@ -14194,6 +15782,19 @@ async function maybeTriggerTrollBridge(g: Game, token: Token): Promise<void> {
   requestGameSync?.();
 }
 
+function applyFlippedDruidEntryDamage(g: Game, entering: Unit, x: number, y: number): void {
+  const site = inside(g, x, y) ? cellOf(g, x, y).site : null;
+  if (!site || site.rubble) return;
+  for (const pid of [1, 2] as PlayerId[]) {
+    const druid = g.avatars[pid];
+    if (!druid || !/^Druid$/i.test(druid.name ?? '')) continue;
+    if (!(druid as any)._flipped || druid.player === entering.player || unitIsSilenced(g, druid)) continue;
+    if (cheb(druid.x, druid.y, x, y) > 1) continue;
+    damageUnit(g, entering, 1, { sourceUnit: druid, sourceElement: 'Earth', isDamage: true });
+    g.log.unshift(`${druid.name}'s awakened realm deals 1 damage to ${entering.name}.`);
+  }
+}
+
 function moveUnitTo(g: Game, u: Unit, x: number, y: number, region: Region, opts: { sourcePlayer?: PlayerId; bypassAnchor?: boolean; ignoreGnome?: boolean } = {}): boolean {
   if (!opts.ignoreGnome && gnomeHollowsBlocksUnit(g, u, x, y, region)) {
     g.log.unshift(`${u.name ?? 'The unit'} cannot enter Gnome Hollows (power 3+).`);
@@ -14295,14 +15896,30 @@ function moveUnitTo(g: Game, u: Unit, x: number, y: number, region: Region, opts
   if (movedActual && u.kind === 'Avatar') {
     clearRackStretch(u as Avatar);
   }
-  prevCell.units = prevCell.units.filter(v => v.id !== u.id)
+  const movingInfusionAutomaton = !!(u as any)._infusionBinding;
+  if (movingInfusionAutomaton) {
+    // Infusion automatons are single-location tokens. Clear every stale occurrence so a
+    // previously duplicated reference cannot survive the move or be pushed twice below.
+    for (const row of g.board) {
+      for (const cell of row) {
+        cell.units = cell.units.filter(v => v.id !== u.id);
+      }
+    }
+  } else {
+    prevCell.units = prevCell.units.filter(v => v.id !== u.id)
+  }
 
   if (isTideNaiads(u)) detachTideNaiadsSite(g, u as Token);
 
   ;(u as any).x = x; (u as any).y = y; (u as any).region = region
 
   const nextCell = cellOf(g, x, y)
+  nextCell.units = nextCell.units.filter(v => v.id !== u.id)
   nextCell.units.push(u)
+  if (movedActual) {
+    applyFlippedDruidEntryDamage(g, u, x, y);
+    if (u.kind !== 'Avatar' && !findUnitOnBoardById(g, u.id)) return true;
+  }
   triggerSoldOutCemetery(g, u, prevPos);
 
   const advRuntime: AdventureRuntime | undefined = (g as any)._adventure;
@@ -14318,6 +15935,9 @@ function moveUnitTo(g: Game, u: Unit, x: number, y: number, region: Region, opts
 
   if (movedActual && u.kind !== 'Avatar' && /^Moss Troll$/i.test((u as any).name ?? '')) {
     enforcePermanentStealthLoss(g, u, 'Moss Troll lumbers into view and loses Stealth.');
+  }
+  if (movedActual && u.kind !== 'Avatar' && (prevPos.region !== 'void' || region !== 'void')) {
+    clearUnitStealthFromRealmInteraction(g, u);
   }
 
   if (movedActual && u.kind !== 'Avatar' && /^Adtonitum$/i.test(u.name ?? '')) {
@@ -14844,13 +16464,9 @@ function floodEntireRealm(g: Game, pid: PlayerId, source: Token): void {
 function grantPhaseAssassinStealth(g: Game, unit: Unit): void {
   if (unit.kind === 'Avatar') return;
   if (!/^Phase Assassin$/i.test(unit.name ?? '')) return;
-  const token = unit as Token;
-  if (canGainStealth(unit)) {
-    if (!token.stealth) {
-      token.stealth = true;
-      g.log.unshift('Phase Assassin slips into the void and gains Stealth.');
-    }
-  } else {
+  if (grantUnitStealth(g, unit)) {
+    g.log.unshift('Phase Assassin slips into the void and gains Stealth.');
+  } else if (!canGainStealth(unit)) {
     g.log.unshift('Phase Assassin enters the void but cannot gain Stealth.');
   }
 }
@@ -15177,10 +16793,20 @@ async function ghostShipSummonSpirit(g: Game, ship: Token): Promise<void> {
 function getCarriedArtifacts(g: Game, unit: Unit): Artifact[] {
   const token = unit as Token
   const ids = Array.isArray((token as any).carrying) ? (token as any).carrying as string[] : []
-  if (ids.length === 0) return []
-  return ids
-    .map(id => g.artifacts.find(a => a.id === id))
-    .filter((a): a is Artifact => !!a)
+  const unitId = String((unit as any).id ?? '');
+  const linked = new Map<string, Artifact>();
+  for (const id of ids) {
+    const artifact = g.artifacts.find(a => a.id === id);
+    if (artifact && (!artifact.carriedBy || artifact.carriedBy === unitId)) {
+      linked.set(artifact.id, artifact);
+    }
+  }
+  if (unitId) {
+    for (const artifact of g.artifacts) {
+      if (artifact.carriedBy === unitId) linked.set(artifact.id, artifact);
+    }
+  }
+  const carried = Array.from(linked.values())
     .filter((art) => {
       if (!artifactIsCarryable(art)) {
         (token as any).carrying = ids.filter(id => id !== art.id);
@@ -15188,7 +16814,38 @@ function getCarriedArtifacts(g: Game, unit: Unit): Artifact[] {
         return false;
       }
       return true;
-    })
+    });
+  if (unitId) {
+    (token as any).carrying = carried.map(art => art.id);
+    for (const artifact of carried) artifact.carriedBy = unitId;
+  }
+  return carried;
+}
+
+function infusionAutomatonSourceArtifact(g: Game, unit: Unit): Artifact | null {
+  const unitId = (unit as any).id as string | undefined;
+  const binding = (unit as any)._infusionBinding as InfusionBinding | undefined;
+  if (!unitId || !binding || binding.tokenId !== unitId) return null;
+  const artifact = g.artifacts.find(a => a.id === binding.artifactId) ?? null;
+  if (!artifact) return null;
+  const artifactBinding = (artifact as any)._infusionBinding as InfusionBinding | undefined;
+  if (
+    !artifactBinding ||
+    artifactBinding.artifactId !== artifact.id ||
+    artifactBinding.tokenId !== unitId
+  ) {
+    return null;
+  }
+  return artifact;
+}
+
+function getBearerAbilityArtifacts(g: Game, unit: Unit): Artifact[] {
+  const artifacts = getCarriedArtifacts(g, unit);
+  const infusionSource = infusionAutomatonSourceArtifact(g, unit);
+  if (infusionSource && !artifacts.some(artifact => artifact.id === infusionSource.id)) {
+    artifacts.push(infusionSource);
+  }
+  return artifacts;
 }
 
 function banishCarriedArtifact(g: Game, carrier: Unit, art: Artifact): void {
@@ -15294,6 +16951,66 @@ function ensureUnitArtifactBase(token: Token): ArtifactBaseSnapshot {
   };
   (token as any)._artifactBase = base;
   return base;
+}
+
+function syncTokenStealthState(token: Token, baseStealth: boolean): void {
+  const broken = (token as any)._stealthBroken === true;
+  const granted = (token as any)._stealthGranted === true;
+  token.stealth = !unitStealthSuppressed(token) && !broken && (baseStealth || granted);
+}
+
+function grantUnitStealth(g: Game, unit: Unit): boolean {
+  if (unit.kind === 'Avatar' || !canGainStealth(unit)) return false;
+  const token = unit as Token;
+  const wasStealthed = !!token.stealth;
+  (token as any)._stealthGranted = true;
+  (token as any)._stealthBroken = false;
+  syncTokenStealthState(token, !!ensureUnitArtifactBase(token).stealth);
+  return !wasStealthed && !!token.stealth;
+}
+
+function suppressUnitStealth(g: Game, unit: Unit): boolean {
+  if (unit.kind === 'Avatar') return false;
+  const token = unit as Token;
+  const hadStealth = !!token.stealth;
+  token.stealth = false;
+  maybeEndInfiltrate(g, token);
+  return hadStealth;
+}
+
+function clearUnitStealth(
+  g: Game,
+  unit: Unit,
+  opts?: { permanent?: boolean; preserveGrant?: boolean },
+): boolean {
+  if (unit.kind === 'Avatar') return false;
+  const token = unit as Token;
+  const hadStealth = !!token.stealth;
+  if (!opts?.preserveGrant) (token as any)._stealthGranted = false;
+  (token as any)._stealthBroken = true;
+  if (opts?.permanent) (token as any)._permanentStealthLoss = true;
+  token.stealth = false;
+  maybeEndInfiltrate(g, token);
+  return hadStealth;
+}
+
+function clearUnitStealthFromRealmInteraction(g: Game, unit: Unit): boolean {
+  if (unit.kind === 'Avatar') return false;
+  const region = (((unit as any).region ?? 'surface') as Region);
+  if (region === 'void') return false;
+  return clearUnitStealth(g, unit);
+}
+
+function clearStealthFromInteractedRealmUnits(g: Game): void {
+  for (const row of g.board) {
+    for (const cell of row) {
+      for (const unit of cell.units) {
+        if (unit.kind === 'Avatar') continue;
+        if (!(unit as Token).interactedThisTurn) continue;
+        clearUnitStealthFromRealmInteraction(g, unit);
+      }
+    }
+  }
 }
 
 function unitHasChargeNow(g: Game, unit: Unit): boolean {
@@ -15486,7 +17203,7 @@ function refreshUnitArtifactPassives(g: Game, unit: Unit): void {
   token.voidwalk = base.voidwalk;
   token.movementPlus = base.movementPlus;
   token.ranged = base.ranged;
-  token.stealth = base.stealth;
+  let derivedStealth = !!base.stealth;
   token.lethal = base.lethal;
   token.spellcaster = base.spellcaster;
   token.charge = base.charge;
@@ -15501,7 +17218,7 @@ function refreshUnitArtifactPassives(g: Game, unit: Unit): void {
 
   delete (token as any)._nonFireSpellcaster;
 
-  const carried = getCarriedArtifacts(g, unit).filter(art => !artifactIsSilenced(g, art));
+  const carried = getBearerAbilityArtifacts(g, unit).filter(art => !artifactIsSilenced(g, art));
   const hasVestments = carried.some(art => art.name === 'All-terrain Vestments');
   if (hasVestments) {
     token.burrowing = true;
@@ -15602,7 +17319,7 @@ function refreshUnitArtifactPassives(g: Game, unit: Unit): void {
       if (imprint.burrowing) token.burrowing = true;
       if (imprint.submerge) token.submerge = true;
       if (imprint.voidwalk) token.voidwalk = true;
-      if (imprint.stealth) token.stealth = true;
+      if (imprint.stealth) derivedStealth = true;
       if (imprint.lethal) token.lethal = true;
       if ((imprint as any).spellcaster) token.spellcaster = true;
       if (imprint.charge) token.charge = true;
@@ -15632,6 +17349,7 @@ function refreshUnitArtifactPassives(g: Game, unit: Unit): void {
   }
 
   applyWardLinkedAbilities(token);
+  syncTokenStealthState(token, derivedStealth);
 
   const hasMagneticMuzzle = carried.some(art => art.name === 'Magnetic Muzzle');
   if (hasMagneticMuzzle) {
@@ -15641,8 +17359,7 @@ function refreshUnitArtifactPassives(g: Game, unit: Unit): void {
     token.voidwalk = false;
     token.movementPlus = 0;
     token.ranged = 0;
-    token.stealth = false;
-    maybeEndInfiltrate(g, token);
+    suppressUnitStealth(g, token);
     token.lethal = false;
     token.spellcaster = false;
     token.charge = false;
@@ -15651,8 +17368,7 @@ function refreshUnitArtifactPassives(g: Game, unit: Unit): void {
     delete (token as any)._nonFireSpellcaster;
   }
   if ((token as any)._permanentStealthLoss) {
-    token.stealth = false;
-    maybeEndInfiltrate(g, token);
+    clearUnitStealth(g, token, { permanent: true });
   }
 }
 
@@ -15732,7 +17448,74 @@ function philosopherStonePotentialDiscount(g: Game, pid: PlayerId, element: Elem
   return 0;
 }
 
-type MixChargeStore = Record<PlayerId, Partial<Record<Elem, number>>>;
+function philosopherStoneEligibleBearers(g: Game, pid: PlayerId, element: Elem): Unit[] {
+  const candidates: Unit[] = [];
+  const avatar = g.avatars[pid];
+  if (avatar && philosopherStoneDiscountForCaster(g, avatar, element) > 0) {
+    candidates.push(avatar);
+  }
+  for (const cell of g.board.flat()) {
+    for (const unit of cell.units) {
+      if (unit.player !== pid || unit.kind === 'Avatar') continue;
+      if (philosopherStoneDiscountForCaster(g, unit, element) > 0) {
+        candidates.push(unit);
+      }
+    }
+  }
+  return candidates;
+}
+
+type PhilosopherStoneChoice =
+  | { kind: 'none' }
+  | { kind: 'skip' }
+  | { kind: 'cancel' }
+  | { kind: 'chosen'; caster: Unit };
+
+async function choosePhilosopherStoneBearerForCard(
+  g: Game,
+  pid: PlayerId,
+  card: { name?: string | null; element?: Elem | null },
+  opts?: { allowSkip?: boolean; title?: string; message?: string },
+): Promise<PhilosopherStoneChoice> {
+  const element = card.element;
+  if (!element) return { kind: 'none' };
+  const candidates = philosopherStoneEligibleBearers(g, pid, element);
+  if (candidates.length === 0) return { kind: 'none' };
+  if (isCpuPlayer(g, pid)) return { kind: 'chosen', caster: candidates[0] };
+  if (candidates.length === 1 && !opts?.allowSkip) return { kind: 'chosen', caster: candidates[0] };
+
+  const selection = await uiSelectOne<string>({
+    title: opts?.title ?? "Philosopher's Stone",
+    message: opts?.message ?? `Choose a bearer of Philosopher's Stone for ${card.name ?? 'this spell'}.`,
+    options: [
+      ...(opts?.allowSkip
+        ? [{ label: `Cast ${card.name ?? 'spell'} without the discount`, value: 'skip' }]
+        : []),
+      ...candidates.map((unit) => {
+        const ux = Number((unit as any).x ?? 0);
+        const uy = Number((unit as any).y ?? 0);
+        const region = ((unit as any).region ?? 'surface') as Region;
+        const isAvatar = unit.kind === 'Avatar';
+        const label = isAvatar
+          ? `${unit.name} (Avatar)`
+          : `${unit.name} @ (${ux + 1}, ${uy + 1}) [${region}]`;
+        return {
+          label: formatTileText(g, label),
+          value: String((unit as any).id ?? `avatar:${(unit as Avatar).player}`),
+        };
+      }),
+    ],
+    allowCancel: true,
+    cancelLabel: 'Cancel Cast',
+  });
+  if (selection == null) return { kind: 'cancel' };
+  if (selection === 'skip') return { kind: 'skip' };
+  const chosen = candidates.find((unit) => String((unit as any).id ?? `avatar:${(unit as Avatar).player}`) === selection);
+  return chosen ? { kind: 'chosen', caster: chosen } : { kind: 'cancel' };
+}
+
+type MixChargeUsage = Partial<Record<Elem, number>>;
+type MixChargeStore = Record<PlayerId, Record<string, MixChargeUsage>>;
 
 function mixChargeStore(g: Game): MixChargeStore {
   return (g as any)._mixCharges ?? ((g as any)._mixCharges = {
@@ -15741,47 +17524,151 @@ function mixChargeStore(g: Game): MixChargeStore {
   } as MixChargeStore);
 }
 
-function addMixCharge(g: Game, pid: PlayerId, element: Elem, amount = 1): void {
+function addMixCharge(g: Game, pid: PlayerId, bearer: Unit, element: Elem, amount = 1): void {
   const store = mixChargeStore(g);
-  const bucket = store[pid] ?? (store[pid] = Object.create(null));
+  const perPlayer = store[pid] ?? (store[pid] = Object.create(null));
+  const key = stoneKey(bearer);
+  const bucket = perPlayer[key] ?? (perPlayer[key] = Object.create(null));
   bucket[element] = (bucket[element] ?? 0) + amount;
 }
 
-function mixChargeCount(g: Game, pid: PlayerId, element: Elem): number {
+function mixChargeCountForBearer(g: Game, bearer: Unit, element: Elem): number {
   const store = mixChargeStore(g);
-  const bucket = store[pid];
+  const pid = bearer.player as PlayerId;
+  const bucket = store[pid]?.[stoneKey(bearer)];
   if (!bucket) return 0;
   return bucket[element] ?? 0;
 }
 
-function mixElementForSpell(g: Game, pid: PlayerId, spell: Extract<Card, { kind: 'Spell' }>): Elem | null {
-  const direct = spell.element as Elem | undefined;
-  if (direct && mixChargeCount(g, pid, direct) > 0) return direct;
-  const th = spell.threshold ?? {};
+function mixElementCandidates(card: { element?: Elem | null; threshold?: Threshold | null }): Elem[] {
+  const out: Elem[] = [];
+  const direct = card.element as Elem | undefined;
+  if (direct) out.push(direct);
+  const th = card.threshold ?? {};
   const fallback = (Object.entries(th) as Array<[Elem, number | undefined]>)
     .filter(([, val]) => (val ?? 0) > 0)
-    .map(([elem]) => elem)
-    .find(elem => mixChargeCount(g, pid, elem) > 0);
-  return fallback ?? null;
+    .map(([elem]) => elem);
+  for (const elem of fallback) {
+    if (!out.includes(elem)) out.push(elem);
+  }
+  return out;
 }
 
-function mixChargeCountForSpell(g: Game, pid: PlayerId, spell: Extract<Card, { kind: 'Spell' }>): number {
-  const elem = mixElementForSpell(g, pid, spell);
-  return elem ? mixChargeCount(g, pid, elem) : 0;
+function mixElementForBearer(
+  g: Game,
+  bearer: Unit,
+  card: { element?: Elem | null; threshold?: Threshold | null },
+): Elem | null {
+  for (const elem of mixElementCandidates(card)) {
+    if (mixChargeCountForBearer(g, bearer, elem) > 0) return elem;
+  }
+  return null;
 }
 
-function consumeMixChargeForCard(g: Game, pid: PlayerId, spell: Extract<Card, { kind: 'Spell' }>): void {
-  const elem = mixElementForSpell(g, pid, spell);
-  if (elem) consumeMixChargeForSpell(g, pid, elem);
+function mixChargeEligibleBearers(
+  g: Game,
+  pid: PlayerId,
+  card: { element?: Elem | null; threshold?: Threshold | null },
+): Unit[] {
+  const candidates: Unit[] = [];
+  const requiredElement = card.element ?? null;
+  const avatar = g.avatars[pid];
+  if (
+    avatar &&
+    !unitIsSilenced(g, avatar) &&
+    isSpellcasterUnit(g, avatar) &&
+    (!requiredElement || spellcasterCanHandleElement(avatar, requiredElement)) &&
+    mixElementForBearer(g, avatar, card)
+  ) {
+    candidates.push(avatar);
+  }
+  for (const cell of g.board.flat()) {
+    for (const unit of cell.units) {
+      if (unit.player !== pid || unit.kind === 'Avatar') continue;
+      if (unitIsSilenced(g, unit) || !isSpellcasterUnit(g, unit)) continue;
+      if (requiredElement && !spellcasterCanHandleElement(unit, requiredElement)) continue;
+      if (mixElementForBearer(g, unit, card)) {
+        candidates.push(unit);
+      }
+    }
+  }
+  return candidates;
 }
 
-function consumeMixChargeForSpell(g: Game, pid: PlayerId, element: Elem): void {
+function mixChargePotentialElement(
+  g: Game,
+  pid: PlayerId,
+  card: { element?: Elem | null; threshold?: Threshold | null },
+): Elem | null {
+  const bearers = mixChargeEligibleBearers(g, pid, card);
+  if (bearers.length === 0) return null;
+  return mixElementForBearer(g, bearers[0], card);
+}
+
+type MixBearerChoice =
+  | { kind: 'none' }
+  | { kind: 'skip' }
+  | { kind: 'cancel' }
+  | { kind: 'chosen'; bearer: Unit; element: Elem };
+
+async function chooseMixBearerForCard(
+  g: Game,
+  pid: PlayerId,
+  card: { name?: string | null; element?: Elem | null; threshold?: Threshold | null },
+  opts?: { allowSkip?: boolean; title?: string; message?: string },
+): Promise<MixBearerChoice> {
+  const candidates = mixChargeEligibleBearers(g, pid, card)
+    .map((bearer) => ({ bearer, element: mixElementForBearer(g, bearer, card) }))
+    .filter((entry): entry is { bearer: Unit; element: Elem } => !!entry.element);
+  if (candidates.length === 0) return { kind: 'none' };
+  if (isCpuPlayer(g, pid)) return { kind: 'chosen', bearer: candidates[0].bearer, element: candidates[0].element };
+  if (candidates.length === 1 && !opts?.allowSkip) {
+    return { kind: 'chosen', bearer: candidates[0].bearer, element: candidates[0].element };
+  }
+  const selection = await uiSelectOne<string>({
+    title: opts?.title ?? 'Mix',
+    message: opts?.message ?? `Choose a charged Mix bearer for ${card.name ?? 'this spell'}.`,
+    options: [
+      ...(opts?.allowSkip
+        ? [{ label: `Cast ${card.name ?? 'spell'} without Mix`, value: 'skip' }]
+        : []),
+      ...candidates.map(({ bearer, element }) => {
+        const ux = Number((bearer as any).x ?? 0);
+        const uy = Number((bearer as any).y ?? 0);
+        const region = ((bearer as any).region ?? 'surface') as Region;
+        const label =
+          bearer.kind === 'Avatar'
+            ? `${bearer.name} (Avatar, ${element})`
+            : `${bearer.name} (${element}) @ (${ux + 1}, ${uy + 1}) [${region}]`;
+        return {
+          label: formatTileText(g, label),
+          value: String((bearer as any).id ?? `avatar:${(bearer as Avatar).player}`),
+        };
+      }),
+    ],
+    allowCancel: true,
+    cancelLabel: 'Cancel Cast',
+  });
+  if (selection == null) return { kind: 'cancel' };
+  if (selection === 'skip') return { kind: 'skip' };
+  const chosen = candidates.find(({ bearer }) => String((bearer as any).id ?? `avatar:${(bearer as Avatar).player}`) === selection);
+  return chosen ? { kind: 'chosen', bearer: chosen.bearer, element: chosen.element } : { kind: 'cancel' };
+}
+
+function consumeMixChargeForBearer(g: Game, bearer: Unit, element: Elem): void {
   const store = mixChargeStore(g);
-  const bucket = store[pid];
+  const pid = bearer.player as PlayerId;
+  const perPlayer = store[pid];
+  if (!perPlayer) return;
+  const key = stoneKey(bearer);
+  const bucket = perPlayer[key];
   if (!bucket) return;
   const current = bucket[element] ?? 0;
   if (current <= 1) {
     delete bucket[element];
+    if (Object.keys(bucket).length === 0) {
+      delete perPlayer[key];
+    }
   } else {
     bucket[element] = current - 1;
   }
@@ -15855,7 +17742,7 @@ function handleArtifactRegionChange(g: Game, art: Artifact): void {
             const opponent = opposingPlayer(owner);
             const oppAv = g.avatars[opponent];
             if (oppAv) {
-              applyAvatarDamage(g, oppAv, 1, { isDamage: true, sourceElement: 'Fire' });
+              applyAvatarLifeLoss(g, oppAv, 1);
             }
             g.log.unshift(
               `Flame of the First Ones flares at (${pos.x + 1}, ${pos.y + 1}) — P${owner} heals ${healed}, P${opponent} loses 1.`
@@ -16004,6 +17891,41 @@ function redRockOfRavannisAt(g: Game, x: number, y: number): Artifact | null {
       !art.carriedBy &&
       art.region === 'surface'
   ) ?? null;
+}
+
+function redRockBearerStepToward(g: Game, rock: Artifact, carrier: Token, art: Artifact): { x: number; y: number } | null {
+  const region = (((carrier as any).region ?? 'surface') as Region);
+  if (region !== 'surface') return null;
+  const airborne = !unitIsSilenced(g, carrier) && carrier.airborne === true;
+  const dirs: Array<[number, number]> = airborne
+    ? [...DIRS4, [1, 1], [1, -1], [-1, 1], [-1, -1]]
+    : DIRS4;
+  const distanceOf = (x: number, y: number) =>
+    airborne
+      ? Math.max(Math.abs(rock.x - x), Math.abs(rock.y - y))
+      : Math.abs(rock.x - x) + Math.abs(rock.y - y);
+  const currentDistance = distanceOf(carrier.x, carrier.y);
+  const options = dirs
+    .map(([dx, dy]) => ({ x: carrier.x + dx, y: carrier.y + dy }))
+    .filter(({ x, y }) => inside(g, x, y))
+    .filter(({ x, y }) => {
+      const cell = cellOf(g, x, y);
+      if (!cell.site || cell.site.rubble) return false;
+      return regionAllowedForUnit(g, carrier, 'surface', cell, x, y);
+    })
+    .map(({ x, y }) => ({ x, y, distance: distanceOf(x, y) }))
+    .filter(({ distance }) => distance < currentDistance);
+  if (options.length === 0) return null;
+  const bestDistance = Math.min(...options.map(option => option.distance));
+  const bestOptions = options.filter(option => option.distance === bestDistance);
+  if (bestOptions.length === 1) return { x: bestOptions[0].x, y: bestOptions[0].y };
+  const idx = pickRandomIndex(g, bestOptions.length, {
+    context: 'Red Rock of Ravannis',
+    controllerPid: artifactOwnerPid(art) ?? (carrier.player as PlayerId | undefined),
+    labels: bestOptions.map(option => `(${option.x + 1}, ${option.y + 1})`),
+  });
+  const pick = bestOptions[Math.max(0, Math.min(bestOptions.length - 1, idx))];
+  return pick ? { x: pick.x, y: pick.y } : null;
 }
 
 function dropArtifactsForRedRock(g: Game, unit: Unit, x: number, y: number, region: Region): void {
@@ -16776,12 +18698,13 @@ function rollBoulder(
   }
 
 function processAngelsEggAtEndOfTurn(g: Game): void {
-  const eggs = g.artifacts.filter(a => a.name === 'Angel\'s Egg' && a.carriedBy == null)
+  const eggs = g.artifacts.filter(a => a.name === 'Angel\'s Egg')
   if (!eggs.length) return
   for (const egg of eggs) {
-    if (!inside(g, egg.x, egg.y)) continue
-    const site = cellOf(g, egg.x, egg.y).site
-    const controller = site?.controller as PlayerId | null
+    const pos = getArtifactCurrentPosition(g, egg)
+    if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y) || !inside(g, pos.x, pos.y)) continue
+    const site = cellOf(g, pos.x, pos.y).site
+    const controller = (site?.controller ?? artifactOwnerPid(egg) ?? egg.player ?? null) as PlayerId | null
     if (controller == null) continue
     const av = g.avatars[controller]
     if (!av) continue
@@ -17081,7 +19004,7 @@ function processBlackObeliskAtTurnStart(g: Game, pid: PlayerId): void {
     if (!site || site.controller !== pid) continue
     const av = g.avatars[pid]
     if (!av) continue
-    applyAvatarDamage(g, av, 2, { isDamage: true })
+    applyAvatarLifeLoss(g, av, 2)
     gainMana(g, pid, 2);
     g.log.unshift(`Black Obelisk siphons 2 life from ${av.name} and grants ②.`)
   }
@@ -17130,7 +19053,7 @@ function onPlayerDrawnCard(g: Game, pid: PlayerId): void {
     const irons = g.artifacts.filter(a => /^Iron Maiden$/i.test(a.name ?? '') && !artifactIsSilenced(g, a));
     for (const art of irons) {
       if (!artifactNearAvatar(g, art, av)) continue;
-      applyAvatarDamage(g, av, drawnCount, { isDamage: true, sourceElement: 'Curse' });
+      applyAvatarLifeLoss(g, av, drawnCount);
       g.log.unshift(`Iron Maiden punishes ${av.name} for ${drawnCount} life.`);
     }
   }
@@ -17171,7 +19094,7 @@ function triggerThumbScrewsOnSpellCast(g: Game, pid: PlayerId): void {
   const screws = g.artifacts.filter(a => /^Thumb Screws$/i.test(a.name ?? '') && !artifactIsSilenced(g, a));
   for (const art of screws) {
     if (!artifactNearAvatar(g, art, av)) continue;
-    applyAvatarDamage(g, av, count, { isDamage: true, sourceElement: 'Curse' });
+    applyAvatarLifeLoss(g, av, count);
     g.log.unshift(`Thumb Screws bite ${av.name} for ${count} life.`);
   }
 }
@@ -17192,6 +19115,7 @@ function siteHasShrineOfDragonlord(g: Game, x: number, y: number): Artifact | nu
   return g.artifacts.find(
     (a) =>
       a.name === "Shrine of the Dragonlord" &&
+      !artifactIsSilenced(g, a) &&
       !a.carriedBy &&
       a.region === 'surface' &&
       a.x === x &&
@@ -17263,10 +19187,11 @@ function baseManaForPlayer(g: Game, pid: PlayerId, opts?: { seatId?: AdventureSe
     const pos = (site as any)._pos as { x: number; y: number } | undefined;
     const name = site.name;
     if (name === 'Oasis') mana += 1;
-    if (/^City of Glass$/i.test(name ?? '')) mana += 1;
-    if (/^City of Plenty$/i.test(name ?? '')) mana += 1;
-    if (/^City of Traitors$/i.test(name ?? '')) mana += 1;
-    if (/^City of Souls$/i.test(name ?? '')) mana += 1;
+    const printedAbilityActive = !!pos && !siteAbilitiesSuppressedAt(g, pos.x, pos.y, site);
+    if (printedAbilityActive && /^City of Glass$/i.test(name ?? '')) mana += 1;
+    if (printedAbilityActive && /^City of Plenty$/i.test(name ?? '')) mana += 1;
+    if (printedAbilityActive && /^City of Traitors$/i.test(name ?? '')) mana += 1;
+    if (printedAbilityActive && /^City of Souls$/i.test(name ?? '')) mana += 1;
     if (/^Myrrh's Trophy Room$/i.test(name ?? '')) myrrhRooms += 1;
   }
   if (myrrhRooms > 0 && uniqueOppCount > 0) {
@@ -17282,7 +19207,10 @@ function baseManaForPlayer(g: Game, pid: PlayerId, opts?: { seatId?: AdventureSe
     const controller = site.controller as PlayerId | null;
     if (controller == null || controller === pid) return;
     (site as any)._pos = { x, y };
-    if (siteProvidesForPlayer(g, site, controller)) mana += 1;
+    if (
+      siteProvidesForPlayer(g, site, controller) &&
+      !siteAbilitiesSuppressedAt(g, x, y, site)
+    ) mana += 1;
   });
 
   mana += countArtifactsByName(g, pid, 'Amethyst Core');
@@ -17964,7 +19892,7 @@ function processStitchedPartBreaks(g: Game, token: Token, opts?: DamageOpts): vo
   setStitchedStatsFromParts(token);
 }
 
-function damageUnit(g: Game, u: Unit, dmg: number, opts?: DamageOpts) {
+export function damageUnit(g: Game, u: Unit, dmg: number, opts?: DamageOpts) {
   if (dmg <= 0) return
   if (!opts?.redirected) {
     if (u.kind === 'Avatar') {
@@ -18573,7 +20501,7 @@ function damageUnit(g: Game, u: Unit, dmg: number, opts?: DamageOpts) {
         const opponent = ownerPid === 1 ? 2 : 1;
         const oppAv = g.avatars[opponent];
         if (oppAv) {
-          applyAvatarDamage(g, oppAv, 3, { sourceUnit: t, sourceElement: src.element ?? 'Water', isDamage: true });
+          applyAvatarLifeLoss(g, oppAv, 3);
           g.log.unshift(`Maiden, Mother, Crone — Deathrite: Player ${opponent} loses 3 life.`);
         }
       }
@@ -18811,7 +20739,7 @@ function damageUnit(g: Game, u: Unit, dmg: number, opts?: DamageOpts) {
         for (const pidLoss of [1, 2] as PlayerId[]) {
           const amount = loss[pidLoss] ?? 0;
           if (amount > 0) {
-            applyAvatarDamage(g, g.avatars[pidLoss], amount, { redirected: true, sourceElement: 'Air' });
+            applyAvatarLifeLoss(g, g.avatars[pidLoss], amount);
             g.log.unshift(`Bladderblimp bursts — Player ${pidLoss} loses ${amount} life for nearby holdings.`);
           }
         }
@@ -19290,9 +21218,7 @@ function enforcePermanentStealthLoss(g: Game, unit: Unit, reason?: string): void
   const t = unit as Token;
   const hadStealth = !!t.stealth;
   const already = unitStealthSuppressed(unit);
-  if (hadStealth) t.stealth = false;
-  (t as any)._permanentStealthLoss = true;
-  maybeEndInfiltrate(g, t);
+  clearUnitStealth(g, t, { permanent: true });
   if (reason && (hadStealth || !already)) g.log.unshift(reason);
 }
 
@@ -19911,7 +21837,19 @@ function cardCountsAsKnight(card: Card): boolean {
   return /\bsir\b|\bdame\b|\bknight\b/.test(textBlob);
 }
 
-function handleCardPlayed(g: Game, pid: PlayerId, card: Card): void {
+export function handleCardPlayed(g: Game, pid: PlayerId, card: Card): void {
+  if (isSpellbookSpellCard(card)) {
+    const rarity = String((card as any).rarity ?? '').toLowerCase();
+    const lossPerCourt = rarity === 'unique' ? 2 : rarity === 'elite' ? 1 : 0;
+    const activeCourts = lossPerCourt > 0 ? countActiveCourtSites(g, /^Mobbed Court$/i) : 0;
+    if (activeCourts > 0) {
+      const totalLoss = lossPerCourt * activeCourts;
+      applyAvatarLifeLoss(g, g.avatars[pid], totalLoss);
+      g.log.unshift(
+        `Mobbed Court exacts its price — P${pid} loses ${totalLoss} life for casting ${card.name}.`,
+      );
+    }
+  }
   if (/^Templar$/i.test(g.avatars[pid]?.name ?? '') && cardCountsAsKnight(card)) {
     (g as any)._templarUsed ??= { 1: false, 2: false };
     (g as any)._templarUsed[pid] = true;
@@ -20075,8 +22013,8 @@ function applyHuntingPartyAura(g: Game): void {
     for (const unit of cell.units) {
       if ((unit as any)._huntingPartySuppressed) {
         const token = unit as Token;
-        token.stealth = ensureUnitArtifactBase(token).stealth;
         delete (token as any)._huntingPartySuppressed;
+        refreshUnitArtifactPassives(g, token);
       }
     }
   }
@@ -20096,8 +22034,7 @@ function applyHuntingPartyAura(g: Game): void {
         if (!inside(g, nx, ny)) continue;
         const enemies = unitArrayAtRegion(g, nx, ny, region).filter(u => u.player !== token.player && u.kind !== 'Avatar');
         for (const enemy of enemies) {
-          (enemy as Token).stealth = false;
-          maybeEndInfiltrate(g, enemy as Token);
+          suppressUnitStealth(g, enemy as Token);
           (enemy as any)._huntingPartySuppressed = true;
         }
       }
@@ -20507,6 +22444,7 @@ function applyMasterTrackerEffect(g: Game): void {
     const site = cellOf(g, x, y).site;
     if (!site || site.rubble || site.controller == null) continue;
     if (!/^Kingdom of Agartha$/i.test(site.name ?? '')) continue;
+    if (siteAbilitiesSuppressedAt(g, x, y, site)) continue;
     const owner = site.controller as PlayerId;
     const t = threshold(g, owner);
     if ((t.Earth ?? 0) >= 3) agarthaOwners.add(owner);
@@ -20559,7 +22497,7 @@ function triggerMordricDruidsCounterattack(
   if (!av) return;
   if (av.life <= 0 && !av.deathsDoor) return;
 
-  applyAvatarDamage(g, av, amount, { isDamage: true, sourceUnit: attackerUnit });
+  applyAvatarLifeLoss(g, av, amount);
   g.log.unshift(`Mordric Druids retaliate — P${attackerPid} loses ${amount} life.`);
 }
 
@@ -21414,12 +23352,7 @@ function triggerInterrogatorStrike(g: Game, source: Unit | undefined, target: Av
     }
 
     if (payLife) {
-      const prevLife = defenderAv.life ?? 0;
-      defenderAv.life = Math.max(0, prevLife - 3);
-      if (defenderAv.life < prevLife) markLifeLostThisTurn(gState, defenderPid);
-      if (defenderAv.life === 0 && prevLife > 0) {
-        enterDeathsDoor(gState, defenderAv);
-      }
+      applyAvatarLifeLoss(gState, defenderAv, 3);
       gState.log.unshift(`Interrogator coerces P${defenderPid} into paying 3 life.`);
     } else {
       draw(gState, attackerPid, 'spells', 1);
@@ -21731,17 +23664,10 @@ function lifeLossAvatarFromSiege(g: Game, site: Site, amount: number, sourcePid?
     }
   }
   if (!av) return
-  if (av.life > 0) {
-    const prevLife = av.life
-    av.life = Math.max(0, av.life - amount)
-    if (av.life < prevLife) markAdventureLifeLostForAvatar(g, av);
-    if (av.life === 0 && prevLife > 0) {
-      enterDeathsDoor(g, av);
-    }
-  }
+  applyAvatarLifeLoss(g, av, amount)
   if (!site.rubble && /^City of Glass$/i.test(site.name ?? '')) {
     const pos = (site as any)._pos as { x: number; y: number } | undefined;
-    if (pos && inside(g, pos.x, pos.y)) {
+    if (pos && inside(g, pos.x, pos.y) && !siteAbilitiesSuppressedAt(g, pos.x, pos.y, site)) {
       if (orderOfSacredOakBlocksSiteDestruction(g, pos.x, pos.y, sourcePid)) return;
       handleSiteDestroyed(g, site, pos.x, pos.y);
       site.rubble = true;
@@ -21752,7 +23678,11 @@ function lifeLossAvatarFromSiege(g: Game, site: Site, amount: number, sourcePid?
   }
 }
 
-function neighborsFor(u: Unit, g: Game): { x: number; y: number; region: Region }[] {
+export function neighborsFor(
+  u: Unit,
+  g: Game,
+  options?: { maxSteps?: number },
+): { x: number; y: number; region: Region }[] {
   const start = { x: (u as any).x as number, y: (u as any).y as number, region: (u as any).region as Region };
   const startCell = cellOf(g, start.x, start.y);
   const silenced = unitIsSilenced(g, u);
@@ -21764,6 +23694,9 @@ function neighborsFor(u: Unit, g: Game): { x: number; y: number; region: Region 
   const onCloudCity = !ignoresSites && airborne && start.region === 'surface' && startCell.site?.name === 'Cloud City';
   let steps = 1 + movementBonus + (onUpdraft ? 1 : 0) + (onCloudCity ? 1 : 0);
   if (!ignoresSites && startCell.site?.name === 'Steppe' && startCell.site.controller === (u as any).player) steps += 1;
+  if (options?.maxSteps != null && Number.isFinite(options.maxSteps)) {
+    steps = Math.min(steps, Math.max(0, Math.floor(options.maxSteps)));
+  }
   const owner = (u as any).player as PlayerId | undefined;
   const isRulerThul = /^Ruler of Thul$/i.test((u as any).name ?? '');
   const mySiteEntries =
@@ -22194,6 +24127,13 @@ function buildDirectionalPathsForUnit(
   const map = new Map<DirectionCode, DirectionPathEntry[]>();
 
   for (const dest of reachable) {
+    const sameLocation = dest.x === start.x && dest.y === start.y;
+    if (sameLocation && dest.region !== start.region) {
+      const list = map.get('STAY') ?? [];
+      list.push({ x: dest.x, y: dest.y, region: dest.region, steps: 0 });
+      map.set('STAY', list);
+      continue;
+    }
     const sameRegion = dest.region === start.region;
     const allowVoidwalk =
       !sameRegion &&
@@ -22213,13 +24153,14 @@ function buildDirectionalPathsForUnit(
   }
 
   for (const [key, list] of map) {
-    const seen = new Set<number>();
+    const seen = new Set<string>();
     list.sort((a, b) => a.steps - b.steps);
     map.set(
       key,
       list.filter(entry => {
-        if (seen.has(entry.steps)) return false;
-        seen.add(entry.steps);
+        const entryKey = `${entry.x},${entry.y},${entry.region},${entry.steps}`;
+        if (seen.has(entryKey)) return false;
+        seen.add(entryKey);
         return true;
       }),
     );
@@ -22251,7 +24192,7 @@ function directionOptionLabel(code: DirectionCode, maxSteps: number): string {
   return `${base} (up to ${maxSteps} tiles)`;
 }
 
-function pendingMoveOptionsFor(g: Game, unit: Unit, pidFor: PlayerId): DirectionPathEntry[] {
+export function pendingMoveOptionsFor(g: Game, unit: Unit, pidFor: PlayerId): DirectionPathEntry[] {
   const allowDiagonal = !unitIsSilenced(g, unit) && !!(unit as any).airborne;
   const directionMap = buildDirectionalPathsForUnit(g, unit, allowDiagonal);
   const tutorialStep = getTutorialRuntime(g)?.step;
@@ -22295,7 +24236,11 @@ function pendingMoveOptionsFor(g: Game, unit: Unit, pidFor: PlayerId): Direction
   }
   const enemiesHere = hereOthers.some(other => other.player !== pidFor);
   if (enemiesHere || enemySiteHere) {
-    directionMap.set('STAY', [{ x: startX, y: startY, region: startRegion, steps: 0 }]);
+    const stayOptions = directionMap.get('STAY') ?? [];
+    if (!stayOptions.some(entry => entry.x === startX && entry.y === startY && entry.region === startRegion)) {
+      stayOptions.unshift({ x: startX, y: startY, region: startRegion, steps: 0 });
+    }
+    directionMap.set('STAY', stayOptions);
   }
   const out: DirectionPathEntry[] = [];
   const seen = new Set<string>();
@@ -22921,6 +24866,27 @@ function fight(g: Game, attacker: Unit, defenders: Unit[], _attackerIsMelee: boo
   triggerBladedancerStepAfterAttack(g, attacker);
 }
 
+export function originalTargetCombatDecisionMessage(
+  targetName: string | null | undefined,
+  staysInFight: boolean,
+  assistingDefenders: ReadonlyArray<{ name?: string | null }>,
+): string {
+  const target = targetName?.trim() || 'The original target';
+  const names = assistingDefenders.map(defender => defender.name?.trim() || 'an assisting defender');
+  const assistants = names.length <= 1
+    ? (names[0] ?? 'an assisting defender')
+    : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+
+  if (staysInFight) {
+    return `Defender choice: ${target} remains in the fight alongside ${assistants}.`;
+  }
+
+  const remainingLabel = names.length === 1
+    ? `${assistants} remains as the defender`
+    : `${assistants} remain as defenders`;
+  return `Defender choice: ${target} withdraws from the fight; ${remainingLabel}.`;
+}
+
 async function prepareStrikeAllocationsForFight(g: Game, attacker: Unit, defenders: Unit[]): Promise<void> {
   const attackerPid = (attacker as any).player as PlayerId | undefined;
   if (attackerPid == null || defenders.length <= 1) return;
@@ -23084,27 +25050,7 @@ async function siegeSiteIfUnopposed(g: Game, pid: PlayerId, u: Unit, x: number, 
   if (watcher && !watcher.triggered) {
     watcher.triggered = true
     const controller = site.controller as PlayerId
-    const spells = g.handSpells[controller].filter(c => c.kind === 'Spell') as Extract<Card, { kind: 'Spell' }>[]
-    if (spells.length === 0) {
-      g.log.unshift(`Wizard's Den — P${controller} has no spells to discard.`)
-    } else {
-      const selectedId = await uiSelectOne<string>({
-        title: `Wizard's Den — P${controller}`,
-        message: formatTileText(g, 'Choose a spell to discard.'),
-        options: spells.map(card => ({
-          label: formatTileText(g, card.name ?? 'Spell'),
-          value: card.id,
-        })),
-        allowCancel: false,
-      })
-      const choice = spells.find(card => card.id === selectedId) ?? spells[spells.length - 1]
-      const handIdx = g.handSpells[controller].findIndex(c => c.id === choice.id)
-      if (handIdx >= 0) {
-        g.handSpells[controller].splice(handIdx, 1)
-        sendToCemetery(g, controller, structuredClone(choice));
-        g.log.unshift(`Wizard's Den — P${controller} discards ${choice.name}.`)
-      }
-    }
+    await resolveWizardDenDiscard(g, controller)
   }
   return true
 }
@@ -23627,7 +25573,13 @@ provideSpellHostHelpers({
     return Math.floor(Math.random() * count);
   },
   selectOne: (opts) => uiSelectOne<number>(opts),
+  selectOneForPid: (pid, opts) => uiSelectOneForPid<number>(pid as PlayerId, opts),
+  selectMany: (opts) => uiSelectMany<number>(opts),
+  promptText: (opts) => uiPrompt(opts),
   requestGameSync: () => requestGameSync?.(),
+  getCarriedArtifacts: (g, unit) => getCarriedArtifacts(g as Game, unit as Unit),
+  isSiteWater: (g, site, x, y) => isSiteWater(g as Game, site as Site | null | undefined, x, y),
+  healAvatarLife: (g, pid, amount) => healAvatarLife(g as Game, pid as PlayerId, amount),
   unitArrayAtRegion,
   damageUnit,
   cellOf,
@@ -23666,6 +25618,8 @@ provideSpellHostHelpers({
     cardName: payload.cardName,
     source: payload.source as FxEventSource | undefined,
   }),
+  grantUnitStealth: (g, unit) => grantUnitStealth(g as Game, unit as Unit),
+  clearUnitStealth: (g, unit, opts) => clearUnitStealth(g as Game, unit as Unit, opts),
   refreshUnitArtifactPassives,
   resolveAdventureTargetSite: (g, pid, x, y, materialize) =>
     adventureRevealedSiteAt(g as Game, (pid ?? 1) as PlayerId, x, y, materialize === true),
@@ -25810,7 +27764,12 @@ registerSpell({
     const g = ctx.state as Game;
     const pid = ctx.pid as PlayerId;
     const pending = (g as any)._pendingDemonicContract as {
-      pid: PlayerId; kind: 'pick' | 'fizzle'; reason?: string; cardId?: string; cardName?: string
+      pid: PlayerId;
+      kind: 'pick' | 'fizzle';
+      reason?: string;
+      cardId?: string;
+      cardName?: string;
+      payment?: DemonicContractPayment;
     } | undefined;
     if (!pending || pending.pid !== pid) {
       g.log.unshift('Demonic Contract was not prepared.');
@@ -25818,15 +27777,17 @@ registerSpell({
       return false;
     }
     delete (g as any)._pendingDemonicContract;
-    const avatar = g.avatars[pid];
+    if (pending.kind === 'fizzle' && pending.reason === 'no-demon') {
+      g.log.unshift('Demonic Contract fails — you control no Demon.');
+      requestGameSync?.();
+      return true;
+    }
+    if (!payDemonicContractCost(g, pid, pending.payment)) {
+      requestGameSync?.();
+      return true;
+    }
 
     if (pending.kind === 'fizzle') {
-      if (pending.reason === 'no-demon') {
-        g.log.unshift('Demonic Contract fails — you control no Demon.');
-        requestGameSync?.();
-        return true;
-      }
-      if (avatar) applyAvatarDamage(g, avatar, 4, { sourceElement: 'Curse' });
       if (pending.reason === 'no-deck') {
         g.log.unshift('Demonic Contract — spellbook is empty.');
       } else {
@@ -25836,7 +27797,6 @@ registerSpell({
       return true;
     }
 
-    if (avatar) applyAvatarDamage(g, avatar, 4, { sourceElement: 'Curse' });
     const deck = g.decks[pid]?.spellbook;
     if (!deck || deck.length === 0) {
       g.log.unshift('Demonic Contract — spellbook is empty.');
@@ -27378,7 +29338,7 @@ registerSpell({
         requestGameSync?.();
         return;
       }
-      (target as Token).stealth = true;
+      grantUnitStealth(state, target);
       draw(state, pid, 'spells', 1);
       const src = (target as any)._srcCard as Extract<Card, { kind: 'Unit'; deathriteText?: string }> | undefined;
       if (src?.deathriteText) {
@@ -28708,6 +30668,32 @@ registerSpell({
   },
 });
 
+export function secondWindStepDestinations(
+  g: Game,
+  unit: Token,
+): Array<{ x: number; y: number; region: Region }> {
+  const startX = Number((unit as any).x);
+  const startY = Number((unit as any).y);
+  const startRegion = (((unit as any).region ?? 'surface') as Region);
+  if (!Number.isFinite(startX) || !Number.isFinite(startY) || !inside(g, startX, startY)) return [];
+
+  const seen = new Set<string>();
+  return neighborsFor(unit, g, { maxSteps: 1 }).filter((destination) => {
+    const changedRegionAtCurrentLocation =
+      destination.x === startX &&
+      destination.y === startY &&
+      destination.region !== startRegion;
+    const dx = Math.abs(normalizeDelta(destination.x - startX, g.width));
+    const dy = Math.abs(normalizeDelta(destination.y - startY, g.height));
+    const movedToAdjacentSquare = Math.max(dx, dy) === 1;
+    if (!changedRegionAtCurrentLocation && !movedToAdjacentSquare) return false;
+    const key = `${destination.x},${destination.y},${destination.region}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 registerSpell({
   code: 'SECOND_WIND',
   targeting: 'click-unit',
@@ -28767,23 +30753,7 @@ registerSpell({
         return;
       }
       const targetToken = liveTarget as Token;
-      const tgtRegion = ((targetToken as any).region ?? region) as Region;
-      const rawOptions = DIRS4
-        .map(([dx, dy]) => ({ x: (targetToken as any).x + dx, y: (targetToken as any).y + dy }))
-        .filter((pos) => inside(state, pos.x, pos.y))
-        .map((pos) => ({ ...pos, region: tgtRegion as Region }));
-      const terrainOptions = rawOptions.filter((pos) => {
-        const cell = cellOf(state, pos.x, pos.y);
-        if (tgtRegion === 'surface') return !!cell.site && !cell.site.rubble;
-        if (tgtRegion === 'underground') return !!cell.site && !isSiteWater(state, cell.site, pos.x, pos.y);
-        if (tgtRegion === 'underwater') return !!cell.site && isSiteWater(state, cell.site, pos.x, pos.y);
-        if (tgtRegion === 'void') return !cell.site;
-        return false;
-      });
-      const strictOptions = terrainOptions.filter((pos) =>
-        regionAllowedForUnit(state, targetToken, tgtRegion, cellOf(state, pos.x, pos.y), pos.x, pos.y)
-      );
-      const options = strictOptions.length > 0 ? strictOptions : terrainOptions;
+      const options = secondWindStepDestinations(state, targetToken);
       if (options.length === 0) {
         state.log.unshift(`${targetToken.name} cannot step anywhere.`);
         requestGameSync?.();
@@ -28795,7 +30765,7 @@ registerSpell({
           title: 'Second Wind',
           message: formatTileText(state, 'Choose where to step.'),
           options: options.map((o, i) => ({
-            label: formatTileText(state, `(${o.x + 1}, ${o.y + 1})`),
+            label: formatTileText(state, `${tileLabel(state, o.x, o.y)} [${pendingRegionIntentLabel(targetToken, o.region)}]`),
             value: i,
           })),
           allowCancel: true,
@@ -28818,11 +30788,14 @@ registerSpell({
       const movingToken = movingUnit as Token;
       const wasTapped = !!movingToken.tapped;
       const wasInteracted = !!movingToken.interactedThisTurn;
-      const attempts = [dest, ...options.filter((o) => o.x !== dest.x || o.y !== dest.y)];
+      const attempts = [
+        dest,
+        ...options.filter((o) => o.x !== dest.x || o.y !== dest.y || o.region !== dest.region),
+      ];
       let moved = false;
       let finalDest = dest;
       for (const attempt of attempts) {
-        const ok = moveUnitTo(state, movingToken, attempt.x, attempt.y, tgtRegion, {
+        const ok = moveUnitTo(state, movingToken, attempt.x, attempt.y, attempt.region, {
           sourcePlayer: pid,
           bypassAnchor: true,
           ignoreGnome: true,
@@ -28837,7 +30810,9 @@ registerSpell({
         // Second Wind repositions only; it should not force the unit to tap.
         movingToken.tapped = wasTapped;
         movingToken.interactedThisTurn = wasInteracted;
-        state.log.unshift(`Second Wind moves ${movingToken.name} to (${finalDest.x + 1}, ${finalDest.y + 1}).`);
+        state.log.unshift(
+          `Second Wind moves ${movingToken.name} to ${tileLabel(state, finalDest.x, finalDest.y)} ${finalDest.region}.`,
+        );
         emitFxEvent(state, {
           kind: 'impact',
           x: finalDest.x,
@@ -29884,6 +31859,8 @@ type LocalStartParams = {
   cpuProfileId?: string
   playerTypes?: Record<PlayerId, PlayerTypeSetting>
   mode?: 'standard' | 'adventure' | 'test' | 'tutorial'
+  tutorialLaunch?: 'resume' | 'restart'
+  hotSeatLayout?: HotSeatLayout
   adventure?: {
     scenario: AdventureScenario
     coopPlayers: number
@@ -30093,7 +32070,7 @@ function startGameWithConfig(
   return g
 }
 
-function startGameForTest(
+export function startGameForTest(
   setup: GameSetup,
   opts?: {
     boardSize?: { w: number; h: number };
@@ -30188,6 +32165,14 @@ function startGameForTest(
   initializePostMulliganAvatarEffects(g);
   g.log.unshift('GM Tools ready — Rules Engine is paused.');
   return g;
+}
+
+export function beginTurnForTest(g: Game): void {
+  beginTurn(g);
+}
+
+export function endTurnForTest(g: Game): void {
+  endTurn(g);
 }
 
 function draw(g: Game, pid: PlayerId, which: 'atlas' | 'spells', n = 1) {
@@ -30835,7 +32820,7 @@ function beginTurn(g: Game) {
         if (u.kind !== 'Avatar' && /^Màzuj Ifrit$/i.test(u.name ?? '')) {
           const av = g.avatars[pid];
           if (av) {
-            applyAvatarDamage(g, av, 2, { isDamage: true });
+            applyAvatarLifeLoss(g, av, 2);
             g.log.unshift('Màzuj Ifrit demands 2 life at the start of your turn.');
           }
         }
@@ -30938,12 +32923,7 @@ function beginTurn(g: Game) {
           }
         }
       }
-      const shrink = (u as any)._shrinkEffect as { ownerPid: PlayerId; restoreTurn: number; originalPower?: number | null; originalAtk?: number | null } | undefined;
-      if (shrink && shrink.ownerPid === pid && g.turnNumber >= shrink.restoreTurn) {
-        if (shrink.originalPower === null) delete (u as any).power;
-        else if (shrink.originalPower !== undefined) (u as any).power = shrink.originalPower;
-        if (shrink.originalAtk !== undefined && shrink.originalAtk !== null) (u as any).atk = shrink.originalAtk;
-        delete (u as any)._shrinkEffect;
+      if (restoreShrinkEffectForTurn(u as any, pid, g.turnNumber)) {
         g.log.unshift(`${u.name ?? 'The unit'} regains its stature as Shrink fades.`);
       }
     }
@@ -31701,25 +33681,29 @@ function processRedRockOfRavannisAtEndOfTurn(g: Game): void {
       const dx = Math.sign(rock.x - art.x);
       const dy = Math.sign(rock.y - art.y);
       if (dx === 0 && dy === 0) continue;
-      const destX = art.x + dx;
-      const destY = art.y + dy;
-      if (!inside(g, destX, destY)) continue;
-      const destCell = cellOf(g, destX, destY);
-      if (!destCell.site) continue;
       if (art.carriedBy) {
         const carrier = findTokenOnBoard(g, art.carriedBy);
         if (!carrier) continue;
         if (movedUnits.has(carrier.token.id)) continue;
-        const moved = moveUnitTo(g, carrier.token, destX, destY, 'surface', {
-          sourcePlayer: artifactOwnerPid(art) ?? (carrier.token as any).player ?? undefined,
+        if (carrier.token.kind === 'Avatar') continue;
+        const carrierToken = carrier.token as Token;
+        const step = redRockBearerStepToward(g, rock, carrierToken, art);
+        if (!step) continue;
+        const moved = moveUnitTo(g, carrierToken, step.x, step.y, 'surface', {
+          sourcePlayer: artifactOwnerPid(art) ?? (carrierToken as any).player ?? undefined,
           bypassAnchor: true,
           ignoreGnome: true,
         });
         if (moved) {
-          movedUnits.add(carrier.token.id);
+          movedUnits.add(carrierToken.id);
           movedArtifacts.add(art.id);
         }
       } else {
+        const destX = art.x + dx;
+        const destY = art.y + dy;
+        if (!inside(g, destX, destY)) continue;
+        const destCell = cellOf(g, destX, destY);
+        if (!destCell.site) continue;
         moveArtifactOnBoard(g, art, destX, destY, 'surface');
         movedArtifacts.add(art.id);
       }
@@ -32307,21 +34291,26 @@ function processSurvivorsOfSeravaAtEndOfTurn(g: Game, pid: PlayerId): void {
       if (units.some(u => u.player !== pid && u.kind !== 'Avatar')) enemyNearby = true;
     }
     if (!enemyNearby) {
-      unit.stealth = true;
-      g.log.unshift('Survivors of Serava fade into the snow, gaining Stealth.');
+      if (grantUnitStealth(g, unit)) {
+        g.log.unshift('Survivors of Serava fade into the snow, gaining Stealth.');
+      }
     }
   }
 }
 
 function processBladeOfThornsAtEndOfTurn(g: Game, pid: PlayerId): void {
   for (const art of g.artifacts) {
-    if (art.name !== 'Blade of Thorns' || !art.carriedBy) continue;
-    const carrier = findTokenOnBoard(g, art.carriedBy);
-    const owner = artifactOwnerPid(art) ?? (carrier?.token.player as PlayerId | undefined);
+    if (art.name !== 'Blade of Thorns') continue;
+    const infusionBinding = (art as any)._infusionBinding as InfusionBinding | undefined;
+    const bearerId = art.carriedBy ?? infusionBinding?.tokenId;
+    if (!bearerId) continue;
+    const bearer = findTokenOnBoard(g, bearerId)?.token ?? findCarriedMinionById(g, bearerId)?.token;
+    if (!bearer) continue;
+    const owner = artifactOwnerPid(art) ?? (bearer.player as PlayerId | undefined);
     if (owner == null || owner !== pid) continue;
     const avatar = g.avatars[owner];
     if (avatar) {
-      applyAvatarDamage(g, avatar, 2, { redirected: true, sourceElement: 'Curse' });
+      applyAvatarLifeLoss(g, avatar, 2);
       g.log.unshift(`Blade of Thorns draws blood — Player ${owner} loses 2 life.`);
     }
   }
@@ -32606,86 +34595,130 @@ function processCourtJesterAtEndOfTurn(g: Game, pid: PlayerId): void {
   }
 }
 
-function processQuarrelsomeKoboldsAtEndOfTurn(g: Game, pid: PlayerId): void {
-  const kobolds = g.board.flat().flatMap(cell => cell.units)
-    .filter(u => u.kind !== 'Avatar' && u.player === pid && /^Quarrelsome Kobolds$/i.test(u.name ?? '')) as Token[];
-  if (kobolds.length === 0) return;
+type QuarrelsomeKoboldTarget = { unit: Unit; label: string };
 
-  for (const kob of kobolds) {
-    void (async () => {
-      const region = ((kob as any).region ?? 'surface') as Region;
-      const kx = (kob as any).x as number;
-      const ky = (kob as any).y as number;
-      if (!Number.isFinite(kx) || !Number.isFinite(ky)) return;
+function quarrelsomeKoboldTargets(g: Game, kob: Token): QuarrelsomeKoboldTarget[] {
+  const region = ((kob as any).region ?? 'surface') as Region;
+  const kx = Number((kob as any).x);
+  const ky = Number((kob as any).y);
+  if (!Number.isFinite(kx) || !Number.isFinite(ky)) return [];
 
-      const targets: Array<{ unit: Unit; label: string }> = [];
-      targets.push({ unit: kob, label: 'Strike themselves' });
-
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          const nx = kx + dx;
-          const ny = ky + dy;
-          if (!inside(g, nx, ny)) continue;
-          const units = unitArrayAtRegion(g, nx, ny, region);
-          for (const unit of units) {
-            if ((unit as any).id === kob.id) continue;
-            const id = (unit as any).id ?? `${unit.name}-${nx}-${ny}-${region}`;
-            if (targets.some(t => (t.unit as any).id === id)) continue;
-            targets.push({
-              unit,
-              label: formatTileText(g, `${unit.name} (P${unit.player}) @ (${nx + 1}, ${ny + 1})`),
-            });
-          }
-        }
-      }
-
-      let chosen: Unit = kob;
-      if (targets.length > 1) {
-        const selection = await uiSelectOne<number>({
-          title: 'Quarrelsome Kobolds',
-          message: 'Pick who the Kobolds strike at the end of the turn.',
-          options: targets.map((entry, idx) => ({
-            label: entry.label,
-            value: idx,
-          })),
-          allowCancel: true,
-          cancelLabel: 'Strike Themselves',
+  const targets: QuarrelsomeKoboldTarget[] = [{ unit: kob, label: 'Strike themselves' }];
+  const seen = new Set<string>([kob.id]);
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      const nx = kx + dx;
+      const ny = ky + dy;
+      if (!inside(g, nx, ny)) continue;
+      for (const unit of unitArrayAtRegion(g, nx, ny, region)) {
+        const id = String((unit as any).id ?? `${unit.name}-${nx}-${ny}-${region}`);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        targets.push({
+          unit,
+          label: formatTileText(g, `${unit.name} (P${unit.player}) @ (${nx + 1}, ${ny + 1})`),
         });
-        if (selection != null && selection >= 0 && selection < targets.length) {
-          chosen = targets[selection].unit;
-        }
       }
-
-      const latest = getLatestGameState?.() ?? g;
-      const kobId = (kob as any).id as string | undefined;
-      if (!kobId) {
-        latest.log.unshift('Quarrelsome Kobolds lose track of themselves and do nothing.');
-        requestGameSync?.();
-        return;
-      }
-      const liveKob = findUnitById(latest, kobId);
-      if (!liveKob || liveKob.kind === 'Avatar') {
-        latest.log.unshift('Quarrelsome Kobolds are no longer present to brawl.');
-        requestGameSync?.();
-        return;
-      }
-      const targetId = (chosen as any).id as string | undefined;
-      let liveTarget: Unit = liveKob;
-      if (targetId && targetId !== kobId) {
-        const found = findUnitById(latest, targetId);
-        if (found) liveTarget = found;
-      }
-      const damage = strikeDamagePlus(latest, liveKob);
-      if (damage <= 0) return;
-      damageUnit(latest, liveTarget, damage, { isDamage: true, sourceUnit: liveKob });
-      if ((liveTarget as any).id === kobId) {
-        latest.log.unshift(`Quarrelsome Kobolds bicker and wound themselves for ${damage}.`);
-      } else {
-        latest.log.unshift(`Quarrelsome Kobolds lash out at ${liveTarget.name}, dealing ${damage}.`);
-      }
-      requestGameSync?.();
-    })();
+    }
   }
+  return targets;
+}
+
+function resolveQuarrelsomeKoboldStrike(g: Game, kobId: string, targetId?: string): void {
+  const liveKob = findUnitById(g, kobId);
+  if (!liveKob || liveKob.kind === 'Avatar') return;
+  const liveTarget = targetId && targetId !== kobId
+    ? (findUnitById(g, targetId) ?? liveKob)
+    : liveKob;
+  const damage = strikeDamagePlus(g, liveKob);
+  if (damage <= 0) return;
+  damageUnit(g, liveTarget, damage, { isDamage: true, sourceUnit: liveKob });
+  if ((liveTarget as any).id === kobId) {
+    g.log.unshift(`Quarrelsome Kobolds bicker and wound themselves for ${damage}.`);
+  } else {
+    g.log.unshift(`Quarrelsome Kobolds lash out at ${liveTarget.name}, dealing ${damage}.`);
+  }
+}
+
+function cpuQuarrelsomeKoboldTarget(g: Game, kob: Token, targets: QuarrelsomeKoboldTarget[]): Unit {
+  const enemies = targets
+    .map(entry => entry.unit)
+    .filter(unit => unit.id !== kob.id && unit.player !== kob.player);
+  if (enemies.length === 0) return kob;
+  const damage = Math.max(0, strikeDamagePlus(g, kob));
+  return enemies.slice().sort((a, b) => {
+    const aRemaining = unitThresholdHPPlus(g, a) - ((a as Token).damage ?? 0);
+    const bRemaining = unitThresholdHPPlus(g, b) - ((b as Token).damage ?? 0);
+    const aKill = damage >= aRemaining ? 1 : 0;
+    const bKill = damage >= bRemaining ? 1 : 0;
+    return bKill - aKill || aRemaining - bRemaining;
+  })[0];
+}
+
+function processQuarrelsomeKoboldsAtEndOfTurn(g: Game, pid: PlayerId): boolean {
+  const koboldIds = g.board.flat().flatMap(cell => cell.units)
+    .filter(u => u.kind !== 'Avatar' && u.player === pid && /^Quarrelsome Kobolds$/i.test(u.name ?? ''))
+    .map(unit => unit.id);
+  if (koboldIds.length === 0) return false;
+
+  if (isCpuPlayer(g, pid)) {
+    for (const koboldId of koboldIds) {
+      const live = findUnitById(g, koboldId);
+      if (!live || live.kind === 'Avatar') continue;
+      const targets = quarrelsomeKoboldTargets(g, live as Token);
+      const chosen = cpuQuarrelsomeKoboldTarget(g, live as Token, targets);
+      resolveQuarrelsomeKoboldStrike(g, koboldId, chosen.id);
+    }
+    return false;
+  }
+
+  const needsChoice = koboldIds.some((koboldId) => {
+    const live = findUnitById(g, koboldId);
+    return !!live && live.kind !== 'Avatar' && quarrelsomeKoboldTargets(g, live as Token).length > 1;
+  });
+  if (!needsChoice) {
+    for (const koboldId of koboldIds) resolveQuarrelsomeKoboldStrike(g, koboldId, koboldId);
+    return false;
+  }
+
+  const resolutionKey = `${pid}:${g.turnNumber}`;
+  const anyGame = g as any;
+  if (anyGame._quarrelsomeEndTurnPending === resolutionKey) return true;
+  anyGame._quarrelsomeEndTurnPending = resolutionKey;
+  void (async () => {
+    try {
+      for (const koboldId of koboldIds) {
+        const latest = getLatestGameState?.() ?? g;
+        const live = findUnitById(latest, koboldId);
+        if (!live || live.kind === 'Avatar') continue;
+        const targets = quarrelsomeKoboldTargets(latest, live as Token);
+        if (targets.length === 0) continue;
+        let selectedIndex = 0;
+        if (targets.length > 1) {
+          const selection = await uiSelectOneForPid<number>(pid, {
+            title: 'Quarrelsome Kobolds',
+            message: 'Choose who the Kobolds strike before the turn ends.',
+            options: targets.map((entry, idx) => ({ label: entry.label, value: idx })),
+            allowCancel: false,
+          });
+          if (selection != null && selection >= 0 && selection < targets.length) selectedIndex = selection;
+        }
+        resolveQuarrelsomeKoboldStrike(latest, koboldId, targets[selectedIndex]?.unit.id);
+      }
+      const latest = getLatestGameState?.() ?? g;
+      (latest as any)._quarrelsomeEndTurnResolved = resolutionKey;
+      delete (latest as any)._quarrelsomeEndTurnPending;
+      endTurn(latest);
+      requestGameSync?.();
+    } catch (error) {
+      const latest = getLatestGameState?.() ?? g;
+      delete (latest as any)._quarrelsomeEndTurnPending;
+      latest.log.unshift('Quarrelsome Kobolds could not finish their end-of-turn strike.');
+      requestGameSync?.();
+      console.error('Quarrelsome Kobolds end-of-turn resolution failed', error);
+    }
+  })();
+  return true;
 }
 
 function processSeraphimAtEndOfTurn(g: Game, pid: PlayerId): void {
@@ -33014,8 +35047,9 @@ function processSlyFoxAtEndOfTurn(g: Game, pid: PlayerId): void {
       if (!/^Sly Fox$/i.test(unit.name ?? '')) continue;
       if (unitIsSilenced(g, unit)) continue;
       if (!canGainStealth(unit)) continue;
-      (unit as Token).stealth = true;
-      g.log.unshift('Sly Fox slips into Stealth at end of turn.');
+      if (grantUnitStealth(g, unit)) {
+        g.log.unshift('Sly Fox slips into Stealth at end of turn.');
+      }
     }
   }
 }
@@ -33245,9 +35279,31 @@ function endTurn(g: Game) {
     return;
   }
   const currentPid = g.turn
+  if (g.firstTurnSiteLock?.[currentPid]) {
+    const start = avatarStartingTile(g, currentPid);
+    const openingSite = inside(g, start.x, start.y) ? cellOf(g, start.x, start.y).site : null;
+    if (openingSite && !openingSite.rubble && openingSite.controller === currentPid) {
+      g.firstTurnSiteLock[currentPid] = false;
+    } else if (
+      !isMagicianAvatar(g.avatars[currentPid]) &&
+      (g.handAtlas[currentPid] ?? []).some(card => card.kind === 'Site')
+    ) {
+      g.log.unshift(
+        `P${currentPid} must play a site at their Avatar's starting location before ending the turn.`,
+      );
+      return;
+    }
+  }
   const adventurePersistentWounds = Boolean((g as any)?._adventure?.enabled);
   if ((g as any)._pendingMoveMode?.pid === currentPid) delete (g as any)._pendingMoveMode;
   g.phase = 'End'
+  const quarrelsomeResolutionKey = `${currentPid}:${g.turnNumber}`;
+  if ((g as any)._quarrelsomeEndTurnPending === quarrelsomeResolutionKey) return;
+  if ((g as any)._quarrelsomeEndTurnResolved !== quarrelsomeResolutionKey) {
+    if (processQuarrelsomeKoboldsAtEndOfTurn(g, currentPid)) return;
+    (g as any)._quarrelsomeEndTurnResolved = quarrelsomeResolutionKey;
+  }
+  if (processFallingStarAtEndOfTurn(g, currentPid)) return;
   for (let y = 0; y < g.height; y++) for (let x = 0; x < g.width; x++) {
     const cell = cellOf(g, x, y)
     for (const u of cell.units) {
@@ -33307,7 +35363,6 @@ function endTurn(g: Game) {
 
   processWarpSpasmAtEndOfTurn(g, currentPid)
   processThunderstormsAtEndOfTurn(g, currentPid)
-  processFallingStarAtEndOfTurn(g, currentPid)
   processWildfiresAtEndOfTurn(g)
   processPendulumOfPerilAtEndOfTurn(g, currentPid)
   processBelfryAtEndOfTurn(g, currentPid)
@@ -33346,7 +35401,6 @@ function endTurn(g: Game) {
   processInfernalLegionAtEndOfTurn(g, currentPid)
   processPanoramaManticoreAtEndOfTurn(g, currentPid)
   processLilithAtEndOfTurn(g, currentPid)
-  processQuarrelsomeKoboldsAtEndOfTurn(g, currentPid)
   processSilverValkyriesAtEndOfTurn(g, currentPid)
   processSeraphimAtEndOfTurn(g, currentPid)
   processMalakhimAtEndOfTurn(g, currentPid)
@@ -33381,6 +35435,10 @@ function endTurn(g: Game) {
   resetManaTrackingFor(g, currentPid);
   g.mana[currentPid] = 0
   g.turnNumber += 1
+  delete (g as any)._quarrelsomeEndTurnResolved;
+  delete (g as any)._quarrelsomeEndTurnPending;
+  delete (g as any)._fallingStarEndTurnResolved;
+  delete (g as any)._fallingStarEndTurnPending;
   {
     const blocks = (g as any)._peaceOfferingBlocks as PeaceOfferingBlock[] | undefined;
     if (blocks) {
@@ -33490,7 +35548,7 @@ function clearPendingHandBoardActionForPlayer(
 
 function setPendingUnitBoardAction(
   g: Game,
-  pending: { pid: PlayerId; cardId: string; region?: Region; source?: 'hand' | 'cemetery' },
+  pending: PendingUnitPlayState,
 ): void {
   clearPendingHandBoardActionForPlayer(g, pending.pid);
   (g as any)._pendingUnitMode = pending;
@@ -33508,6 +35566,31 @@ function drawSiteInstead(g: Game, pid: PlayerId) {
     return;
   }
   draw(g, pid, 'atlas', 1); delete (g as any)._pendingSiteMode
+}
+
+function avatarStartingTile(g: Game, pid: PlayerId): { x: number; y: number } {
+  const avatar = g.avatars[pid] as Avatar & { _startX?: number; _startY?: number };
+  const startX = Number(avatar?._startX);
+  const startY = Number(avatar?._startY);
+  return {
+    x: Number.isFinite(startX) ? startX : avatar.x,
+    y: Number.isFinite(startY) ? startY : avatar.y,
+  };
+}
+
+function fulfillOpeningSiteRequirementAt(
+  g: Game,
+  pid: PlayerId,
+  x: number,
+  y: number,
+): boolean {
+  if (!g.firstTurnSiteLock?.[pid]) return false;
+  const start = avatarStartingTile(g, pid);
+  if (x !== start.x || y !== start.y) return false;
+  const site = inside(g, x, y) ? cellOf(g, x, y).site : null;
+  if (!site || site.rubble || site.controller !== pid) return false;
+  g.firstTurnSiteLock[pid] = false;
+  return true;
 }
 
 function isEliteOrUniqueSite(site: Site): boolean {
@@ -33543,8 +35626,8 @@ function legalSitePlacement(g: Game, pid: PlayerId, x: number, y: number) {
     return true
   }
 
-  const avatar = g.avatars[pid];
-  const isAvatarTile = avatar.x === x && avatar.y === y;
+  const avatarStart = avatarStartingTile(g, pid);
+  const isAvatarTile = avatarStart.x === x && avatarStart.y === y;
   g.firstTurnSiteLock ??= { 1: false, 2: false } as Record<PlayerId, boolean>;
   const firstTurnLock = !!g.firstTurnSiteLock[pid];
   const isCorner = (x === 0 || x === g.width - 1) && (y === 0 || y === g.height - 1)
@@ -33699,27 +35782,206 @@ function isDesertName(name: string): boolean {
   return /desert|sands/i.test(name);
 }
 
-function conjureBrokenItem(g: Game, pid: PlayerId, x: number, y: number) {
-  const choice = pickRandomIndex(g, 2, { context: 'Broken Item', controllerPid: pid });
-  const names = choice === 0 ? 'Broken Weapon' : 'Broken Armor';
+type CemeteryArtifactChoice = {
+  cemeteryOwner: PlayerId;
+  card: Extract<Card, { kind: 'ArtifactCard' }>;
+};
+
+function accessibleCemeteryArtifacts(
+  g: Game,
+  actorPid: PlayerId,
+  predicate: (card: Extract<Card, { kind: 'ArtifactCard' }>) => boolean,
+): CemeteryArtifactChoice[] {
+  const choices: CemeteryArtifactChoice[] = [];
+  for (const cemeteryOwner of [actorPid, opposingPlayer(actorPid)] as PlayerId[]) {
+    if (cemeteryAccessBlocked(g, cemeteryOwner, actorPid)) continue;
+    for (const card of g.cemetery[cemeteryOwner] ?? []) {
+      if (card.kind === 'ArtifactCard' && predicate(card)) {
+        choices.push({ cemeteryOwner, card });
+      }
+    }
+  }
+  return choices;
+}
+
+export function restoreArtifactFromCemetery(
+  g: Game,
+  actorPid: PlayerId,
+  cemeteryOwner: PlayerId,
+  cardId: string,
+  x: number,
+  y: number,
+): Artifact | null {
+  if (!inside(g, x, y) || cemeteryAccessBlocked(g, cemeteryOwner, actorPid)) return null;
+  const cemetery = g.cemetery[cemeteryOwner] ?? [];
+  const cardIndex = cemetery.findIndex(card => card.id === cardId && card.kind === 'ArtifactCard');
+  if (cardIndex < 0) return null;
+  const card = cemetery[cardIndex];
+  if (card.kind !== 'ArtifactCard') return null;
+
+  cemetery.splice(cardIndex, 1);
   const art: Artifact = {
     id: uid(),
     kind: 'Artifact',
-    name: names,
-    player: null,
-    owner: pid,
+    name: card.name,
+    player: artifactCardActsAsMonument(card) ? actorPid : null,
+    owner: actorPid,
     x, y, region: 'surface',
     carriedBy: null,
-    isMonument: false,
-    image: undefined,
-    subTypes: names.includes('Weapon') ? ['Weapon'] : ['Armor'],
-    cost: 0,
+    isMonument: artifactCardActsAsMonument(card),
+    isAutomaton: !!card.isAutomaton || (card.subTypes ?? []).some(subtype => /automaton/i.test(subtype)),
+    image: card.image,
+    subTypes: card.subTypes ? [...card.subTypes] : undefined,
+    cost: card.cost ?? 0,
   };
-  markArtifactEnteredTurn(g, art);
+  (art as any)._srcCard = card;
+  (art as any)._cardOwnerPid = cemeteryOwner;
+  art.isMonument = artifactActsAsMonument(art);
   g.artifacts.push(art);
   const cell = cellOf(g, x, y);
   if (!cell.artifacts.some(a => a.id === art.id)) cell.artifacts.push(art);
-  g.log.unshift(`Battlefield — conjured ${names} here.`);
+  syncCarryableArtifactController(g, art);
+  handleArtifactRegionChange(g, art);
+  onArtifactConjured(g, art);
+  return art;
+}
+
+function unitCardPreview(
+  pid: PlayerId,
+  card: Extract<Card, { kind: 'Unit' }>,
+  x: number,
+  y: number,
+  region: Region,
+): Token {
+  const token: Token = {
+    id: `preview-${card.id}`,
+    kind: 'Token',
+    name: card.name,
+    element: card.element,
+    player: pid,
+    x,
+    y,
+    region,
+    tapped: false,
+    power: card.power,
+    atk: card.atk,
+    def: card.def,
+    airborne: card.airborne,
+    burrowing: card.burrowing,
+    submerge: card.submerge,
+    voidwalk: card.voidwalk,
+    movementPlus: card.movementPlus,
+    immobile: card.immobile,
+    ranged: card.ranged,
+    stealth: card.stealth,
+    lethal: card.lethal,
+    spellcaster: card.spellcaster,
+    deathriteText: card.deathriteText,
+    damage: 0,
+    carrying: [],
+    summonedThisTurn: !card.charge,
+    ...(card.size2x2 ? { size2x2: true } : {}),
+    image: card.image,
+    subTypes: card.subTypes ? [...card.subTypes] : undefined,
+    provides: card.provides ? [...card.provides] : undefined,
+    providesGeneric: card.providesGeneric,
+  };
+  (token as any)._srcCard = card;
+  (token as any)._ownerPid = pid;
+  return token;
+}
+
+function canRestoreMinionAt(
+  g: Game,
+  pid: PlayerId,
+  card: Extract<Card, { kind: 'Unit' }>,
+  x: number,
+  y: number,
+  region: Region,
+): boolean {
+  if (!inside(g, x, y)) return false;
+  const preview = unitCardPreview(pid, card, x, y, region);
+  return regionAllowedForUnit(g, preview, region, cellOf(g, x, y), x, y);
+}
+
+export function restoreMinionFromCemetery(
+  g: Game,
+  ownerPid: PlayerId,
+  cardId: string,
+  x: number,
+  y: number,
+  region: Region = 'surface',
+): Token | null {
+  const cemetery = g.cemetery[ownerPid] ?? [];
+  const cardIndex = cemetery.findIndex(card => card.id === cardId && card.kind === 'Unit');
+  if (cardIndex < 0) return null;
+  const card = cemetery[cardIndex];
+  if (card.kind !== 'Unit' || !canRestoreMinionAt(g, ownerPid, card, x, y, region)) return null;
+
+  cemetery.splice(cardIndex, 1);
+  const summoned = summonUnitCardAt(
+    g,
+    ownerPid,
+    card,
+    x,
+    y,
+    region,
+    { bypassPlacement: true, summonSource: 'cemetery' },
+  );
+  if (!summoned) {
+    cemetery.splice(cardIndex, 0, card);
+    return null;
+  }
+  return summoned;
+}
+
+function restoreBrokenArtifactForGenesis(
+  g: Game,
+  pid: PlayerId,
+  x: number,
+  y: number,
+  sourceName: 'Battlefield' | 'Scavenging Fiend',
+  predicate: (card: Extract<Card, { kind: 'ArtifactCard' }>) => boolean,
+): void {
+  void (async () => {
+    const choices = accessibleCemeteryArtifacts(g, pid, predicate);
+    if (choices.length === 0) {
+      g.log.unshift(`${sourceName} finds no eligible broken artifact in an accessible cemetery.`);
+      requestGameSync?.();
+      return;
+    }
+    const selected = await uiSelectOneForPid<CemeteryArtifactChoice>(pid, {
+      title: sourceName,
+      message: sourceName === 'Battlefield'
+        ? 'Choose a broken Weapon or Armor to conjure here.'
+        : 'Choose a broken artifact to conjure here.',
+      options: choices.map(choice => ({
+        label: `${choice.card.name} — P${choice.cemeteryOwner} cemetery`,
+        value: choice,
+      })),
+      allowCancel: true,
+      cancelLabel: 'Decline',
+    });
+    if (!selected) {
+      g.log.unshift(`${sourceName} — declined.`);
+      requestGameSync?.();
+      return;
+    }
+    const restored = restoreArtifactFromCemetery(
+      g,
+      pid,
+      selected.cemeteryOwner,
+      selected.card.id,
+      x,
+      y,
+    );
+    if (restored) {
+      g.log.unshift(`${sourceName} conjures ${restored.name} from P${selected.cemeteryOwner}'s cemetery.`);
+    } else {
+      g.log.unshift(`${sourceName} — the chosen artifact is no longer available.`);
+    }
+    requestGameSync?.();
+  })();
 }
 
 function configureSiteOnPlacement(site: Site) {
@@ -34158,14 +36420,14 @@ function applyRasputinBonusFromSnapshot(
   refreshUnitArtifactPassives(g, token);
 }
 
-type MorganaSpellCard = Extract<Card, { kind: 'Spell' }>;
+type MorganaSpellCard = SpellbookSpellCard;
 
 function getMorganaHand(token: Token): MorganaSpellCard[] | undefined {
   const hand = (token as any)._morganaHand as MorganaSpellCard[] | undefined;
   return Array.isArray(hand) ? hand : undefined;
 }
 
-type AlgorSpellCard = Extract<Card, { kind: 'Spell' }>;
+type AlgorSpellCard = SpellbookSpellCard;
 
 function getAlgorHand(artifact: Artifact): AlgorSpellCard[] | undefined {
   const hand = (artifact as any)._algorHand as AlgorSpellCard[] | undefined;
@@ -34201,7 +36463,7 @@ function createMorganaPrivateHand(g: Game, pid: PlayerId, token: Token): void {
   for (let i = 0; i < 3; i++) {
     const card = drawSpellbookCardToStaging(g, drawPid);
     if (!card) break;
-    if (card.kind !== 'Spell') {
+    if (!isSpellbookSpellCard(card)) {
       sendToCemetery(g, drawPid, structuredClone(card));
     } else {
       hand.push(card as MorganaSpellCard);
@@ -34224,18 +36486,9 @@ function addSpellToAlgorHand(g: Game, pid: PlayerId, artifact: Artifact): void {
     g.log.unshift(`${label} seeks a spell but finds none.`);
     return;
   }
-  let drawn: AlgorSpellCard | null = null;
-  const edenActive = gardenOfEdenActive(g);
-  while (deck.length > 0 && !drawn) {
-    const card = drawSpellbookCardToStaging(g, pid);
-    if (!card) break;
-    if (card.kind === 'Spell') {
-      drawn = card as AlgorSpellCard;
-      break;
-    }
-    sendToCemetery(g, pid, structuredClone(card));
-    if (edenActive) break;
-  }
+  const card = drawSpellbookCardToStaging(g, pid);
+  const drawn = isSpellbookSpellCard(card) ? card as AlgorSpellCard : null;
+  if (card && !drawn) sendToCemetery(g, pid, structuredClone(card));
   const hand = getAlgorHand(artifact) ?? [];
   (artifact as any)._algorHand = hand;
   if (drawn) {
@@ -34295,8 +36548,8 @@ function locateMorganaSpellCard(
   return { token: data.token, hand: data.hand, index };
 }
 
-type UnitSideHandSource = 'morgana' | 'bound';
-type UnitSideHand = {
+export type UnitSideHandSource = 'morgana' | 'algor' | 'bound';
+export type UnitSideHand = {
   key: string;
   source: UnitSideHandSource;
   unitId: string;
@@ -34304,12 +36557,11 @@ type UnitSideHand = {
   cards: MorganaSpellCard[];
 };
 
-function collectUnitSideHands(g: Game, pid: PlayerId): UnitSideHand[] {
+export function collectUnitSideHands(g: Game, pid: PlayerId): UnitSideHand[] {
   const units = g.board
     .flat()
     .flatMap((cell) => cell.units)
     .filter((u): u is Token => u.kind !== 'Avatar' && u.player === pid);
-  if (units.length === 0) return [];
 
   const boundSpellsByUnit = new Map<string, MorganaSpellCard[]>();
   const spellHand = g.handSpells[pid] ?? [];
@@ -34349,12 +36601,43 @@ function collectUnitSideHands(g: Game, pid: PlayerId): UnitSideHand[] {
     }
   }
 
+  for (const artifact of g.artifacts) {
+    if (!/Omphalos$/i.test(artifact.name ?? '')) continue;
+    const controller = (artifact.owner as PlayerId | null | undefined) ?? artifact.player ?? null;
+    if (controller !== pid) continue;
+    const stored = getAlgorHand(artifact);
+    if (!stored || stored.length === 0) continue;
+    out.push({
+      key: `algor:${artifact.id}`,
+      source: 'algor',
+      unitId: artifact.id,
+      unitName: artifact.name ?? 'Omphalos',
+      cards: [...stored],
+    });
+  }
+
   return out;
 }
 
 function findAlgorArtifactById(g: Game, artifactId: string): Artifact | null {
   const art = g.artifacts.find(a => a.id === artifactId);
   return art ?? null;
+}
+
+function omphalosCanCastCard(artifact: Artifact, card: SpellbookSpellCard): boolean {
+  if (!('element' in card) || !card.element) return true;
+  const name = artifact.name ?? '';
+  const allowed: Elem[] =
+    /^Algor Omphalos$/i.test(name)
+      ? ['Earth', 'Water']
+      : /^Char Omphalos$/i.test(name)
+        ? ['Air', 'Fire']
+        : /^Dank Omphalos$/i.test(name)
+          ? ['Air', 'Water']
+          : /^Torrid Omphalos$/i.test(name)
+            ? ['Earth', 'Fire']
+            : [];
+  return allowed.length === 0 || allowed.includes(card.element);
 }
 
 function spawnSkeletonAt(g: Game, pid: PlayerId, x: number, y: number, region: Region): void {
@@ -34950,7 +37233,7 @@ function triggerSaintwealdGenesisDeathrite(
     const opponent = ownerPid === 1 ? 2 : 1;
     const oppAv = g.avatars[opponent];
     if (oppAv) {
-      applyAvatarDamage(g, oppAv, 3, { sourceUnit: token, sourceElement: src.element ?? 'Water', isDamage: true });
+      applyAvatarLifeLoss(g, oppAv, 3);
       g.log.unshift(`Maiden, Mother, Crone — Deathrite: Player ${opponent} loses 3 life.`);
     }
   }
@@ -35172,7 +37455,7 @@ function triggerSaintwealdGenesisDeathrite(
     for (const pidLoss of [1, 2] as PlayerId[]) {
       const amount = loss[pidLoss] ?? 0;
       if (amount > 0) {
-        applyAvatarDamage(g, g.avatars[pidLoss], amount, { redirected: true, sourceElement: 'Air' });
+        applyAvatarLifeLoss(g, g.avatars[pidLoss], amount);
         g.log.unshift(`Bladderblimp bursts — Player ${pidLoss} loses ${amount} life for nearby holdings.`);
       }
     }
@@ -35341,11 +37624,49 @@ function triggerSaintwealdGenesisDeathrite(
   }
 }
 
+export function applyMockCourtSummonTax(
+  g: Game,
+  pid: PlayerId,
+  token: Token,
+  card: Extract<Card, { kind: 'Unit' }>,
+): boolean {
+  const source = String((token as any)._summonSource ?? '').toLowerCase();
+  const taxWasIncludedInCastCost =
+    (token as any)._mockCourtTaxPaid === true ||
+    source === 'hand' ||
+    source === 'cemetery' ||
+    source === 'morgana' ||
+    source === 'algor';
+  if (taxWasIncludedInCastCost) return true;
+
+  const template = getCardTemplateByName(card.name);
+  const rarity = String((card as any).rarity ?? (template as any)?.rarity ?? '').toLowerCase();
+  if (rarity !== 'ordinary') return true;
+  const tax = countActiveCourtSites(g, /^Mock Court$/i);
+  if (tax <= 0) return true;
+
+  if ((g.mana[pid] ?? 0) < tax) {
+    for (const row of g.board) for (const cell of row) {
+      cell.units = cell.units.filter((unit) => unit.id !== token.id);
+    }
+    g.log.unshift(`Mock Court prevents ${token.name} from being summoned — P${pid} cannot pay (${tax}).`);
+    return false;
+  }
+
+  spendMana(g, pid, tax, { reason: 'Mock Court summon tax' });
+  (token as any)._mockCourtTaxPaid = true;
+  g.log.unshift(`Mock Court charges (${tax}) to summon ${token.name}.`);
+  return true;
+}
+
 function handleUnitSummoned(g: Game, pid: PlayerId, token: Token, card: Extract<Card, { kind: 'Unit' }>) {
   try {
+    if (!applyMockCourtSummonTax(g, pid, token, card)) return;
     if ((token as any)._ownerPid == null) (token as any)._ownerPid = pid;
     const baseWard = wardCount(card as any);
     if (baseWard > 0 && wardCount(token) <= 0) (token as any)._ward = baseWard;
+    applyFlippedDruidEntryDamage(g, token, token.x, token.y);
+    if (!findUnitOnBoardById(g, token.id)) return;
     if (!/^Order of the White Wing$/i.test(card.name ?? '') && (token as any)._summonSource !== 'hand') {
       const region = ((token as any).region ?? 'surface') as Region;
       const tx = token.x;
@@ -35484,8 +37805,9 @@ function handleUnitSummoned(g: Game, pid: PlayerId, token: Token, card: Extract<
         site.controller !== pid &&
         !siteAbilitiesSuppressedAt(g, token.x, token.y, site)
       ) {
-        if (!token.stealth) token.stealth = true;
-        g.log.unshift(`City of Traitors cloaks ${token.name} in Stealth.`);
+        if (grantUnitStealth(g, token)) {
+          g.log.unshift(`City of Traitors cloaks ${token.name} in Stealth.`);
+        }
       }
     }
     if (token.region === 'surface' && Number.isFinite(token.x) && Number.isFinite(token.y)) {
@@ -36678,7 +39000,7 @@ function handleUnitSummoned(g: Game, pid: PlayerId, token: Token, card: Extract<
     if (/^Greater Blood Demon$/i.test(card.name ?? '')) {
       const av = g.avatars[pid];
       if (av) {
-        applyAvatarDamage(g, av, 4, { sourceUnit: token, sourceElement: card.element ?? 'Fire', isDamage: true });
+        applyAvatarLifeLoss(g, av, 4);
         g.log.unshift('Greater Blood Demon demands 4 life on summoning.');
       }
     }
@@ -36975,19 +39297,19 @@ function handleUnitSummoned(g: Game, pid: PlayerId, token: Token, card: Extract<
             id: uid(),
             kind: 'Artifact',
             name: artCard.name,
-            player: artCard.isMonument ? pid : null,
+            player: artifactCardActsAsMonument(artCard) ? pid : null,
             owner: pid,
             x: ux,
             y: uy,
             region: 'surface',
             carriedBy: null,
-            isMonument: !!artCard.isMonument,
+            isMonument: artifactCardActsAsMonument(artCard),
             image: artCard.image,
             subTypes: artCard.subTypes ? [...artCard.subTypes] : undefined,
             cost: artCard.cost ?? 0,
           };
           (art as any)._srcCard = artCard;
-          if (artifactHasSubtype(art, 'Monument')) art.isMonument = true;
+          art.isMonument = artifactActsAsMonument(art);
           g.artifacts.push(art);
           if (!here.artifacts.some(a => a.id === art.id)) here.artifacts.push(art);
           syncCarryableArtifactController(g, art);
@@ -37512,8 +39834,9 @@ function handleUnitSummoned(g: Game, pid: PlayerId, token: Token, card: Extract<
             }
             target = allies[idx];
           }
-          (target as Token).stealth = true;
-          g.log.unshift(`Swindler Troupe cloaks ${target.name} in Stealth.`);
+          if (grantUnitStealth(g, target)) {
+            g.log.unshift(`Swindler Troupe cloaks ${target.name} in Stealth.`);
+          }
           requestGameSync?.();
         })();
       }
@@ -37584,7 +39907,7 @@ function handleUnitSummoned(g: Game, pid: PlayerId, token: Token, card: Extract<
     }
 
     if (/^Sisters of Avalon$/i.test(card.name ?? '')) {
-      const spells = g.handSpells[pid].filter(c => c.kind === 'Spell') as Extract<Card, { kind: 'Spell' }>[];
+      const spells = g.handSpells[pid].filter(isSpellbookSpellCard);
       if (spells.length === 0) {
         g.log.unshift('Sisters of Avalon — no spell in hand to discard.');
       } else {
@@ -37602,7 +39925,7 @@ function handleUnitSummoned(g: Game, pid: PlayerId, token: Token, card: Extract<
           const hand = g.handSpells[pid];
           const hIdx = hand.findIndex(c => c.id === pick.id);
           if (hIdx >= 0) {
-            const [removed] = hand.splice(hIdx, 1) as Extract<Card, { kind: 'Spell' }>[];
+            const [removed] = hand.splice(hIdx, 1) as Card[];
             sendToCemetery(g, pid, structuredClone(removed));
             g.log.unshift(`Sisters of Avalon discard ${removed.name}.`);
           }
@@ -38204,9 +40527,9 @@ function handleUnitSummoned(g: Game, pid: PlayerId, token: Token, card: Extract<
           });
           if (!want) return;
 
-          let choice: Token | null = null;
+          let choiceId: string | null = null;
           if (sacrifices.length === 1) {
-            choice = sacrifices[0];
+            choiceId = String((sacrifices[0] as any).id ?? '');
           } else {
             const idx = await uiSelectOne<number>({
               title: 'Cauldron Crones — Choose Sacrifice',
@@ -38218,19 +40541,41 @@ function handleUnitSummoned(g: Game, pid: PlayerId, token: Token, card: Extract<
               allowCancel: true,
               cancelLabel: 'Cancel',
             });
-            if (idx != null) choice = sacrifices[idx];
+            if (idx != null) choiceId = String((sacrifices[idx] as any).id ?? '');
           }
 
-          if (!choice) {
-            g.log.unshift('Cauldron Crones refuse to sacrifice anyone.');
+          if (!choiceId) {
+            const state = latestStateOr(g);
+            state.log.unshift('Cauldron Crones refuse to sacrifice anyone.');
             requestGameSync?.();
             return;
           }
 
-          const lethal = unitThresholdHPPlus(g, choice);
-          damageUnit(g, choice, lethal, { sourceUnit: crone });
-          draw(g, pid, 'spells', 1);
-          g.log.unshift('Cauldron Crones cackle over the sacrifice and draw a spell.');
+          const state = latestStateOr(g);
+          const liveCrone = findLiveTokenById(state, croneId);
+          const liveChoice = findLiveTokenById(state, choiceId);
+          if (!liveCrone) {
+            state.log.unshift('Cauldron Crones vanish before the ritual can begin.');
+            requestGameSync?.();
+            return;
+          }
+          if (
+            !liveChoice ||
+            liveChoice.player !== pid ||
+            liveChoice.id === liveCrone.id ||
+            (liveChoice as any).x !== (liveCrone as any).x ||
+            (liveChoice as any).y !== (liveCrone as any).y ||
+            ((liveChoice as any).region ?? 'surface') !== ((liveCrone as any).region ?? 'surface')
+          ) {
+            state.log.unshift('Cauldron Crones lose their chosen sacrifice.');
+            requestGameSync?.();
+            return;
+          }
+
+          const lethal = unitThresholdHPPlus(state, liveChoice);
+          damageUnit(state, liveChoice, lethal, { sourceUnit: liveCrone });
+          draw(state, pid, 'spells', 1);
+          state.log.unshift('Cauldron Crones cackle over the sacrifice and draw a spell.');
           requestGameSync?.();
         })();
       }
@@ -38953,8 +41298,14 @@ function handleUnitSummoned(g: Game, pid: PlayerId, token: Token, card: Extract<
     }
 
     if (/^Scavenging Fiend$/i.test(card.name ?? '')) {
-      conjureBrokenItem(g, pid, token.x, token.y);
-      g.log.unshift('Scavenging Fiend digs up a broken artifact.');
+      restoreBrokenArtifactForGenesis(
+        g,
+        pid,
+        token.x,
+        token.y,
+        'Scavenging Fiend',
+        () => true,
+      );
     }
 
     if (/^East-West Dragon$/i.test(card.name)) {
@@ -39312,14 +41663,77 @@ function acidRainSilencesHere(g: Game, x: number, y: number): boolean {
   return g.auras.some(a => a.effect?.silenceSitesArtifacts && auraCoversTile(g, a, x, y));
 }
 
-function siteAbilitiesSuppressedAt(g: Game, x: number, y: number, site?: Site | null): boolean {
+type OverflowingCourtSuppression = {
+  sourceSiteId: string;
+  controller: PlayerId;
+  expiresTurnNumber: number;
+};
+
+const hasCourtWord = (name?: string | null): boolean => /\bCourt\b/i.test(name ?? '');
+
+function overflowingCourtDisablesSite(g: Game, site: Site): boolean {
+  if (!hasCourtWord(site.name)) return false;
+  const effects = ((g as any)._overflowingCourtSuppressions ?? []) as OverflowingCourtSuppression[];
+  if (effects.length === 0) return false;
+  const currentTurn = g.turnNumber ?? 0;
+  const active = effects.filter((effect) => effect && effect.expiresTurnNumber > currentTurn);
+  if (active.length !== effects.length) {
+    if (active.length > 0) (g as any)._overflowingCourtSuppressions = active;
+    else delete (g as any)._overflowingCourtSuppressions;
+  }
+  return active.some((effect) => effect.sourceSiteId !== site.id);
+}
+
+const SITE_ABILITY_THRESHOLD_SYMBOLS: Record<string, Elem> = {
+  A: 'Air',
+  E: 'Earth',
+  F: 'Fire',
+  W: 'Water',
+};
+
+export function printedSiteAbilityThreshold(site: Site): Threshold {
+  const source = (site as any)._srcCard as Card | undefined;
+  const template = getCardTemplateByName(site.name);
+  const rulesText = String(site.text ?? source?.text ?? template?.text ?? '').trim();
+  const prefix = rulesText.match(/^((?:\s*\([AEFW]\))+)/i)?.[1] ?? '';
+  const required: Threshold = {};
+  for (const match of prefix.matchAll(/\(([AEFW])\)/gi)) {
+    const element = SITE_ABILITY_THRESHOLD_SYMBOLS[match[1].toUpperCase()];
+    if (element) required[element] = (required[element] ?? 0) + 1;
+  }
+  return required;
+}
+
+function sitePrintedAbilityThresholdMet(g: Game, site: Site): boolean {
+  const required = printedSiteAbilityThreshold(site);
+  if (Object.keys(required).length === 0) return true;
+  const controller = site.controller as PlayerId | null;
+  if (controller == null) return false;
+  return hasThreshold(threshold(g, controller), required);
+}
+
+export function siteAbilitiesSuppressedAt(g: Game, x: number, y: number, site?: Site | null): boolean {
   const target = site ?? cellOf(g, x, y).site;
   if (!target || target.rubble) return false;
+  if (!sitePrintedAbilityThresholdMet(g, target)) return true;
+  if (overflowingCourtDisablesSite(g, target)) return true;
   if (SMOKESTACKS_REGEX.test(target.name ?? '')) return false;
   if (acidRainSilencesHere(g, x, y)) return true;
   if (smokestacksSuppressesHere(g, x, y)) return true;
   if (leadworksSilencesHere(g, x, y)) return true;
   return fieldsOfPhyxisSilencesHere(g, x, y);
+}
+
+function countActiveCourtSites(g: Game, name: RegExp): number {
+  let count = 0;
+  for (let y = 0; y < g.height; y++) for (let x = 0; x < g.width; x++) {
+    const site = cellOf(g, x, y).site;
+    if (!site || site.rubble || !name.test(site.name ?? '')) continue;
+    name.lastIndex = 0;
+    if (siteAbilitiesSuppressedAt(g, x, y, site)) continue;
+    count += 1;
+  }
+  return count;
 }
 
 const isActiveWaterSite = (g: Game, x: number, y: number): boolean => {
@@ -39727,7 +42141,7 @@ function processXeraphineKonrulAtEndOfTurn(g: Game, pid: PlayerId): void {
   void runSelection();
 }
 
-function processOmphalosAtEndOfTurn(g: Game, pid: PlayerId): void {
+export function processOmphalosAtEndOfTurn(g: Game, pid: PlayerId): void {
   const omphalos = g.artifacts.filter(
     (a) =>
       /Omphalos$/i.test(a.name ?? '') &&
@@ -40221,11 +42635,12 @@ function placeSite(g: Game, pid: PlayerId, x: number, y: number) {
   const siteController = heirloomTarget?.controller ?? pid;
   const site: Site = {
     id: uid(), type: 'Site', name: card.name, controller: siteController, elements: siteElements, isWater: siteElements.includes('Water'),
-    rubble: false, floodedByPid: null, justPlaced: true, image: card.image
+    rubble: false, floodedByPid: null, justPlaced: true, image: card.image, text: card.text
   }
   ;(site as any)._ownerPid = (card as any)._ownerPid ?? pid;
   ;(site as any)._srcCard = card;
   ;(site as any)._siteGenesis = card.siteGenesis;
+  ;(site as any)._pos = { x, y };
   if (/^Postern Gate$/i.test(site.name ?? '')) {
     const opponent = pid === 1 ? 2 : 1;
     site.controller = opponent;
@@ -40257,9 +42672,8 @@ function placeSite(g: Game, pid: PlayerId, x: number, y: number) {
   if (isHeirloomLost && heirloomTarget && site.controller != null && site.controller !== pid) {
     g.log.unshift(`Heirloom Lost replaces ${heirloomTarget.name} under Player ${site.controller}'s control.`);
   }
-  const wasFirstTurnSiteLock = !!g.firstTurnSiteLock?.[pid];
-  if (wasFirstTurnSiteLock) g.firstTurnSiteLock[pid] = false;
-  maybeSummonDruidTawnyOnFirstSite(g, pid, x, y, wasFirstTurnSiteLock);
+  const fulfilledOpeningSite = fulfillOpeningSiteRequirementAt(g, pid, x, y);
+  maybeSummonDruidTawnyOnFirstSite(g, pid, x, y, fulfilledOpeningSite);
 
   villageFootSoldierGenesis(g, pid, x, y, site.name)
 
@@ -40278,7 +42692,7 @@ function placeSite(g: Game, pid: PlayerId, x: number, y: number) {
   triggerBoneRabbleOnSitePlay(g, pid, x, y, site)
   triggerBoulevardOfBonesOnSitePlay(g, x, y)
 
-  runSiteGenesis(g, pid, x, y, card)
+  runPlacedSiteGenesis(g, pid, x, y, card)
   handleCardPlayed(g, pid, card)
   raiseGeomancerRubbleIfNeeded(g, site)
 
@@ -40294,27 +42708,30 @@ function placeSite(g: Game, pid: PlayerId, x: number, y: number) {
       g.log.unshift('The Apex of Babel — no allied Base of Babel directly below; effect does not trigger.');
     } else {
       draw(g, pid, 'spells', 1);
-      const spells = g.handSpells[pid]?.filter(c => c.kind === 'Spell') ?? [];
-      if (spells.length > 0) {
+      const freeCastCards = g.handSpells[pid]?.filter(
+        (c): c is Extract<Card, { kind: 'Spell' | 'AuraCard' | 'ArtifactCard' }> =>
+          c.kind === 'Spell' || c.kind === 'AuraCard' || c.kind === 'ArtifactCard'
+      ) ?? [];
+      if (freeCastCards.length > 0) {
         void (async () => {
           const idx = await uiSelectOne<number>({
             title: 'The Apex of Babel',
-            message: 'Cast a spell for free?',
-            options: spells.map((c, i) => ({ label: `${c.name} (Cost ${c.cost ?? 0})`, value: i })),
+            message: 'Cast a spellbook card for free?',
+            options: freeCastCards.map((c, i) => ({ label: `${c.name} (Cost ${c.cost ?? 0})`, value: i })),
             allowCancel: true,
             cancelLabel: 'Skip',
           });
-          if (idx == null || idx < 0 || idx >= spells.length) {
+          if (idx == null || idx < 0 || idx >= freeCastCards.length) {
             g.log.unshift('The Apex of Babel — free cast declined.');
             requestGameSync?.();
             return;
           }
           (g as any)._freeSpellCast = { pid, turn: g.turnNumber, used: false };
-          await beginCastFromHand(g, pid, spells[idx].id);
+          await beginCastFromHand(g, pid, freeCastCards[idx].id);
           requestGameSync?.();
         })();
       } else {
-        g.log.unshift('The Apex of Babel — no spell in hand to cast for free.');
+        g.log.unshift('The Apex of Babel — no spellbook card in hand to cast for free.');
       }
     }
   }
@@ -40349,22 +42766,24 @@ function raiseGeomancerRubbleIfNeeded(g: Game, site: Site): void {
       image: rubbleCardMeta.image ?? DEFAULT_RUBBLE_IMAGE,
     };
     applyRubbleCardDetails(rubbleSite);
+    ;(rubbleSite as any)._pos = { x: rx, y: ry };
     cell.site = rubbleSite;
     surfaceVoidwalkersAt(g, rx, ry);
     g.log.unshift(`Geomancer (P${pid}) senses the earth and raises Rubble at (${rx + 1}, ${ry + 1}).`);
   }
 }
 
-function forcePlaceSite(
+export function forcePlaceSite(
   g: Game,
   pid: PlayerId,
   x: number,
   y: number,
   card: Extract<Card, { kind: 'Site' }>,
-  logPrefix = `P${pid}`
+  logPrefix = `P${pid}`,
+  placementLog?: string,
 ) {
   const cell = cellOf(g, x, y)
-  const wasVoid = !cell.site;
+  const wasVoid = !cell.site || !!cell.site.rubble;
   const site: Site = {
     id: uid(),
     type: 'Site',
@@ -40376,17 +42795,19 @@ function forcePlaceSite(
     floodedByPid: null,
     justPlaced: true,
     image: card.image,
+    text: card.text,
   }
+  ;(site as any)._ownerPid = (card as any)._ownerPid ?? pid;
   ;(site as any)._srcCard = card;
   ;(site as any)._siteGenesis = card.siteGenesis;
+  ;(site as any)._pos = { x, y };
   configureSiteOnPlacement(site)
   cell.site = site
   if (wasVoid) surfaceVoidwalkersAt(g, x, y);
   provideMana(g, pid);
-  g.log.unshift(`${logPrefix} places ${site.name} at (${x + 1}, ${y + 1}).`)
-  const wasFirstTurnSiteLock = !!g.firstTurnSiteLock?.[pid];
-  if (wasFirstTurnSiteLock) g.firstTurnSiteLock[pid] = false;
-  maybeSummonDruidTawnyOnFirstSite(g, pid, x, y, wasFirstTurnSiteLock);
+  g.log.unshift(placementLog ?? `${logPrefix} places ${site.name} at (${x + 1}, ${y + 1}).`)
+  const fulfilledOpeningSite = fulfillOpeningSiteRequirementAt(g, pid, x, y);
+  maybeSummonDruidTawnyOnFirstSite(g, pid, x, y, fulfilledOpeningSite);
 
   villageFootSoldierGenesis(g, pid, x, y, site.name)
 
@@ -40405,7 +42826,7 @@ function forcePlaceSite(
   triggerBoneRabbleOnSitePlay(g, pid, x, y, site)
   triggerBoulevardOfBonesOnSitePlay(g, x, y)
 
-  runSiteGenesis(g, pid, x, y, card)
+  runPlacedSiteGenesis(g, pid, x, y, card)
 
 }
 
@@ -40918,6 +43339,7 @@ function triggerBoneRabbleOnSitePlay(g: Game, pid: PlayerId, x: number, y: numbe
       providesGeneric: card.providesGeneric,
     };
     (token as any)._srcCard = card;
+    (token as any)._summonSource = 'effect';
     cell.units.push(token);
     handleUnitSummoned(g, pid, token, card);
     g.log.unshift(`Bone Rabble claws free at (${x + 1}, ${y + 1}).`);
@@ -40943,6 +43365,31 @@ function triggerBoulevardOfBonesOnSitePlay(g: Game, x: number, y: number): void 
   }
 }
 
+function runPlacedSiteGenesis(
+  g: Game,
+  pid: PlayerId,
+  x: number,
+  y: number,
+  card: Extract<Card, { kind: 'Site' }>,
+): boolean {
+  const site = cellOf(g, x, y).site;
+  if (!site || site.rubble) return false;
+  if ((site as any)._placementGenesisResolvedForSiteId === site.id) return false;
+  (site as any)._placementGenesisResolvedForSiteId = site.id;
+  runSiteGenesis(g, pid, x, y, card);
+  return true;
+}
+
+export function runPlacedSiteGenesisForTest(
+  g: Game,
+  pid: PlayerId,
+  x: number,
+  y: number,
+  card: Extract<Card, { kind: 'Site' }>,
+): boolean {
+  return runPlacedSiteGenesis(g, pid, x, y, card);
+}
+
 function handleTowerSingletonBonus(g: Game, pid: PlayerId, siteName: string, count: number) {
   const matched = LONE_TOWER_NAMES.find(name => name.toLowerCase() === siteName.toLowerCase());
   const label = matched ?? siteName;
@@ -40962,14 +43409,33 @@ function runSiteGenesis(
   card: Extract<Card, { kind: 'Site' }>
 ) {
   const name = card.name;
+  const enteringSite = cellOf(g, x, y).site;
   if (/^Mismanaged Mortuary$/i.test(name ?? '')) {
-    const site = cellOf(g, x, y).site;
+    const site = enteringSite;
     if (site && !site.rubble) {
       site.isWater = true;
     }
   }
+  if (enteringSite && !sitePrintedAbilityThresholdMet(g, enteringSite)) {
+    const required = printedSiteAbilityThreshold(enteringSite);
+    const label = (Object.entries(required) as Array<[Elem, number]>)
+      .flatMap(([element, count]) => Array.from({ length: count }, () => elemIcon(element)))
+      .join(' ');
+    g.log.unshift(`${name} — printed ability requires ${label || 'additional affinity'}; it does not resolve.`);
+    return;
+  }
   if (!SMOKESTACKS_REGEX.test(name ?? '') && siteAbilitiesSuppressedAt(g, x, y)) {
-    g.log.unshift(`${name} — nearby Smokestacks of Gnaak smother its abilities.`);
+    g.log.unshift(`${name} enters disabled; its Genesis ability does not resolve.`);
+    return;
+  }
+  if (/^Overflowing Court$/i.test(name ?? '')) {
+    const site = cellOf(g, x, y).site;
+    if (site && !site.rubble) {
+      const expiresTurnNumber = (g.turnNumber ?? 0) + (g.turn === pid ? 2 : 1);
+      const effects = ((g as any)._overflowingCourtSuppressions ??= []) as OverflowingCourtSuppression[];
+      effects.push({ sourceSiteId: site.id, controller: pid, expiresTurnNumber });
+      g.log.unshift('Overflowing Court floods the proceedings — other Courts are disabled until your next turn.');
+    }
     return;
   }
   if (/^Silent Hills$/i.test(name ?? '')) {
@@ -41018,9 +43484,8 @@ function runSiteGenesis(
   if (!/^Cursed Land$/i.test(name ?? '')) {
     const loseLife = () => {
       const av = g.avatars[pid];
-      const prev = av.life ?? 0;
-      av.life = Math.max(0, (av.life ?? 0) - 2);
-      if (av.life < prev) markLifeLostThisTurn(g, pid);
+      if (!av) return;
+      applyAvatarLifeLoss(g, av, 2);
       g.log.unshift(`Cursed Land nearby saps Player ${pid} for 2 life as the site is placed.`);
     };
     for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
@@ -41834,8 +44299,9 @@ function runSiteGenesis(
   }
 
   if (/^(?:Arid|Remote|Red) Desert$/i.test(name)) {
+    const desertLabel = name || 'Desert';
     const near = nearbyTargetableSites(g, pid, x, y);
-    if (near.length === 0) { g.log.unshift('Arid Desert — no nearby site.'); return; }
+    if (near.length === 0) { g.log.unshift(`${desertLabel} — no nearby site.`); return; }
 
     const resolveDesert = (target: { x: number; y: number }) => {
       const latest = getLatestGameState?.() ?? g;
@@ -41847,7 +44313,7 @@ function runSiteGenesis(
         damageUnit(latest, u, 1, { isDamage: true });
         affected += 1;
       }
-      latest.log.unshift(`Arid Desert — ${affected} minion(s) take 1 at (${target.x + 1},${target.y + 1}).`);
+      latest.log.unshift(`${desertLabel} — ${affected} minion(s) take 1 at (${target.x + 1},${target.y + 1}).`);
       requestGameSync?.();
     };
 
@@ -41870,7 +44336,7 @@ function runSiteGenesis(
 
     void (async () => {
       const idx = await uiSelectOne<number>({
-        title: 'Arid Desert',
+        title: desertLabel,
         message: formatTileText(g, 'Choose a nearby site to scour.'),
         options: near.map((p, i) => ({
           label: formatTileText(g, `${p.site.name} @ (${p.x + 1}, ${p.y + 1})`),
@@ -41880,14 +44346,14 @@ function runSiteGenesis(
         cancelLabel: 'Cancel',
       });
       if (idx == null) {
-        g.log.unshift('Arid Desert — cancelled.');
+        g.log.unshift(`${desertLabel} — cancelled.`);
         requestGameSync?.();
         return;
       }
       const tgt = near[idx];
       if (!tgt) {
         const latest = getLatestGameState?.() ?? g;
-        latest.log.unshift('Arid Desert — chosen site is no longer available.');
+        latest.log.unshift(`${desertLabel} — chosen site is no longer available.`);
         requestGameSync?.();
         return;
       }
@@ -42159,7 +44625,7 @@ function runSiteGenesis(
           tapped++;
         }
         if (u.kind !== 'Avatar' && unitHasSubtype(g, u, 'Beast') && canGainStealth(u) && !(u as Token).stealth) {
-          (u as Token).stealth = true;
+          grantUnitStealth(g, u);
           granted++;
         }
       }
@@ -42169,42 +44635,53 @@ function runSiteGenesis(
   }
 
   if (/^Battlefield$/i.test(name)) {
-    conjureBrokenItem(g, pid, x, y);
+    restoreBrokenArtifactForGenesis(g, pid, x, y, 'Battlefield', cardIsWeaponOrArmor);
     return;
   }
 
   if (/^Boneyard$/i.test(name)) {
     void (async () => {
-      let didSomething = false;
+      const selections: Array<{ owner: PlayerId; cardId: string; cardName: string }> = [];
       for (const owner of [1, 2] as PlayerId[]) {
-        const gy = g.cemetery[owner];
-        const pick = gy.find(c => c.kind === 'Unit') as Extract<Card, { kind: 'Unit' }> | undefined;
-        if (!pick) continue;
-        const ok = await uiConfirm({
+        const choices = (g.cemetery[owner] ?? [])
+          .filter((card): card is Extract<Card, { kind: 'Unit' }> =>
+            card.kind === 'Unit' && canRestoreMinionAt(g, owner, card, x, y, 'surface')
+          );
+        if (choices.length === 0) {
+          g.log.unshift(`Boneyard — P${owner} has no minion it can summon here.`);
+          continue;
+        }
+        const selected = await uiSelectOneForPid<Extract<Card, { kind: 'Unit' }>>(owner, {
           title: 'Boneyard',
-          message: formatTileText(g, `P${owner}: Summon ${pick.name} here (free)?`),
-          confirmLabel: 'Summon',
+          message: formatTileText(g, `P${owner}: choose a minion from your cemetery to summon here.`),
+          options: choices.map(card => ({
+            label: card.name,
+            value: card,
+          })),
+          allowCancel: true,
           cancelLabel: 'Decline',
         });
-        if (!ok) continue;
-        const token: Token = {
-          id: uid(), kind: 'Token', name: pick.name, element: pick.element, player: owner,
-          x, y, region: 'surface', tapped: false,
-          power: pick.power, atk: pick.atk, def: pick.def,
-          airborne: pick.airborne, burrowing: pick.burrowing, submerge: pick.submerge, voidwalk: pick.voidwalk,
-          movementPlus: (pick as any).movementPlus, immobile: (pick as any).immobile, ranged: pick.ranged, stealth: pick.stealth, lethal: pick.lethal,
-          damage: 0, carrying: [], summonedThisTurn: true, image: (pick as any).image,
-          subTypes: (pick as any).subTypes ? [...(pick as any).subTypes] : undefined,
-          provides: (pick as any).provides ? [...(pick as any).provides] : undefined,
-          providesGeneric: (pick as any).providesGeneric,
-        };
-        (token as any)._srcCard = pick;
-        cellOf(g, x, y).units.push(token);
-        const idx = gy.findIndex(c => c.id === pick.id); if (idx >= 0) gy.splice(idx, 1);
-        g.log.unshift(`Boneyard — P${owner} summons ${token.name} from the graveyard.`);
-        didSomething = true;
+        if (selected) selections.push({ owner, cardId: selected.id, cardName: selected.name });
       }
-      if (didSomething) requestGameSync?.();
+
+      let restoredCount = 0;
+      for (const selection of selections) {
+        const token = restoreMinionFromCemetery(
+          g,
+          selection.owner,
+          selection.cardId,
+          x,
+          y,
+          'surface',
+        );
+        if (token) {
+          g.log.unshift(`Boneyard — P${selection.owner} summons ${token.name} from their cemetery.`);
+          restoredCount += 1;
+        } else {
+          g.log.unshift(`Boneyard — ${selection.cardName} is no longer available to summon.`);
+        }
+      }
+      if (restoredCount > 0) requestGameSync?.();
     })();
     return;
   }
@@ -42282,13 +44759,13 @@ function runSiteGenesis(
         id: uid(),
         kind: 'Artifact',
         name: card.name,
-        player: card.isMonument ? pid : null,
+        player: artifactCardActsAsMonument(card) ? pid : null,
         owner: pid,
         x,
         y,
         region: 'underwater',
         carriedBy: null,
-        isMonument: !!card.isMonument,
+        isMonument: artifactCardActsAsMonument(card),
         image: card.image,
         subTypes: card.subTypes ? [...card.subTypes] : undefined,
         cost: card.cost ?? 0,
@@ -42477,9 +44954,7 @@ function runSiteGenesis(
       const units = unitArrayAtRegion(g, xx, yy, 'surface');
       for (const u of units) {
         if (u.player === pid) continue;
-        if (u.kind !== 'Avatar' && (u as Token).stealth) {
-          (u as Token).stealth = false;
-          maybeEndInfiltrate(g, u as Token);
+        if (u.kind !== 'Avatar' && clearUnitStealth(g, u)) {
           stripped++;
         }
       }
@@ -42718,7 +45193,7 @@ function runSiteGenesis(
         if (site && site.controller === opp && !site.rubble) count++;
       }
       if (count > 0) {
-        applyAvatarDamage(g, g.avatars[opp], count);
+        applyAvatarLifeLoss(g, g.avatars[opp], count);
         g.log.unshift(`Poisoned Well — Player ${opp} loses ${count} life.`);
       }
     }
@@ -42864,8 +45339,9 @@ function runSiteGenesis(
       }
       const target = allies[idx];
       if (canGainStealth(target)) {
-        target.stealth = true;
-        g.log.unshift(`Treetop Hideout — ${target.name} gains Stealth.`);
+        if (grantUnitStealth(g, target)) {
+          g.log.unshift(`Treetop Hideout — ${target.name} gains Stealth.`);
+        }
       } else {
         g.log.unshift(`${target.name} cannot gain Stealth (suppressed).`);
       }
@@ -43120,6 +45596,7 @@ function canSummonHere(g: Game, pid: PlayerId, x: number, y: number, region: Reg
     }
     const site = resolveAdventureActionTargetSite(g, pid, x, y, { materialize: false })
     if (!site || site.rubble) return false
+    if (card && cardHasWaterboundKeyword(card) && !isSiteWater(g, site, x, y)) return false
     if (noMansLandBlocksSummon(g, x, y)) return false
     if (card && cardHasSubtype(card, 'Evil') && crucifixAtLocation(g, x, y, region)) return false
     if (card && gnomeHollowsBlocksCard(site, card)) return false
@@ -43271,8 +45748,10 @@ function isUnitSummonable(g: Game, pid: PlayerId, c: Card): c is Extract<Card, {
   );
   const denSummonOpportunity = !isMephistopheles && hasDenOfEvilSummonOpportunity(g, pid, c);
   const t = threshold(g, pid)
-  let minCost = c.cost;
+  let minCost = modifiedCostFor(g, pid, c, c.cost);
   const vermis = hasVermisMysteriis(g, pid);
+  const wiccanFree = wiccanThresholdFreeForPid(g, pid);
+  const fourWatersApplies = fourWatersAppliesToCard(g, pid, c);
   const rarity = String((c as any).rarity ?? '').toLowerCase();
   if (rarity === 'elite') {
     let hasMajorCity = false;
@@ -43307,13 +45786,29 @@ function isUnitSummonable(g: Game, pid: PlayerId, c: Card): c is Extract<Card, {
   if (mephDenBypass || denSummonOpportunity) {
     minCost = Math.max(0, minCost - 1);
   }
-  if (g.mana[pid] < minCost) return false
+  if (fourWatersApplies) {
+    minCost = Math.max(0, minCost - 4);
+  }
+  const mixElement = mixChargePotentialElement(g, pid, c);
+  const mixDiscount = mixElement ? 3 : 0;
+  if (c.element) {
+    minCost = Math.max(0, minCost - philosopherStonePotentialDiscount(g, pid, c.element));
+  }
+  minCost = Math.max(0, minCost - mixDiscount);
+  if (!canCoverSpellCostWithManaOrLife(g, pid, minCost)) return false
   const lairThreshold = cardHasSubtype(c, 'Dragon') && playerControlsDragonlordsLair(g, pid);
-  const thresholdOk = hasThreshold(t, c.threshold) || (tgEligible && tournamentGroundsAvailable(g)) || lairThreshold || vermis;
+  const thresholdOk =
+    hasThreshold(t, c.threshold) ||
+    !!mixElement ||
+    wiccanFree ||
+    fourWatersApplies ||
+    (tgEligible && tournamentGroundsAvailable(g)) ||
+    lairThreshold ||
+    vermis;
   if (!thresholdOk && !(mephDenBypass || denSummonOpportunity)) return false
   if (vermis) {
     minCost = Math.min(minCost ?? 0, 5);
-    if (g.mana[pid] < minCost) return false;
+    if (!canCoverSpellCostWithManaOrLife(g, pid, minCost)) return false;
   }
   if (isMephistopheles) {
     return mephistophelesCanSummonAtAvatar(g, pid, c);
@@ -43331,18 +45826,18 @@ function isUnitSummonable(g: Game, pid: PlayerId, c: Card): c is Extract<Card, {
 const canCastSpell  = (g: Game, pid: PlayerId, c: Extract<Card, { kind: 'Spell' }>) => {
   if (!(g.turn === pid && g.phase === 'Main')) return false
   const baseCostRaw = modifiedCostFor(g, pid, c, c.cost)
-  const fourWaters = (g as any)._fourWaters?.[pid];
-  const baseCost = fourWaters?.active && c.element ? Math.max(0, baseCostRaw - 4) : baseCostRaw;
+  const fourWatersApplies = fourWatersAppliesToCard(g, pid, c);
+  const baseCost = fourWatersApplies ? Math.max(0, baseCostRaw - 4) : baseCostRaw;
   const discount = philosopherStonePotentialDiscount(g, pid, c.element)
-  const mixDiscount = mixChargeCountForSpell(g, pid, c) > 0 ? 3 : 0;
+  const mixElement = mixChargePotentialElement(g, pid, c);
+  const mixDiscount = mixElement ? 3 : 0;
   const effective = Math.max(0, baseCost - discount - mixDiscount)
-  const mixBoost = mixChargeCountForSpell(g, pid, c)
-  const wiccanFree = (g as any)._wiccanNoThreshold?.[pid] === g.turnNumber;
+  const wiccanFree = wiccanThresholdFreeForPid(g, pid);
   const apexFree = (g as any)._freeSpellCast?.pid === pid && (g as any)._freeSpellCast.turn === g.turnNumber && !(g as any)._freeSpellCast.used;
-  const thresholdOk = apexFree || (c as any)._baldassareLoot === true || mixBoost > 0 || wiccanFree || (fourWaters?.active === true && !!c.element) || hasThreshold(threshold(g, pid), c.threshold)
+  const thresholdOk = apexFree || (c as any)._baldassareLoot === true || !!mixElement || wiccanFree || fourWatersApplies || hasThreshold(threshold(g, pid), c.threshold)
   if (isSpellNameLocked(g, c.name)) return false;
   if (apexFree) return thresholdOk;
-  return g.mana[pid] >= effective && thresholdOk
+  return canCoverSpellCostWithManaOrLife(g, pid, effective) && thresholdOk
 }
 
 const cemeteryCastSpellPattern = /\b(?:cast (?:this )?spell from your cemetery|cast this from your cemetery|cast from your cemetery|may be cast from your cemetery)\b/i;
@@ -43352,15 +45847,82 @@ const spellMayBeCastFromCemetery = (card: Card): boolean => {
   const text = String((card as any).text ?? (card as any).rulesText ?? templateText ?? '');
   return cemeteryCastSpellPattern.test(text);
 };
-const canCastAura   = (g: Game, pid: PlayerId, c: Extract<Card, { kind: 'AuraCard' }>)     => (g.turn === pid && g.phase === 'Main' && g.mana[pid] >= modifiedCostFor(g, pid, c, c.cost) && hasThreshold(threshold(g, pid), c.threshold))
+const bloodManaStateForPid = (
+  g: Game,
+  pid: PlayerId,
+): { turn: number; used?: boolean } | null => {
+  const store = (g as any)._bloodMana as Record<PlayerId, { turn: number; used?: boolean }> | undefined;
+  return store?.[pid] ?? null;
+};
+const bloodManaReadyForPid = (g: Game, pid: PlayerId): boolean => {
+  const state = bloodManaStateForPid(g, pid);
+  return !!(state && state.turn === g.turnNumber && !state.used && g.avatars[pid]);
+};
+const markBloodManaUsedForPid = (g: Game, pid: PlayerId): void => {
+  const store = ((g as any)._bloodMana ?? ((g as any)._bloodMana = {})) as Record<
+    PlayerId,
+    { turn: number; used?: boolean }
+  >;
+  store[pid] = { turn: g.turnNumber, used: true };
+};
+const wiccanThresholdFreeForPid = (g: Game, pid: PlayerId): boolean =>
+  (g as any)._wiccanNoThreshold?.[pid] === g.turnNumber;
+const fourWatersAppliesToCard = (
+  g: Game,
+  pid: PlayerId,
+  card: { element?: Elem | null },
+): boolean => !!((g as any)._fourWaters?.[pid]?.active && !!card.element);
+const canCoverSpellCostWithManaOrLife = (g: Game, pid: PlayerId, cost: number): boolean =>
+  (g.mana[pid] ?? 0) >= cost || bloodManaReadyForPid(g, pid);
+const resolveSpellCostPayment = (
+  g: Game,
+  pid: PlayerId,
+  cost: number,
+  cardName: string,
+): 'life' | 'mana' | 'none' => {
+  if (bloodManaReadyForPid(g, pid)) {
+    const av = g.avatars[pid];
+    if (av) {
+      applyAvatarLifeLoss(g, av, cost);
+      g.log.unshift(`Blood Mana pays ${cost} life for ${cardName}.`);
+    }
+    markBloodManaUsedForPid(g, pid);
+    return 'life';
+  }
+  if (cost > 0) {
+    spendMana(g, pid, cost);
+    return 'mana';
+  }
+  return 'none';
+};
+const apexFreeCastAvailable = (g: Game, pid: PlayerId): boolean =>
+  (g as any)._freeSpellCast?.pid === pid &&
+  (g as any)._freeSpellCast.turn === g.turnNumber &&
+  !(g as any)._freeSpellCast.used;
+
+const canCastAura   = (g: Game, pid: PlayerId, c: Extract<Card, { kind: 'AuraCard' }>)     => {
+  if (!(g.turn === pid && g.phase === 'Main')) return false;
+  const apexFree = apexFreeCastAvailable(g, pid);
+  const fourWatersApplies = fourWatersAppliesToCard(g, pid, c);
+  const baseCostRaw = modifiedCostFor(g, pid, c, c.cost);
+  const baseCost = fourWatersApplies ? Math.max(0, baseCostRaw - 4) : baseCostRaw;
+  const stoneDiscount = c.element ? philosopherStonePotentialDiscount(g, pid, c.element) : 0;
+  const mixDiscount = mixChargePotentialElement(g, pid, c) ? 3 : 0;
+  const wiccanFree = wiccanThresholdFreeForPid(g, pid);
+  const thresholdOk = apexFree || hasThreshold(threshold(g, pid), c.threshold) || !!mixChargePotentialElement(g, pid, c) || wiccanFree || fourWatersApplies;
+  if (apexFree) return thresholdOk;
+  return canCoverSpellCostWithManaOrLife(g, pid, Math.max(0, baseCost - stoneDiscount - mixDiscount)) && thresholdOk;
+}
 const canConjureArtifact = (g: Game, pid: PlayerId, c: Extract<Card, { kind: 'ArtifactCard' }>) => {
   if (!(g.turn === pid && g.phase === 'Main')) return false;
-  const baseCost = modifiedCostFor(g, pid, c, c.cost);
-  if (g.mana[pid] >= baseCost) return true;
-  if (cardIsWeaponOrArmor(c) && hasActiveDwarvenForge(g)) {
-    return g.mana[pid] >= Math.max(0, baseCost - 1);
-  }
-  return false;
+  if (apexFreeCastAvailable(g, pid)) return true;
+  const fourWatersApplies = fourWatersAppliesToCard(g, pid, c);
+  const baseCostRaw = modifiedCostFor(g, pid, c, c.cost);
+  const baseCost = fourWatersApplies ? Math.max(0, baseCostRaw - 4) : baseCostRaw;
+  const stoneDiscount = c.element ? philosopherStonePotentialDiscount(g, pid, c.element) : 0;
+  const mixDiscount = mixChargePotentialElement(g, pid, c) ? 3 : 0;
+  const forgeDiscount = cardIsWeaponOrArmor(c) && hasActiveDwarvenForge(g) ? 1 : 0;
+  return canCoverSpellCostWithManaOrLife(g, pid, Math.max(0, baseCost - stoneDiscount - mixDiscount - forgeDiscount));
 }
 
 function buildSirGarethTokenFromCard(
@@ -43569,16 +46131,6 @@ async function selectCardDirection(
   });
   if (choice != null) return choice;
 
-  if (typeof window !== 'undefined' && typeof window.prompt === 'function') {
-    const raw = window.prompt(`${cardName}: enter direction (N, S, E, W)`, 'N');
-    if (!raw) return null;
-    const dir = raw.trim().toUpperCase();
-    if (dir === 'N' || dir === 'S' || dir === 'E' || dir === 'W') {
-      return usePerspectiveDirections ? flipCardinalDirection(dir as BorderDir) : (dir as BorderDir);
-    }
-    return null;
-  }
-
   return null;
 }
 
@@ -43694,22 +46246,121 @@ async function prepareIceShardsCast(g: Game, pid: PlayerId) {
   return { dir } as const;
 }
 
+type DemonicContractPayment =
+  | { type: 'life'; label: string }
+  | { type: 'artifact'; artifactId: string; label: string }
+  | { type: 'unit'; unitId: string; label: string };
+
+function demonicContractArtifactAllowed(art: Artifact): boolean {
+  const name = String(art.name ?? '');
+  if (/\b(?:coin|egg|gem|rune|treasure)\b/i.test(name)) return true;
+  return cardSubtypesList(art as any).some((subtype) =>
+    /^(?:coin|egg|gem|rune|treasure)$/i.test(subtype)
+  );
+}
+
+function demonicContractUnitAllowed(g: Game, unit: Unit): unit is Token {
+  if (unit.kind === 'Avatar') return false;
+  if (unitHasSubtype(g, unit, 'Frog')) return true;
+  if (unitHasSubtype(g, unit, 'Goat')) return true;
+  if (unitHasSubtype(g, unit, 'Mortal')) return true;
+  return /^(?:frog|goat)\b/i.test(String(unit.name ?? ''));
+}
+
+function demonicContractPaymentsFor(g: Game, pid: PlayerId): DemonicContractPayment[] {
+  const payments: DemonicContractPayment[] = [{ type: 'life', label: 'Pay 4 life' }];
+  const seenUnitIds = new Set<string>();
+  for (const row of g.board) {
+    for (const cell of row) {
+      for (const unit of cell.units) {
+        if (unit.kind === 'Avatar') continue;
+        if ((unit as Token).player !== pid) continue;
+        if (seenUnitIds.has(unit.id)) continue;
+        if (!demonicContractUnitAllowed(g, unit)) continue;
+        seenUnitIds.add(unit.id);
+        payments.push({ type: 'unit', unitId: unit.id, label: `Sacrifice ${unit.name}` });
+      }
+    }
+  }
+  const seenArtifactIds = new Set<string>();
+  for (const art of g.artifacts) {
+    if (seenArtifactIds.has(art.id)) continue;
+    const owner = artifactOwnerPid(art) ?? art.player ?? art.owner;
+    if (owner !== pid) continue;
+    if (!demonicContractArtifactAllowed(art)) continue;
+    seenArtifactIds.add(art.id);
+    payments.push({ type: 'artifact', artifactId: art.id, label: `Sacrifice ${art.name}` });
+  }
+  return payments;
+}
+
+function payDemonicContractCost(
+  g: Game,
+  pid: PlayerId,
+  payment: DemonicContractPayment | undefined,
+): boolean {
+  const chosen = payment ?? { type: 'life', label: 'Pay 4 life' };
+  if (chosen.type === 'life') {
+    const avatar = g.avatars[pid];
+    if (!avatar) {
+      g.log.unshift('Demonic Contract fails — avatar not found.');
+      return false;
+    }
+    const lost = applyAvatarLifeLoss(g, avatar, 4);
+    g.log.unshift(`Demonic Contract exacts ${lost > 0 ? lost : 4} life.`);
+    return true;
+  }
+  if (chosen.type === 'artifact') {
+    const art = g.artifacts.find((entry) => entry.id === chosen.artifactId);
+    if (!art) {
+      g.log.unshift('Demonic Contract fails — the promised offering is gone.');
+      return false;
+    }
+    destroyArtifact(g, art, { log: `Demonic Contract claims ${art.name}.` });
+    return true;
+  }
+  const live = findUnitById(g, chosen.unitId);
+  if (!live || live.kind === 'Avatar') {
+    g.log.unshift('Demonic Contract fails — the promised offering is gone.');
+    return false;
+  }
+  g.log.unshift(`Demonic Contract claims ${live.name}.`);
+  damageUnit(g, live, unitThresholdHPPlus(g, live) + 999, { sourceElement: 'Void', isDamage: true });
+  return true;
+}
+
 async function prepareDemonicContractCast(g: Game, pid: PlayerId) {
   const demons = g.board
     .flat()
     .flatMap(row => row.units)
     .filter(u => u.kind !== 'Avatar' && u.player === pid && unitHasSubtype(g, u, 'Demon')) as Token[];
   if (demons.length === 0) return { kind: 'fizzle', reason: 'no-demon' } as const;
+  const payments = demonicContractPaymentsFor(g, pid);
+  let payment = payments[0];
+  if (payments.length > 1 && !isCpuPlayer(g, pid)) {
+    const payIdx = await uiSelectOne<number>({
+      title: 'Demonic Contract',
+      message: 'Choose how to satisfy the contract.',
+      options: payments.map((entry, i) => ({ label: entry.label, value: i })),
+      allowCancel: true,
+      cancelLabel: 'Cancel',
+    });
+    if (payIdx == null || payIdx < 0 || payIdx >= payments.length) {
+      g.log.unshift('Demonic Contract cancelled.');
+      return null;
+    }
+    payment = payments[payIdx];
+  }
   const rankMap: Record<string, number> = { ordinary: 1, exceptional: 2, elite: 3, unique: 4 };
   const maxRank = Math.max(
     ...demons.map(u => rankMap[String((u as any)._srcCard?.rarity ?? (u as any).rarity ?? 'ordinary').toLowerCase()] || 1),
   );
   const deck = g.decks[pid]?.spellbook;
-  if (!deck || deck.length === 0) return { kind: 'fizzle', reason: 'no-deck' } as const;
+  if (!deck || deck.length === 0) return { kind: 'fizzle', reason: 'no-deck', payment } as const;
   const options = deck
     .map((card) => ({ card, rarity: rankMap[String((card as any).rarity ?? 'ordinary').toLowerCase()] || 1 }))
     .filter(entry => entry.rarity <= maxRank);
-  if (options.length === 0) return { kind: 'fizzle', reason: 'no-option' } as const;
+  if (options.length === 0) return { kind: 'fizzle', reason: 'no-option', payment } as const;
   let chosen = options[0].card;
   if (options.length > 1 && !isCpuPlayer(g, pid)) {
     const idx = await uiSelectOne<number>({
@@ -43728,7 +46379,7 @@ async function prepareDemonicContractCast(g: Game, pid: PlayerId) {
     }
     chosen = options[idx].card;
   }
-  return { kind: 'pick', cardId: chosen.id, cardName: chosen.name } as const;
+  return { kind: 'pick', cardId: chosen.id, cardName: chosen.name, payment } as const;
 }
 
 async function prepareAbyssalAssaultCast(g: Game, pid: PlayerId) {
@@ -44001,18 +46652,33 @@ async function resolveImmediateSpell(
   }
   const apexFree = (g as any)._freeSpellCast?.pid === pid && (g as any)._freeSpellCast.turn === g.turnNumber && !(g as any)._freeSpellCast.used;
   const baseCostRaw = modifiedCostFor(g, pid, card, card.cost);
-  const fourWaters = (g as any)._fourWaters?.[pid];
-  const fourWatersApplies = !!(fourWaters?.active && card.element);
+  const fourWatersApplies = fourWatersAppliesToCard(g, pid, card);
+  const wiccanFree = wiccanThresholdFreeForPid(g, pid);
+  const mixElement = mixElementForBearer(g, caster, card);
+  const thresholdOk =
+    apexFree ||
+    (card as any)._baldassareLoot === true ||
+    !!mixElement ||
+    wiccanFree ||
+    fourWatersApplies ||
+    hasThreshold(threshold(g, pid), card.threshold);
+  if (!thresholdOk) {
+    g.log.unshift(`${caster.name ?? 'That caster'} cannot meet ${card.name}'s threshold.`);
+    requestGameSync?.();
+    return;
+  }
   const baseCost = apexFree ? 0 : (fourWatersApplies ? Math.max(0, baseCostRaw - 4) : baseCostRaw);
-  const discount = Math.min(baseCost, philosopherStoneDiscountForCaster(g, caster, card.element));
-  const discountedCost = Math.max(0, baseCost - discount);
+  const mixDiscount = mixElement ? Math.min(baseCost, 3) : 0;
+  const afterMixCost = Math.max(0, baseCost - mixDiscount);
+  const discount = Math.min(afterMixCost, philosopherStoneDiscountForCaster(g, caster, card.element));
+  const discountedCost = Math.max(0, afterMixCost - discount);
   const bellsTax = maddeningBellsTax(g, caster);
   const totalCost = discountedCost + Math.max(0, bellsTax);
-  const bloodState = (g as any)._bloodMana as Record<PlayerId, { turn: number; used?: boolean }> | undefined;
-  const bloodReady = !!(bloodState && bloodState[pid] && bloodState[pid].turn === g.turnNumber && !bloodState[pid].used);
-  const canPayWithLife = bloodReady;
+  const canPayWithLife = bloodManaReadyForPid(g, pid);
   if (!apexFree && g.mana[pid] < totalCost && !canPayWithLife) {
-    if (discount === 0 && philosopherStonePotentialDiscount(g, pid, card.element) > 0) {
+    if (!mixElement && mixChargePotentialElement(g, pid, card)) {
+      g.log.unshift('Select a caster carrying the proper Mix to waive the threshold and reduce the cost.');
+    } else if (discount === 0 && philosopherStonePotentialDiscount(g, pid, card.element) > 0) {
       g.log.unshift('Select a bearer of Philosopher\'s Stone to cast the spell for a discount.');
     } else {
       g.log.unshift('Not enough mana.');
@@ -44154,7 +46820,7 @@ async function resolveImmediateSpell(
   (g as any)._currentSpellCasting = { name: card.name, pid, element: card.element, id: card.id, source };
   triggerSturmgeistOnCast(g, pid, caster);
   const _id = card.id
-  const resolved = runSpell(g, pid, card, { kind: 'immediate' })
+  const resolved = await runSpell(g, pid, card, { kind: 'immediate' })
   delete (g as any)._currentSpellCasting;
 
   g.viewRegion = prevRegion
@@ -44188,21 +46854,8 @@ async function resolveImmediateSpell(
     return;
   }
 
-  if (!apexFree && canPayWithLife) {
-    const av = gPost.avatars[pid];
-    if (av) {
-      applyAvatarDamage(gPost, av, totalCost, { redirected: true, sourceElement: 'Curse' });
-      gPost.log.unshift(`Blood Mana pays ${totalCost} life for ${card.name}.`);
-    } else {
-      gPost.log.unshift('Blood Mana fails — no avatar to pay life.');
-    }
-    if (bloodState) {
-      bloodState[pid].used = true;
-    } else {
-      (gPost as any)._bloodMana = { [pid]: { turn: gPost.turnNumber, used: true } };
-    }
-  } else if (!apexFree) {
-    spendMana(gPost, pid, totalCost);
+  if (!apexFree) {
+    resolveSpellCostPayment(gPost, pid, totalCost, card.name);
   }
   consumeSpellDiscount(gPost, pid);
   if (fourWatersApplies) {
@@ -44210,6 +46863,10 @@ async function resolveImmediateSpell(
     if (store) delete store[pid];
   }
   if (discount > 0) markPhilosopherStoneUsed(gPost, caster, card.element);
+  if (mixElement) {
+    consumeMixChargeForBearer(gPost, caster, mixElement);
+    gPost.log.unshift(`${caster.name ?? 'The caster'} expends Mix ${mixElement}, reducing ${card.name} by (${mixDiscount}) and waiving its threshold.`);
+  }
   if (bellsTax > 0) {
     gPost.log.unshift(`Maddening Bells toll — ${card.name} costs an extra ${bellsTax} mana.`);
   }
@@ -44224,7 +46881,6 @@ async function resolveImmediateSpell(
   )
 
   handleSpellcastTriggers(gPost, pid, caster, card, { kind: 'immediate' });
-  consumeMixChargeForCard(gPost, pid, card);
   applyHoundsAuraForAll(gPost);
   if (source === 'cemetery') {
     const cemetery = gPost.cemetery[pid] ?? [];
@@ -44332,14 +46988,46 @@ function summonMoonClanWerewolfFromHand(
 }
 
 async function playUnitFromHand(g: Game, pid: PlayerId, x: number, y: number, region: Region) {
-  const pending = (g as any)._pendingUnitMode as { pid: PlayerId; cardId: string; region?: Region; source?: 'hand' | 'cemetery' } | undefined
+  const pending = (g as any)._pendingUnitMode as PendingUnitPlayState | undefined
   if (!pending || pending.pid !== pid) return
+  const cancelPendingUnitSummon = (message?: string) => {
+    if (message) g.log.unshift(message)
+    delete (g as any)._pendingUnitMode
+    requestGameSync?.()
+  }
 
   const source = pending.source ?? 'hand'
-  const zone = source === 'cemetery' ? g.cemetery[pid] : g.handSpells[pid]
+  let zone: SpellbookSpellCard[] | Card[];
+  if (source === 'cemetery') {
+    zone = g.cemetery[pid];
+  } else if (source === 'morgana') {
+    const data = pending.morganaId ? findMorganaHandData(g, pending.morganaId) : null;
+    if (!data) {
+      g.log.unshift('Morgana summon cancelled — her hand is no longer available.');
+      delete (g as any)._pendingUnitMode;
+      return;
+    }
+    zone = data.hand;
+  } else if (source === 'algor') {
+    const artifact = pending.algorId ? findAlgorArtifactById(g, pending.algorId) : null;
+    const hand = artifact ? getAlgorHand(artifact) : null;
+    if (!artifact || !hand) {
+      g.log.unshift('Omphalos summon cancelled — its stored spell is no longer available.');
+      delete (g as any)._pendingUnitMode;
+      return;
+    }
+    if (x !== artifact.x || y !== artifact.y || region !== 'surface') {
+      g.log.unshift(`${artifact.name ?? 'Omphalos'} must summon minions at its own surface site.`);
+      return;
+    }
+    zone = hand;
+  } else {
+    zone = g.handSpells[pid];
+  }
   const idx = zone.findIndex(c => c.id === pending.cardId)
   if (idx < 0) {
     if (source === 'cemetery') g.log.unshift('Recurring Specter summon cancelled — card not found in cemetery.')
+    delete (g as any)._pendingUnitMode
     return
   }
   const picked = zone[idx]
@@ -44455,8 +47143,7 @@ async function playUnitFromHand(g: Game, pid: PlayerId, x: number, y: number, re
         cancelLabel: 'Cancel',
       });
       if (choice == null) {
-        g.log.unshift(`${card.name} summon cancelled.`);
-        requestGameSync?.();
+        cancelPendingUnitSummon(`${card.name} summon cancelled.`);
         return;
       }
       targetRegion = choice;
@@ -44560,7 +47247,7 @@ async function playUnitFromHand(g: Game, pid: PlayerId, x: number, y: number, re
             cancelLabel: 'Cancel',
           });
           if (idx == null || idx < 0 || idx >= mortals.length) {
-            g.log.unshift('Jack the Ripper remains hidden.');
+            cancelPendingUnitSummon('Jack the Ripper remains hidden.');
             return;
           }
           target = mortals[idx];
@@ -44666,9 +47353,22 @@ async function playUnitFromHand(g: Game, pid: PlayerId, x: number, y: number, re
   const atTournamentGrounds = !!(site && /^Tournament Grounds$/i.test(site.name ?? ''));
   const qualifiesTournament = atTournamentGrounds && unitQualifiesForTournamentGrounds(card);
   const vermis = hasVermisMysteriis(g, pid);
+  const apexFree = apexFreeCastAvailable(g, pid);
+  const wiccanFree = wiccanThresholdFreeForPid(g, pid);
+  const fourWatersApplies = fourWatersAppliesToCard(g, pid, card);
   if (vermis) ignoreThreshold = true;
-  if (!ignoreThreshold && !qualifiesTournament && !hasThreshold(t, card.threshold)) { g.log.unshift('Cannot summon: missing threshold.'); return }
+  const baseThresholdMet =
+    apexFree ||
+    ignoreThreshold ||
+    qualifiesTournament ||
+    wiccanFree ||
+    fourWatersApplies ||
+    hasThreshold(t, card.threshold);
+  if (!baseThresholdMet && !mixChargePotentialElement(g, pid, card)) { g.log.unshift('Cannot summon: missing threshold.'); return }
   let cost = modifiedCostFor(g, pid, card, card.cost)
+  if (fourWatersApplies) {
+    cost = Math.max(0, cost - 4);
+  }
   if (/^Dormant Monstrosity$/i.test(card.name ?? '') && targetRegion === 'void') {
     let adjUnits = 0;
     for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
@@ -44798,7 +47498,50 @@ async function playUnitFromHand(g: Game, pid: PlayerId, x: number, y: number, re
       }
     }
   }
-  if (!mercenaryOverride && g.mana[pid] < finalCost) { g.log.unshift(`Cannot summon: need ${finalCost} mana.`); return }
+  let philosopherStoneCaster: Unit | null = null;
+  let philosopherStoneDiscount = 0;
+  let mixBearer: Unit | null = null;
+  let mixElementUsed: Elem | null = null;
+  let mixDiscount = 0;
+  const bloodManaReady = bloodManaReadyForPid(g, pid);
+  if (!mercenaryOverride && (!baseThresholdMet || finalCost > 0)) {
+    const mixChoice = await chooseMixBearerForCard(g, pid, card, {
+      allowSkip: baseThresholdMet && canCoverSpellCostWithManaOrLife(g, pid, finalCost),
+      title: 'Mix',
+      message: !baseThresholdMet
+        ? `Choose a charged Mix bearer for ${card.name} to waive its threshold${finalCost > 0 ? ' and reduce its cost' : ''}.`
+        : `Choose a charged Mix bearer for ${card.name}, or summon without Mix.`,
+    });
+    if (mixChoice.kind === 'cancel') {
+      g.log.unshift(`${card.name} summon cancelled.`);
+      return;
+    }
+    if (mixChoice.kind === 'chosen') {
+      mixBearer = mixChoice.bearer;
+      mixElementUsed = mixChoice.element;
+      mixDiscount = Math.min(finalCost, 3);
+      finalCost = Math.max(0, finalCost - mixDiscount);
+    } else if (!baseThresholdMet) {
+      g.log.unshift('Cannot summon: missing threshold.');
+      return;
+    }
+  }
+  if (!mercenaryOverride && finalCost > 0 && card.element) {
+    const stoneChoice = await choosePhilosopherStoneBearerForCard(g, pid, card, {
+      allowSkip: canCoverSpellCostWithManaOrLife(g, pid, finalCost),
+      message: `Choose a bearer of Philosopher's Stone for ${card.name}, or cast without the discount.`,
+    });
+    if (stoneChoice.kind === 'cancel') {
+      g.log.unshift(`${card.name} summon cancelled.`);
+      return;
+    }
+    if (stoneChoice.kind === 'chosen') {
+      philosopherStoneCaster = stoneChoice.caster;
+      philosopherStoneDiscount = Math.min(finalCost, philosopherStoneDiscountForCaster(g, philosopherStoneCaster, card.element));
+      finalCost = Math.max(0, finalCost - philosopherStoneDiscount);
+    }
+  }
+  if (!mercenaryOverride && !apexFree && g.mana[pid] < finalCost && !bloodManaReady) { g.log.unshift(`Cannot summon: need ${finalCost} mana.`); return }
   let paid = false;
   const commitUnitPayment = () => {
     if (paid || mercenaryOverride) return;
@@ -44820,13 +47563,29 @@ async function playUnitFromHand(g: Game, pid: PlayerId, x: number, y: number, re
         g.log.unshift(`Gnarled Wendigo sacrifices ${sacrificed.length} minion${sacrificed.length === 1 ? '' : 's'} to reduce its cost.`);
       }
     }
-    spendMana(g, pid, finalCost);
+    if (!apexFree) {
+      resolveSpellCostPayment(g, pid, finalCost, card.name);
+    }
+    consumeSpellDiscount(g, pid);
+    if (fourWatersApplies) {
+      const store = (g as any)._fourWaters as Record<PlayerId, { turn: number; active: boolean }> | undefined;
+      if (store) delete store[pid];
+    }
     if (pondMarker) pondMarker.used = true;
     if (innDiscount > 0) g.log.unshift('Donnybrook Inn reduces the summon cost by (1).');
     if (denOfEvilMarker) {
       denOfEvilMarker.used = true;
       g.log.unshift('Den of Evil discount applied — Evil here costs (1) less and ignores threshold.');
     }
+    if (philosopherStoneCaster && philosopherStoneDiscount > 0 && card.element) {
+      markPhilosopherStoneUsed(g, philosopherStoneCaster, card.element);
+      g.log.unshift(`Philosopher's Stone reduces ${card.name} by (${philosopherStoneDiscount}).`);
+    }
+    if (mixBearer && mixElementUsed) {
+      consumeMixChargeForBearer(g, mixBearer, mixElementUsed);
+      g.log.unshift(`${mixBearer.name ?? 'The caster'} expends Mix ${mixElementUsed}, reducing ${card.name} by (${mixDiscount}) and waiving its threshold.`);
+    }
+    if (apexFree && (g as any)._freeSpellCast) (g as any)._freeSpellCast.used = true;
     paid = true;
   };
 
@@ -44914,7 +47673,14 @@ async function playUnitFromHand(g: Game, pid: PlayerId, x: number, y: number, re
   }
   zone.splice(idx, 1)
   handleUnitSummoned(g, pid, token, card)
-  const origin = source === 'cemetery' ? ' from the cemetery' : ''
+  const origin =
+    source === 'cemetery'
+      ? ' from the cemetery'
+      : source === 'morgana'
+        ? ` from Morgana's hand`
+        : source === 'algor'
+          ? ' through Omphalos'
+          : ''
   g.log.unshift(`P${pid} summons ${token.name}${origin} at (${x + 1}, ${y + 1}) ${targetRegion}.`)
   handleCardPlayed(g, pid, card)
   delete (g as any)._pendingUnitMode
@@ -45045,31 +47811,65 @@ async function beginCastFromMorganaHand(g: Game, pid: PlayerId, morgana: Token, 
     requestGameSync?.();
     return;
   }
-  if (!unitCanCastElement(g, morgana, card.element)) {
-    g.log.unshift('Morgana cannot cast that spell right now.');
+  if (card.kind === 'Spell') {
+    if (!unitCanCastElement(g, morgana, card.element)) {
+      g.log.unshift('Morgana cannot cast that spell right now.');
+      requestGameSync?.();
+      return;
+    }
+    if (!canCastSpell(g, pid, card)) {
+      g.log.unshift(`Cannot cast ${card.name} right now.`);
+      requestGameSync?.();
+      return;
+    }
+
+    const code = card.spellCode ?? toSpellCode(card.name);
+    const ability = getSpellAbility(code);
+    const needsClick =
+      ability?.targeting === 'click-tile' ||
+      ability?.targeting === 'click-unit';
+
+    if (needsClick && code !== 'COMMON_SENSE') {
+      setPendingPlayBoardAction(g, { pid, cardId, source: 'morgana', morganaId: morgana.id });
+      g.log.unshift(`Morgana le Fay prepares ${card.name} — click to select a target.`);
+      return;
+    }
+
+    clearPendingHandBoardActionForPlayer(g, pid);
+    await resolveImmediateSpell(g, pid, card, { source: 'morgana', morganaId: morgana.id, forcedCaster: morgana });
+    return;
+  }
+
+  if (card.kind === 'Unit') {
+    if (!unitCanCastElement(g, morgana, card.element) || !isUnitSummonable(g, pid, card)) {
+      g.log.unshift(`Morgana cannot cast ${card.name} right now.`);
+      requestGameSync?.();
+      return;
+    }
+    setPendingUnitBoardAction(g, {
+      pid,
+      cardId,
+      region: 'surface',
+      source: 'morgana',
+      morganaId: morgana.id,
+    });
+    g.log.unshift(`Morgana le Fay prepares ${card.name} — choose a legal summon site.`);
+    return;
+  }
+
+  if (card.kind === 'AuraCard') {
+    if (!unitCanCastElement(g, morgana, card.element) || !canCastAura(g, pid, card)) {
+      g.log.unshift(`Morgana cannot cast ${card.name} right now.`);
+      requestGameSync?.();
+      return;
+    }
+  } else if (!canConjureArtifact(g, pid, card)) {
+    g.log.unshift(`Morgana cannot cast ${card.name} right now.`);
     requestGameSync?.();
     return;
   }
-  if (!canCastSpell(g, pid, card)) {
-    g.log.unshift(`Cannot cast ${card.name} right now.`);
-    requestGameSync?.();
-    return;
-  }
-
-  const code = card.spellCode ?? toSpellCode(card.name);
-  const ability = getSpellAbility(code);
-  const needsClick =
-    ability?.targeting === 'click-tile' ||
-    ability?.targeting === 'click-unit';
-
-  if (needsClick && code !== 'COMMON_SENSE') {
-    setPendingPlayBoardAction(g, { pid, cardId, source: 'morgana', morganaId: (morgana as any).id });
-    g.log.unshift(`Morgana le Fay prepares ${card.name} — click to select a target.`);
-    return;
-  }
-
-  clearPendingHandBoardActionForPlayer(g, pid);
-  await resolveImmediateSpell(g, pid, card, { source: 'morgana', morganaId: (morgana as any).id, forcedCaster: morgana });
+  setPendingPlayBoardAction(g, { pid, cardId, source: 'morgana', morganaId: morgana.id });
+  g.log.unshift(`Morgana le Fay prepares ${card.name} — click to choose its location.`);
 }
 
 function animistSummonSpiritFromSpell(
@@ -45088,13 +47888,30 @@ function animistSummonSpiritFromSpell(
   const baseCostRaw = modifiedCostFor(g, pid, card, card.cost);
   const fourWaters = (g as any)._fourWaters?.[pid];
   const fourWatersApplies = !!(fourWaters?.active && card.element);
+  const wiccanFree = (g as any)._wiccanNoThreshold?.[pid] === g.turnNumber;
+  const mixElement = mixElementForBearer(g, av, card);
+  const thresholdOk =
+    apexFree ||
+    (card as any)._baldassareLoot === true ||
+    !!mixElement ||
+    wiccanFree ||
+    fourWatersApplies ||
+    hasThreshold(threshold(g, pid), card.threshold);
+  if (!thresholdOk) {
+    g.log.unshift(`Animist: ${av.name} cannot meet ${card.name}'s threshold.`);
+    return false;
+  }
   const baseCost = apexFree ? 0 : (fourWatersApplies ? Math.max(0, baseCostRaw - 4) : baseCostRaw);
-  const stoneDiscount = Math.min(baseCost, philosopherStoneDiscountForCaster(g, av, card.element));
-  const discountedCost = Math.max(0, baseCost - stoneDiscount);
+  const mixDiscount = mixElement ? Math.min(baseCost, 3) : 0;
+  const afterMixCost = Math.max(0, baseCost - mixDiscount);
+  const stoneDiscount = Math.min(afterMixCost, philosopherStoneDiscountForCaster(g, av, card.element));
+  const discountedCost = Math.max(0, afterMixCost - stoneDiscount);
   const bellsTax = maddeningBellsTax(g, av);
   const totalCost = discountedCost + Math.max(0, bellsTax);
   if (!apexFree && g.mana[pid] < totalCost) {
-    if (stoneDiscount === 0 && philosopherStonePotentialDiscount(g, pid, card.element) > 0) {
+    if (!mixElement && mixChargePotentialElement(g, pid, card)) {
+      g.log.unshift('Animist: select a caster carrying the proper Mix to waive the threshold and reduce the cost.');
+    } else if (stoneDiscount === 0 && philosopherStonePotentialDiscount(g, pid, card.element) > 0) {
       g.log.unshift('Animist: select a bearer of Philosopher\'s Stone to gain discount before casting as Spirit.');
     } else {
       g.log.unshift('Animist: not enough mana to summon the spirit.');
@@ -45115,6 +47932,10 @@ function animistSummonSpiritFromSpell(
     }
   }
   if (stoneDiscount > 0) markPhilosopherStoneUsed(g, av, card.element);
+  if (mixElement) {
+    consumeMixChargeForBearer(g, av, mixElement);
+    g.log.unshift(`${av.name} expends Mix ${mixElement}, reducing ${card.name} by (${mixDiscount}) and waiving its threshold.`);
+  }
   if (apexFree && (g as any)._freeSpellCast) (g as any)._freeSpellCast.used = true;
   if (bellsTax > 0) {
     g.log.unshift(`Maddening Bells toll — ${card.name} costs an extra ${bellsTax} mana.`);
@@ -45162,7 +47983,6 @@ function animistSummonSpiritFromSpell(
   clearBaldassareLootId(g, pid, card.id);
   delete (card as any)._baldassareLoot;
   sendToCemetery(g, pid, structuredClone(card));
-  consumeMixChargeForCard(g, pid, card);
   applyHoundsAuraForAll(g);
   handleCardPlayed(g, pid, card);
   g.spellsCastThisTurn[pid].push(card.element);
@@ -45187,6 +48007,11 @@ async function beginCastFromAlgorHand(g: Game, pid: PlayerId, artifact: Artifact
   const card = hand.find(c => c.id === cardId);
   if (!card) {
     g.log.unshift(`${label} spell not found.`);
+    requestGameSync?.();
+    return;
+  }
+  if (!omphalosCanCastCard(artifact, card)) {
+    g.log.unshift(`${label} cannot cast ${card.name}'s element.`);
     requestGameSync?.();
     return;
   }
@@ -45242,13 +48067,29 @@ async function beginCastFromAlgorHand(g: Game, pid: PlayerId, artifact: Artifact
       requestGameSync?.();
       return;
     }
-    const cost = modifiedCostFor(g, pid, card as any, (card as any).cost ?? 0);
-    if (g.mana[pid] < cost) {
+    const fourWatersApplies = fourWatersAppliesToCard(g, pid, card);
+    const wiccanFree = wiccanThresholdFreeForPid(g, pid);
+    const thresholdOk = wiccanFree || fourWatersApplies || hasThreshold(threshold(g, pid), card.threshold);
+    if (!thresholdOk) {
+      g.log.unshift(`${label} cannot meet ${card.name}'s threshold.`);
+      requestGameSync?.();
+      return;
+    }
+    let cost = modifiedCostFor(g, pid, card as any, (card as any).cost ?? 0);
+    if (fourWatersApplies) {
+      cost = Math.max(0, cost - 4);
+    }
+    if (!canCoverSpellCostWithManaOrLife(g, pid, cost)) {
       g.log.unshift(`Not enough mana to summon via ${label}.`);
       requestGameSync?.();
       return;
     }
-    spendMana(g, pid, cost);
+    resolveSpellCostPayment(g, pid, cost, card.name);
+    consumeSpellDiscount(g, pid);
+    if (fourWatersApplies) {
+      const store = (g as any)._fourWaters as Record<PlayerId, { turn: number; active: boolean }> | undefined;
+      if (store) delete store[pid];
+    }
     const token: Token = {
       id: uid(),
       kind: 'Token',
@@ -45281,6 +48122,7 @@ async function beginCastFromAlgorHand(g: Game, pid: PlayerId, artifact: Artifact
       subTypes: (card as any).subTypes ? [...(card as any).subTypes] : undefined,
     };
     (token as any)._srcCard = card;
+    (token as any)._summonSource = 'algor';
     cell.units.push(token);
     handleUnitSummoned(g, pid, token, card as any);
     sendToCemetery(g, pid, structuredClone(card));
@@ -45290,6 +48132,25 @@ async function beginCastFromAlgorHand(g: Game, pid: PlayerId, artifact: Artifact
     requestGameSync?.();
     return;
   }
+
+  if (card.kind === 'AuraCard') {
+    if (!canCastAura(g, pid, card)) {
+      g.log.unshift(`${label} cannot cast ${card.name} right now.`);
+      requestGameSync?.();
+      return;
+    }
+  } else if (!canConjureArtifact(g, pid, card)) {
+    g.log.unshift(`${label} cannot cast ${card.name} right now.`);
+    requestGameSync?.();
+    return;
+  }
+  setPendingPlayBoardAction(g, {
+    pid,
+    cardId,
+    source: 'algor',
+    algorId: artifact.id,
+  });
+  g.log.unshift(`${label} prepares ${card.name} — click to choose its location.`);
 }
 
 async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
@@ -45297,6 +48158,11 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
   if (!pending) return;
   const { pid, cardId } = pending;
   const source = pending.source ?? 'hand';
+  const cancelPendingPlay = (message?: string) => {
+    if (message) g.log.unshift(message);
+    delete (g as any)._pendingPlay;
+    requestGameSync?.();
+  };
   let card: Card | undefined;
   let handIdx = -1;
   let morganaCtx: { token: Token; hand: MorganaSpellCard[]; index: number } | null = null;
@@ -45366,6 +48232,21 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
     delete (g as any)._pendingPlay;
     return;
   }
+  const removeNonMagicCardFromSource = (state: Game): boolean => {
+    if (source === 'hand') {
+      const idx = state.handSpells[pid].findIndex((entry) => entry.id === cardId);
+      if (idx < 0) return false;
+      state.handSpells[pid].splice(idx, 1);
+      return true;
+    }
+    if (source === 'morgana') {
+      return removeSpellCardFromSource(state, pid, cardId, 'morgana', pending.morganaId);
+    }
+    if (source === 'algor') {
+      return removeSpellCardFromSource(state, pid, cardId, 'algor', undefined, pending.algorId);
+    }
+    return false;
+  };
 
   if (card.kind !== 'Unit') {
     const advTile = adventureTileFrom(g, x, y);
@@ -45417,18 +48298,52 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
     }
     const prepareSpellPayment = (caster?: Unit, element?: Elem) => {
       let actual = modifiedCostFor(g, pid, spell, spell.cost);
+      const fourWaters = (g as any)._fourWaters?.[pid];
+      const fourWatersApplies = !!(fourWaters?.active && element);
+      const apexFree =
+        (g as any)._freeSpellCast?.pid === pid &&
+        (g as any)._freeSpellCast.turn === g.turnNumber &&
+        !(g as any)._freeSpellCast.used;
+      const wiccanFree = (g as any)._wiccanNoThreshold?.[pid] === g.turnNumber;
       let discount = 0;
+      let mixElement: Elem | null = null;
+      let mixDiscount = 0;
       let bellsTax = 0;
       let stoneSource: { caster: Unit; element: Elem } | null = null;
+      if (fourWatersApplies) {
+        actual = Math.max(0, actual - 4);
+      }
       if (caster && element) {
-        discount = Math.min(actual, philosopherStoneDiscountForCaster(g, caster, element));
-        if (discount > 0) stoneSource = { caster, element };
-        actual = Math.max(0, actual - discount);
+        mixElement = mixElementForBearer(g, caster, spell);
+        const thresholdOk =
+          apexFree ||
+          (spell as any)._baldassareLoot === true ||
+          !!mixElement ||
+          wiccanFree ||
+          fourWatersApplies ||
+          hasThreshold(threshold(g, pid), spell.threshold);
+        if (!thresholdOk) {
+          g.log.unshift(`${caster.name ?? 'That caster'} cannot meet ${spell.name}'s threshold.`);
+          return null;
+        }
+        if (apexFree) {
+          actual = 0;
+        } else {
+          if (mixElement) {
+            mixDiscount = Math.min(actual, 3);
+            actual = Math.max(0, actual - mixDiscount);
+          }
+          discount = Math.min(actual, philosopherStoneDiscountForCaster(g, caster, element));
+          if (discount > 0) stoneSource = { caster, element };
+          actual = Math.max(0, actual - discount);
+        }
         bellsTax = maddeningBellsTax(g, caster);
         if (bellsTax > 0) actual += bellsTax;
       }
       if (g.mana[pid] < actual) {
-        if (caster && element && discount === 0 && philosopherStonePotentialDiscount(g, pid, element) > 0) {
+        if (caster && !mixElement && mixChargePotentialElement(g, pid, spell)) {
+          g.log.unshift('Select a caster carrying the proper Mix to waive the threshold and reduce the cost.');
+        } else if (caster && element && discount === 0 && philosopherStonePotentialDiscount(g, pid, element) > 0) {
           g.log.unshift('Select a bearer of Philosopher\'s Stone to cast the spell for a discount.');
         } else {
           g.log.unshift('Not enough mana.');
@@ -45439,10 +48354,23 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
         actual,
         discount,
         bellsTax,
+        mixElement,
+        mixDiscount,
+        apexFree,
+        fourWatersApplies,
         commit() {
-          spendMana(g, pid, actual);
+          if (!apexFree) spendMana(g, pid, actual);
           consumeSpellDiscount(g, pid);
+          if (fourWatersApplies) {
+            const store = (g as any)._fourWaters as Record<PlayerId, { turn: number; active: boolean }> | undefined;
+            if (store) delete store[pid];
+          }
           if (stoneSource) markPhilosopherStoneUsed(g, stoneSource.caster, stoneSource.element);
+          if (caster && mixElement) {
+            consumeMixChargeForBearer(g, caster, mixElement);
+            g.log.unshift(`${caster.name ?? 'The caster'} expends Mix ${mixElement}, reducing ${spell.name} by (${mixDiscount}) and waiving its threshold.`);
+          }
+          if (apexFree && (g as any)._freeSpellCast) (g as any)._freeSpellCast.used = true;
           if (bellsTax > 0) {
             g.log.unshift(`Maddening Bells toll — ${spell.name} costs an extra ${bellsTax} mana.`);
           }
@@ -45553,7 +48481,7 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
     (g as any)._currentSpellCasting = { name: spell.name, pid, element: spell.element, id: spell.id, source };
     let resolved = false;
     try {
-      resolved = runSpell(g, pid, spell, { kind: 'click', x, y });
+      resolved = await runSpell(g, pid, spell, { kind: 'click', x, y });
     } finally {
       delete (g as any)._currentSpellCasting;
       delete (g as any)._pendingTeleport;
@@ -45587,7 +48515,6 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
     );
 
     handleSpellcastTriggers(g, pid, caster, spell, { kind: 'click', x, y });
-    consumeMixChargeForCard(g, pid, spell);
     applyHoundsAuraForAll(g);
     handleCardPlayed(g, pid, spell);
 
@@ -45636,9 +48563,78 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
   }
 
   if (card.kind === 'AuraCard') {
-    const cost = modifiedCostFor(g, pid, card, card.cost);
+    const apexFree = apexFreeCastAvailable(g, pid);
+    const fourWatersApplies = fourWatersAppliesToCard(g, pid, card);
+    const costRaw = modifiedCostFor(g, pid, card, card.cost);
+    const cost = fourWatersApplies ? Math.max(0, costRaw - 4) : costRaw;
     if (!canCastAura(g, pid, card)) { g.log.unshift('Cannot cast aura (threshold/mana).'); return }
-    if (g.mana[pid] < cost) { g.log.unshift('Not enough mana.'); return }
+    const wiccanFree = wiccanThresholdFreeForPid(g, pid);
+    const baseThresholdMet = apexFree || wiccanFree || fourWatersApplies || hasThreshold(threshold(g, pid), card.threshold);
+    let mixBearer: Unit | null = null;
+    let mixElementUsed: Elem | null = null;
+    let mixDiscount = 0;
+    let philosopherStoneCaster: Unit | null = null;
+    let philosopherStoneDiscount = 0;
+    const bloodManaReady = bloodManaReadyForPid(g, pid);
+    let actualAuraCost = apexFree ? 0 : cost;
+    if (!baseThresholdMet || actualAuraCost > 0) {
+      const mixChoice = await chooseMixBearerForCard(g, pid, card, {
+        allowSkip: baseThresholdMet && canCoverSpellCostWithManaOrLife(g, pid, actualAuraCost),
+        title: 'Mix',
+        message: !baseThresholdMet
+          ? `Choose a charged Mix bearer for ${card.name} to waive its threshold${actualAuraCost > 0 ? ' and reduce its cost' : ''}.`
+          : `Choose a charged Mix bearer for ${card.name}, or cast without Mix.`,
+      });
+      if (mixChoice.kind === 'cancel') {
+        cancelPendingPlay(`${card.name} cast cancelled.`);
+        return;
+      }
+      if (mixChoice.kind === 'chosen') {
+        mixBearer = mixChoice.bearer;
+        mixElementUsed = mixChoice.element;
+        mixDiscount = Math.min(actualAuraCost, 3);
+        actualAuraCost = Math.max(0, actualAuraCost - mixDiscount);
+      } else if (!baseThresholdMet) {
+        g.log.unshift('Cannot cast aura (threshold/mana).');
+        return;
+      }
+    }
+    if (actualAuraCost > 0 && card.element) {
+      const stoneChoice = await choosePhilosopherStoneBearerForCard(g, pid, card, {
+        allowSkip: canCoverSpellCostWithManaOrLife(g, pid, actualAuraCost),
+        message: `Choose a bearer of Philosopher's Stone for ${card.name}, or cast without the discount.`,
+      });
+      if (stoneChoice.kind === 'cancel') {
+        cancelPendingPlay(`${card.name} cast cancelled.`);
+        return;
+      }
+      if (stoneChoice.kind === 'chosen') {
+        philosopherStoneCaster = stoneChoice.caster;
+        philosopherStoneDiscount = Math.min(actualAuraCost, philosopherStoneDiscountForCaster(g, philosopherStoneCaster, card.element));
+        actualAuraCost = Math.max(0, actualAuraCost - philosopherStoneDiscount);
+      }
+    }
+    if (!apexFree && g.mana[pid] < actualAuraCost && !bloodManaReady) { g.log.unshift('Not enough mana.'); return }
+    let auraPaid = false;
+    const commitAuraPayment = () => {
+      if (auraPaid) return;
+      if (!apexFree) resolveSpellCostPayment(g, pid, actualAuraCost, card.name);
+      consumeSpellDiscount(g, pid);
+      if (fourWatersApplies) {
+        const store = (g as any)._fourWaters as Record<PlayerId, { turn: number; active: boolean }> | undefined;
+        if (store) delete store[pid];
+      }
+      if (philosopherStoneCaster && philosopherStoneDiscount > 0 && card.element) {
+        markPhilosopherStoneUsed(g, philosopherStoneCaster, card.element);
+        g.log.unshift(`Philosopher's Stone reduces ${card.name} by (${philosopherStoneDiscount}).`);
+      }
+      if (mixBearer && mixElementUsed) {
+        consumeMixChargeForBearer(g, mixBearer, mixElementUsed);
+        g.log.unshift(`${mixBearer.name ?? 'The caster'} expends Mix ${mixElementUsed}, reducing ${card.name} by (${mixDiscount}) and waiving its threshold.`);
+      }
+      if (apexFree && (g as any)._freeSpellCast) (g as any)._freeSpellCast.used = true;
+      auraPaid = true;
+    };
 
     const isSow = /^Sow the Earth$/i.test(card.name ?? '');
     const isSalt = /^Salt the Earth$/i.test(card.name ?? '');
@@ -45690,10 +48686,11 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
       villageFootSoldierGenesis(g, pid, x, y, site.name);
       triggerBoneRabbleOnSitePlay(g, pid, x, y, site);
       triggerBoulevardOfBonesOnSitePlay(g, x, y);
-      runSiteGenesis(g, pid, x, y, top);
+      runPlacedSiteGenesis(g, pid, x, y, top);
       handleCardPlayed(g, pid, card as Card);
+      removeNonMagicCardFromSource(g);
       sendToCemetery(g, pid, structuredClone(card));
-      spendMana(g, pid, cost);
+      commitAuraPayment();
       delete (g as any)._pendingPlay;
       return;
     }
@@ -45738,7 +48735,7 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
         'Choose a border (N, S, E, W) for this aura.',
       );
       if (!choice) {
-        g.log.unshift(`${card.name} placement cancelled.`);
+        cancelPendingPlay(`${card.name} placement cancelled.`);
         return;
       }
       borderDir = choice;
@@ -45797,7 +48794,7 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
       (aura as any)._fallingStarTurns = 3;
     }
     g.auras.push(aura)
-    spendMana(g, pid, cost);
+    commitAuraPayment();
     if (card.name === 'Entangle Terrain') {
       (aura as any)._entangleTurnsLeft = 3;
       (aura as any)._entangleLastTickTurn = g.turnNumber;
@@ -45805,7 +48802,7 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
     if (/^Atlantean Fate$/i.test(card.name ?? '')) {
       atlanteanFateGenesis(g, aura);
     }
-    if (handIdx >= 0) g.handSpells[pid].splice(handIdx, 1)
+    removeNonMagicCardFromSource(g)
     const trackToStore =
       /^Summoning Sphere$/i.test(card.name ?? '') ||
       /^Mariner's Curse$/i.test(card.name ?? '');
@@ -45828,6 +48825,9 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
   }
 
   if (card.kind === 'ArtifactCard') {
+    const apexFree = apexFreeCastAvailable(g, pid);
+    const fourWatersApplies = fourWatersAppliesToCard(g, pid, card);
+    const bloodManaReady = bloodManaReadyForPid(g, pid);
     if (!canConjureArtifact(g, pid, card)) {
       g.log.unshift('Cannot conjure artifact (mana).');
       delete (g as any)._pendingPlay;
@@ -45881,7 +48881,7 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
             cancelLabel: 'Cancel',
           });
           if (idx == null || idx < 0 || idx >= carriers.length) {
-            g.log.unshift('Just a Rock cancelled.');
+            cancelPendingPlay('Just a Rock cancelled.');
             return;
           }
           chosen = carriers[idx];
@@ -45909,7 +48909,7 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
             cancelLabel: 'Cancel',
           });
           if (idx == null || idx < 0 || idx >= chosen.artifacts.length) {
-            g.log.unshift('Just a Rock cancelled.');
+            cancelPendingPlay('Just a Rock cancelled.');
             return;
           }
           targetArtifact = chosen.artifacts[idx];
@@ -45919,9 +48919,47 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
       const conjureSite = cellOf(g, x, y).site;
       const atForge = isDwarvenForgeSite(conjureSite);
       const weaponOrArmorCard = cardIsWeaponOrArmor(card);
-      let actualCost = modifiedCostFor(g, pid, card, card.cost);
+      let actualCost = apexFree ? 0 : modifiedCostFor(g, pid, card, card.cost);
+      if (fourWatersApplies) actualCost = Math.max(0, actualCost - 4);
       if (atForge && weaponOrArmorCard) actualCost = Math.max(0, actualCost - 1);
-      if (g.mana[pid] < actualCost) {
+      let mixBearer: Unit | null = null;
+      let mixElementUsed: Elem | null = null;
+      let mixDiscount = 0;
+      if (actualCost > 0) {
+        const mixChoice = await chooseMixBearerForCard(g, pid, card, {
+          allowSkip: canCoverSpellCostWithManaOrLife(g, pid, actualCost),
+          title: 'Mix',
+          message: `Choose a charged Mix bearer for ${card.name}, or cast without Mix.`,
+        });
+        if (mixChoice.kind === 'cancel') {
+          cancelPendingPlay(`${card.name} cancelled.`);
+          return;
+        }
+        if (mixChoice.kind === 'chosen') {
+          mixBearer = mixChoice.bearer;
+          mixElementUsed = mixChoice.element;
+          mixDiscount = Math.min(actualCost, 3);
+          actualCost = Math.max(0, actualCost - mixDiscount);
+        }
+      }
+      let philosopherStoneCaster: Unit | null = null;
+      let philosopherStoneDiscount = 0;
+      if (actualCost > 0 && card.element) {
+        const stoneChoice = await choosePhilosopherStoneBearerForCard(g, pid, card, {
+          allowSkip: canCoverSpellCostWithManaOrLife(g, pid, actualCost),
+          message: `Choose a bearer of Philosopher's Stone for ${card.name}, or cast without the discount.`,
+        });
+        if (stoneChoice.kind === 'cancel') {
+          cancelPendingPlay(`${card.name} cancelled.`);
+          return;
+        }
+        if (stoneChoice.kind === 'chosen') {
+          philosopherStoneCaster = stoneChoice.caster;
+          philosopherStoneDiscount = Math.min(actualCost, philosopherStoneDiscountForCaster(g, philosopherStoneCaster, card.element));
+          actualCost = Math.max(0, actualCost - philosopherStoneDiscount);
+        }
+      }
+      if (!apexFree && g.mana[pid] < actualCost && !bloodManaReady) {
         g.log.unshift('Not enough mana.');
         delete (g as any)._pendingPlay;
         return;
@@ -45941,26 +48979,40 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
       }
 
       let gState = getLatestGameState?.() ?? g;
-      spendMana(gState, pid, actualCost);
+      if (!apexFree) resolveSpellCostPayment(gState, pid, actualCost, card.name);
+      consumeSpellDiscount(gState, pid);
+      if (fourWatersApplies) {
+        const store = (gState as any)._fourWaters as Record<PlayerId, { turn: number; active: boolean }> | undefined;
+        if (store) delete store[pid];
+      }
+      if (philosopherStoneCaster && philosopherStoneDiscount > 0 && card.element) {
+        markPhilosopherStoneUsed(gState, philosopherStoneCaster, card.element);
+        gState.log.unshift(`Philosopher's Stone reduces ${card.name} by (${philosopherStoneDiscount}).`);
+      }
+      if (mixBearer && mixElementUsed) {
+        consumeMixChargeForBearer(gState, mixBearer, mixElementUsed);
+        gState.log.unshift(`${mixBearer.name ?? 'The caster'} expends Mix ${mixElementUsed}, reducing ${card.name} by (${mixDiscount}).`);
+      }
+      if (apexFree && (gState as any)._freeSpellCast) (gState as any)._freeSpellCast.used = true;
       destroyArtifact(gState, targetArtifact, { log: `Just a Rock banishes ${targetArtifact.name} from ${chosen.unit.name}.` });
 
       const art: Artifact = {
         id: uid(),
         kind: 'Artifact',
         name,
-        player: card.isMonument ? pid : null,
+        player: artifactCardActsAsMonument(card) ? pid : null,
         owner: pid,
         x: (chosen.unit as any).x ?? x,
         y: (chosen.unit as any).y ?? y,
         region: ((chosen.unit as any).region ?? 'surface') as Region,
         carriedBy: (chosen.unit as any).id ?? null,
-        isMonument: !!card.isMonument,
+        isMonument: artifactCardActsAsMonument(card),
         isAutomaton: !!card.isAutomaton || (card.subTypes ?? []).some(s => /automaton/i.test(String(s))),
         image: card.image,
         subTypes: card.subTypes ? [...card.subTypes] : undefined,
         cost: card.cost ?? 0,
       };
-      if (artifactHasSubtype(art, 'Monument')) art.isMonument = true;
+      art.isMonument = artifactActsAsMonument(art);
       (art as any)._srcCard = card;
 
       gState.artifacts.push(art);
@@ -45981,9 +49033,7 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
       }
       onArtifactConjured(gState, art);
 
-      if (handIdx >= 0) gState.handSpells[pid].splice(handIdx, 1);
-      const cleanupIdx = gState.handSpells[pid].findIndex(c => c.id === card.id);
-      if (cleanupIdx >= 0) gState.handSpells[pid].splice(cleanupIdx, 1);
+      removeNonMagicCardFromSource(gState);
       handleCardPlayed(gState, pid, card as Card);
       delete (gState as any)._pendingPlay;
       return;
@@ -46022,7 +49072,7 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
           cancelLabel: 'Cancel',
         })
         if (idx == null || idx < 0 || idx >= pool.length) {
-          g.log.unshift(`${name} cancelled.`)
+          cancelPendingPlay(`${name} cancelled.`)
           return
         }
         targetUnit = pool[idx]
@@ -46043,13 +49093,13 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
           id: '__preview',
           kind: 'Artifact',
           name: card.name,
-          player: card.isMonument ? pid : null,
+          player: artifactCardActsAsMonument(card) ? pid : null,
           owner: pid,
           x,
           y,
           region: 'surface',
           carriedBy: null,
-          isMonument: !!card.isMonument,
+          isMonument: artifactCardActsAsMonument(card),
           isAutomaton: !!card.isAutomaton || (card.subTypes ?? []).some((s) => /automaton/i.test(String(s))),
           image: card.image,
           subTypes: card.subTypes ? [...card.subTypes] : undefined,
@@ -46069,7 +49119,8 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
     const atForge = isDwarvenForgeSite(conjureSite);
     const weaponOrArmorCard = cardIsWeaponOrArmor(card);
     const requiresCarrierPlacement = !onSurfaceICtrl(x, y) && !(atForge && weaponOrArmorCard);
-    let actualCost = modifiedCostFor(g, pid, card, card.cost)
+    let actualCost = apexFree ? 0 : modifiedCostFor(g, pid, card, card.cost)
+    if (fourWatersApplies) actualCost = Math.max(0, actualCost - 4);
     if (atForge && weaponOrArmorCard) actualCost = Math.max(0, actualCost - 1);
     if (/^I Am Colossus!$/i.test(name ?? '')) {
       const candidates: Array<{ kind: 'board' | 'hand' | 'cemetery'; id: string; label: string }> = [];
@@ -46129,7 +49180,7 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
               cancelLabel: 'Cancel',
             });
             if (!chosen) {
-              g.log.unshift('I Am Colossus! conjuring cancelled.');
+              cancelPendingPlay('I Am Colossus! conjuring cancelled.');
               return;
             }
             const unique = Array.from(new Set(chosen)).filter(i => i >= 0 && i < candidates.length);
@@ -46180,7 +49231,44 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
         }
       }
     }
-    if (g.mana[pid] < actualCost) {
+    let mixBearer: Unit | null = null;
+    let mixElementUsed: Elem | null = null;
+    let mixDiscount = 0;
+    if (actualCost > 0) {
+      const mixChoice = await chooseMixBearerForCard(g, pid, card, {
+        allowSkip: canCoverSpellCostWithManaOrLife(g, pid, actualCost),
+        title: 'Mix',
+        message: `Choose a charged Mix bearer for ${card.name}, or cast without Mix.`,
+      });
+      if (mixChoice.kind === 'cancel') {
+        cancelPendingPlay(`${name} conjuring cancelled.`);
+        return;
+      }
+      if (mixChoice.kind === 'chosen') {
+        mixBearer = mixChoice.bearer;
+        mixElementUsed = mixChoice.element;
+        mixDiscount = Math.min(actualCost, 3);
+        actualCost = Math.max(0, actualCost - mixDiscount);
+      }
+    }
+    let philosopherStoneCaster: Unit | null = null;
+    let philosopherStoneDiscount = 0;
+    if (actualCost > 0 && card.element) {
+      const stoneChoice = await choosePhilosopherStoneBearerForCard(g, pid, card, {
+        allowSkip: canCoverSpellCostWithManaOrLife(g, pid, actualCost),
+        message: `Choose a bearer of Philosopher's Stone for ${card.name}, or cast without the discount.`,
+      });
+      if (stoneChoice.kind === 'cancel') {
+        cancelPendingPlay(`${name} conjuring cancelled.`);
+        return;
+      }
+      if (stoneChoice.kind === 'chosen') {
+        philosopherStoneCaster = stoneChoice.caster;
+        philosopherStoneDiscount = Math.min(actualCost, philosopherStoneDiscountForCaster(g, philosopherStoneCaster, card.element));
+        actualCost = Math.max(0, actualCost - philosopherStoneDiscount);
+      }
+    }
+    if (!apexFree && g.mana[pid] < actualCost && !bloodManaReady) {
       g.log.unshift('Not enough mana.');
       delete (g as any)._pendingPlay;
       return;
@@ -46204,7 +49292,21 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
     const commitArtifactPayment = () => {
       if (artifactPaid) return;
       gState = getLatestGameState?.() ?? gState;
-      spendMana(gState, pid, actualCost);
+      if (!apexFree) resolveSpellCostPayment(gState, pid, actualCost, card.name);
+      consumeSpellDiscount(gState, pid);
+      if (fourWatersApplies) {
+        const store = (gState as any)._fourWaters as Record<PlayerId, { turn: number; active: boolean }> | undefined;
+        if (store) delete store[pid];
+      }
+      if (philosopherStoneCaster && philosopherStoneDiscount > 0 && card.element) {
+        markPhilosopherStoneUsed(gState, philosopherStoneCaster, card.element);
+        gState.log.unshift(`Philosopher's Stone reduces ${card.name} by (${philosopherStoneDiscount}).`);
+      }
+      if (mixBearer && mixElementUsed) {
+        consumeMixChargeForBearer(gState, mixBearer, mixElementUsed);
+        gState.log.unshift(`${mixBearer.name ?? 'The caster'} expends Mix ${mixElementUsed}, reducing ${card.name} by (${mixDiscount}).`);
+      }
+      if (apexFree && (gState as any)._freeSpellCast) (gState as any)._freeSpellCast.used = true;
       artifactPaid = true;
     };
 
@@ -46212,19 +49314,19 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
       id: uid(),
       kind: 'Artifact',
       name,
-      player: card.isMonument ? pid : null,
+      player: artifactCardActsAsMonument(card) ? pid : null,
       owner: pid,
       x, y,
       region: 'surface',
       carriedBy: null,
-      isMonument: !!card.isMonument,
+      isMonument: artifactCardActsAsMonument(card),
       isAutomaton: !!card.isAutomaton || (card.subTypes ?? []).some(s => /automaton/i.test(String(s))),
       image: card.image,
       subTypes: card.subTypes ? [...card.subTypes] : undefined,
       cost: card.cost ?? 0,
     };
     (art as any)._srcCard = card
-    if (artifactHasSubtype(art, 'Monument')) art.isMonument = true;
+    art.isMonument = artifactActsAsMonument(art);
 
     if (/^Scarecrow$/i.test(name) || /^Undertaker Engine$/i.test(name)) {
       art.isMonument = true;
@@ -46329,7 +49431,11 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
             allowCancel: true,
             cancelLabel: 'Cancel',
           })
-          if (idx != null && idx >= 0 && idx < friendly.length) carriedBy = friendly[idx]!
+          if (idx == null || idx < 0 || idx >= friendly.length) {
+            cancelPendingPlay(`${name} conjuring cancelled.`);
+            return;
+          }
+          carriedBy = friendly[idx]!
         }
       }
 
@@ -46364,9 +49470,7 @@ async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
     }
 
     gState = getLatestGameState?.() ?? gState;
-    if (handIdx >= 0) gState.handSpells[pid].splice(handIdx, 1)
-    const cleanupIdx = gState.handSpells[pid].findIndex(c => c.id === card.id)
-    if (cleanupIdx >= 0) gState.handSpells[pid].splice(cleanupIdx, 1)
+    removeNonMagicCardFromSource(gState)
     handleCardPlayed(gState, pid, card as Card);
     delete (gState as any)._pendingPlay
     applyHoundsAuraForAll(gState);
@@ -46944,7 +50048,7 @@ function addCarriedArtifactActions(
       const spellcaster = isSpellcasterNow(g, unit) && !unitIsSilenced(g, unit);
       acts.push({
         label: 'Book of the Dead — Raise',
-        title: 'Once on your turn, cast a dead minion here. It becomes Undead and is banished if it dies.',
+        title: 'Once on your turn, cast a dead minion to a legal location. It becomes Undead and is banished if it dies.',
         disabled: !isMyTurn || usedTurn || !spellcaster || dead.length === 0 || artifactIsSilenced(g, art),
         onClick: () => {
           void (async () => {
@@ -47000,16 +50104,9 @@ function addCarriedArtifactActions(
               pick = deadNow.slice().sort((a, b) => (b.cost ?? 0) - (a.cost ?? 0))[0];
             }
 
-            const ux = (unit as any).x as number;
-            const uy = (unit as any).y as number;
-            const region = ((unit as any).region ?? 'surface') as Region;
-            if (!Number.isFinite(ux) || !Number.isFinite(uy)) {
-              gState.log.unshift('Book of the Dead cannot find a valid casting location.');
-              setGameFn(structuredClone(gState));
-              return;
-            }
-            if (!canSummonHere(gState, owner, ux, uy, region, pick)) {
-              gState.log.unshift('Book of the Dead cannot summon that minion here.');
+            const castingLocations = bookOfDeadCastingLocations(gState, owner, pick);
+            if (castingLocations.length === 0) {
+              gState.log.unshift('Book of the Dead finds no legal location for that minion.');
               setGameFn(structuredClone(gState));
               return;
             }
@@ -47025,6 +50122,31 @@ function addCarriedArtifactActions(
               setGameFn(structuredClone(gState));
               return;
             }
+            let castingLocation = castingLocations[0];
+            if (!isCpuPlayer(gState, owner)) {
+              const locationIndex = await uiSelectOne<number>({
+                title: 'Book of the Dead',
+                message: formatTileText(gState, `Choose where to cast ${pick.name}.`),
+                options: castingLocations.map((location, index) => {
+                  const siteName = cellOf(gState, location.x, location.y).site?.name ?? 'Void';
+                  return {
+                    label: formatTileText(
+                      gState,
+                      `${tileLabel(gState, location.x, location.y)} — ${siteName} [${location.region}]`,
+                    ),
+                    value: index,
+                  };
+                }),
+                allowCancel: true,
+                cancelLabel: 'Cancel',
+              });
+              if (locationIndex == null || locationIndex < 0 || locationIndex >= castingLocations.length) {
+                gState.log.unshift('Book of the Dead activation cancelled.');
+                setGameFn(structuredClone(gState));
+                return;
+              }
+              castingLocation = castingLocations[locationIndex];
+            }
             const idx = cemeteryNow.findIndex(c => c.id === pick.id);
             if (idx < 0) {
               gState.log.unshift('Book of the Dead cannot locate that minion.');
@@ -47039,11 +50161,24 @@ function addCarriedArtifactActions(
               subTypes,
             };
             spendMana(gState, owner, cost);
-            const summoned = summonUnitCardAt(gState, owner, undeadCard, ux, uy, region);
+            const summoned = summonUnitCardAt(
+              gState,
+              owner,
+              undeadCard,
+              castingLocation.x,
+              castingLocation.y,
+              castingLocation.region,
+            );
             if (summoned) {
               (summoned as any)._banishOnDeath = true;
               (art as any)._bookOfDeadTurn = gState.turnNumber;
-              gState.log.unshift(`Book of the Dead raises ${summoned.name} as Undead.`);
+              gState.log.unshift(
+                `Book of the Dead raises ${summoned.name} as Undead at ${tileLabel(
+                  gState,
+                  castingLocation.x,
+                  castingLocation.y,
+                )} ${castingLocation.region}.`,
+              );
             } else {
               sendToCemetery(gState, owner, removed);
               gState.log.unshift('Book of the Dead fails to summon the minion.');
@@ -47910,7 +51045,7 @@ function strikeDamagePlus(g: Game, u: Unit): number {
   return tokenPowerPlus(g, u as Token, 'strike');
 }
 
-function unitThresholdHPPlus(g: Game, u: Unit): number {
+export function unitThresholdHPPlus(g: Game, u: Unit): number {
   const rawPower = u.kind === 'Avatar'
     ? avatarPowerPlus(g, u as Avatar)
     : tokenPowerPlus(g, u as Token, 'threshold');
@@ -47991,6 +51126,10 @@ function abilityCtx(state: Game, pid: PlayerId): AbilityCtx { return { state, pi
 const __AVATAR_ABILITIES__: Record<string, AvatarAbility> = Object.create(null)
 function registerAbility(name: string, a: AvatarAbility) { __AVATAR_ABILITIES__[name] = a }
 function getAvatarAbility(name: string) { return __AVATAR_ABILITIES__[name] }
+
+export function activateAvatarSecondaryForTest(g: Game, pid: PlayerId): void {
+  getAvatarAbility(g.avatars[pid]?.name ?? '')?.tapSecondary?.(abilityCtx(g, pid));
+}
 
 const SharedTapPrimary = (ctx: AbilityCtx) => { tapAvatarForSite(ctx.state, ctx.pid) }
 
@@ -48733,11 +51872,169 @@ registerAbility('Dragonlord', {
   },
 })
 
+function riftPlanPullsApartPartialLine(g: Game, x: number, y: number, plan: RiftSplitPlan): boolean {
+  const stationaryNeighbor = plan.kind === 'row'
+    ? { x: x + (plan.direction === 'positive' ? -1 : 1), y }
+    : { x, y: y + (plan.direction === 'positive' ? -1 : 1) };
+  if (!inside(g, stationaryNeighbor.x, stationaryNeighbor.y)) return false;
+  const movingSite = cellOf(g, x, y).site;
+  const stationarySite = cellOf(g, stationaryNeighbor.x, stationaryNeighbor.y).site;
+  return !!(
+    movingSite && !movingSite.rubble &&
+    stationarySite && !stationarySite.rubble
+  );
+}
+
+function lavamancerSplitOptions(g: Game): Array<{ x: number; y: number; plan: RiftSplitPlan }> {
+  const options: Array<{ x: number; y: number; plan: RiftSplitPlan }> = [];
+  for (let y = 0; y < g.height; y++) for (let x = 0; x < g.width; x++) {
+    const site = cellOf(g, x, y).site;
+    if (!site || site.rubble) continue;
+    const row = computeRiftRowPlan(g, x, y);
+    const column = computeRiftColumnPlan(g, x, y);
+    if (row && riftPlanPullsApartPartialLine(g, x, y, row)) options.push({ x, y, plan: row });
+    if (column && riftPlanPullsApartPartialLine(g, x, y, column)) options.push({ x, y, plan: column });
+  }
+  return options;
+}
+
+function resolveLavamancerRubble(g: Game, pid: PlayerId, x: number, y: number): void {
+  const cell = cellOf(g, x, y);
+  const rubble: Site = {
+    id: uid(),
+    type: 'Site',
+    name: RUBBLE_CARD_NAME,
+    controller: null,
+    elements: [],
+    isWater: false,
+    rubble: true,
+    floodedByPid: null,
+    justPlaced: true,
+    image: rubbleCardMeta.image ?? DEFAULT_RUBBLE_IMAGE,
+  };
+  applyRubbleCardDetails(rubble);
+  (rubble as any)._pos = { x, y };
+  cell.site = rubble;
+
+  const victims = new Map<string, Token>();
+  const locations = [{ x, y }, ...nearbyCoords8(g, x, y).map(([nx, ny]) => ({ x: nx, y: ny }))];
+  for (const location of locations) {
+    for (const unit of cellOf(g, location.x, location.y).units) {
+      if (unit.kind === 'Avatar') continue;
+      victims.set(unit.id, unit as Token);
+    }
+  }
+  for (const victim of victims.values()) {
+    damageUnit(g, victim, 1, { sourceElement: 'Fire', isDamage: true });
+  }
+  emitFxEvent(g, {
+    kind: 'impact',
+    x,
+    y,
+    pid,
+    cardName: 'Lavamancer',
+    source: 'effect',
+  });
+  g.log.unshift(
+    victims.size > 0
+      ? `Lavamancer fills the breach with Rubble, dealing 1 damage to ${victims.size} nearby minion(s).`
+      : 'Lavamancer fills the breach with Rubble; no minions are near it.',
+  );
+}
+
+registerAbility('Lavamancer', {
+  name: 'Lavamancer',
+  tapPrimary: SharedTapPrimary,
+  tapSecondary: ({ state: g, pid }) => {
+    if (g.turn !== pid || g.phase !== 'Main') {
+      g.log.unshift('Lavamancer can reshape the realm only during your main phase.');
+      return;
+    }
+    const fireThreshold = threshold(g, pid).Fire ?? 0;
+    if (fireThreshold < 4) {
+      g.log.unshift('Lavamancer requires four Fire threshold to pull apart the realm.');
+      return;
+    }
+    if ((g.mana[pid] ?? 0) < 3) {
+      g.log.unshift('Lavamancer requires (3) mana to pull apart the realm.');
+      return;
+    }
+    const initialOptions = lavamancerSplitOptions(g);
+    if (initialOptions.length === 0) {
+      g.log.unshift('Lavamancer finds no partial row or column that can be pulled apart.');
+      return;
+    }
+
+    void (async () => {
+      let selected = initialOptions[0];
+      if (!isCpuPlayer(g, pid)) {
+        const index = await uiSelectOne<number>({
+          title: 'Lavamancer — Pull Apart the Realm',
+          message: formatTileText(g, 'Choose the breach to create. The opened location becomes damaging Rubble.'),
+          options: initialOptions.map((option, optionIndex) => ({
+            label: formatTileText(
+              g,
+              `${option.plan.kind === 'row' ? 'Row' : 'Column'} at (${option.x + 1}, ${option.y + 1}) — ${describeRiftDirection(option.plan)}`,
+            ),
+            value: optionIndex,
+            description: cellOf(g, option.x, option.y).site?.name ?? 'Site',
+          })),
+          allowCancel: true,
+          cancelLabel: 'Cancel',
+        });
+        if (index == null || index < 0 || index >= initialOptions.length) {
+          g.log.unshift('Lavamancer leaves the realm intact.');
+          requestGameSync?.();
+          return;
+        }
+        selected = initialOptions[index];
+      }
+
+      const latest = getLatestGameState?.() ?? g;
+      if ((latest.mana[pid] ?? 0) < 3) {
+        latest.log.unshift('Lavamancer no longer has enough mana.');
+        requestGameSync?.();
+        return;
+      }
+      const refreshed = lavamancerSplitOptions(latest).find((option) =>
+        option.x === selected.x &&
+        option.y === selected.y &&
+        option.plan.kind === selected.plan.kind &&
+        option.plan.direction === selected.plan.direction
+      );
+      if (!refreshed || !executeRiftSplitPlan(latest, refreshed.plan)) {
+        latest.log.unshift('Lavamancer can no longer pull apart that line.');
+        requestGameSync?.();
+        return;
+      }
+      spendMana(latest, pid, 3, { reason: 'Lavamancer' });
+      resolveLavamancerRubble(latest, pid, refreshed.x, refreshed.y);
+      requestGameSync?.();
+    })();
+  },
+});
+
 registerAbility('Druid', {
   name: 'Druid',
   tapPrimary: SharedTapPrimary,
   tapSecondary: (ctx) => {
     const g = ctx.state, pid = ctx.pid, av = g.avatars[pid]
+    if ((av as any)._flipped) {
+      g.log.unshift('Druid has already summoned Bruin and is permanently flipped.');
+      return;
+    }
+    if (g.turn !== pid || g.phase !== 'Main' || !canTapToPay(g, av)) {
+      g.log.unshift('Druid must be ready during your main phase to summon Bruin.');
+      return;
+    }
+    const mockCourtTax = countActiveCourtSites(g, /^Mock Court$/i);
+    if ((g.mana[pid] ?? 0) < mockCourtTax) {
+      g.log.unshift(`Mock Court prevents Bruin from being summoned — P${pid} cannot pay (${mockCourtTax}).`);
+      return;
+    }
+    if (mockCourtTax > 0) spendMana(g, pid, mockCourtTax, { reason: 'Mock Court summon tax' });
+    av.tapped = true;
+    av.interactedThisTurn = true;
     const cell = cellOf(g, av.x, av.y)
     const bruin: Token = {
       id: uid(), kind: 'Token', name: 'Bruin', element: 'Earth', player: pid, x: av.x, y: av.y, region: 'surface',
@@ -48750,6 +52047,10 @@ registerAbility('Druid', {
     g.log.unshift('Druid summons Bruin and flips.')
   },
 })
+
+export function activateAvatarSpecialForTest(g: Game, pid: PlayerId): void {
+  getAvatarAbility(g.avatars[pid]?.name ?? '')?.tapSecondary?.(abilityCtx(g, pid));
+}
 
 registerAbility('Elementalist', {
   name: 'Elementalist',
@@ -48859,8 +52160,6 @@ registerAbility('Flamecaller', {
     if (g.turn !== pid || g.phase !== 'Main') { g.log.unshift('Flamecaller: not your main phase.'); return; }
     if (av.tapped) { g.log.unshift('Flamecaller: avatar already tapped.'); return; }
 
-    av.tapped = true;
-
     const gy = g.cemetery[pid];
     const fireDead = gy.filter(c => c.kind === 'Unit' && (c as any).element === 'Fire');
     if (fireDead.length === 0) { g.log.unshift('Flamecaller: no dead Fire minions to banish.'); return; }
@@ -48871,55 +52170,75 @@ registerAbility('Flamecaller', {
       total += Math.max(0, th?.Fire ?? 0);
     }
 
+    if (total <= 0) { g.log.unshift('Flamecaller: total damage is 0 — nothing happens.'); return; }
+
+    const cpuShot = isCpuPlayer(g, pid) ? cpuChooseFlamecallerShot(g, pid, av, total) : null;
+    if (isCpuPlayer(g, pid) && !cpuShot) {
+      g.log.unshift('Flamecaller holds its fire — no favorable projectile lane.');
+      return;
+    }
+
+    av.tapped = true;
+    av.interactedThisTurn = true;
     recordBanishedCards(g, pid, fireDead);
     g.cemetery[pid] = gy.filter(c => !fireDead.includes(c));
     g.log.unshift(`Flamecaller banishes ${fireDead.length} dead Fire minion(s). Total Fire threshold = ${total}.`);
 
-    if (total <= 0) { g.log.unshift('Flamecaller: total damage is 0 — nothing happens.'); return; }
-
     void (async () => {
-      const dir = await uiSelectOne<'N' | 'S' | 'E' | 'W'>({
-        title: 'Flamecaller',
-        message: 'Shoot direction (N, S, E, W)',
-        options: [
-          { label: 'North', value: 'N' },
-          { label: 'South', value: 'S' },
-          { label: 'East', value: 'E' },
-          { label: 'West', value: 'W' },
-        ],
-        allowCancel: true,
-        cancelLabel: 'Cancel',
-      });
+      const dir = cpuShot?.dir ?? await uiSelectOne<'N' | 'S' | 'E' | 'W'>({
+          title: 'Flamecaller',
+          message: 'Shoot direction (N, S, E, W)',
+          options: [
+            { label: 'North', value: 'N' },
+            { label: 'South', value: 'S' },
+            { label: 'East', value: 'E' },
+            { label: 'West', value: 'W' },
+          ],
+          allowCancel: true,
+          cancelLabel: 'Cancel',
+        });
       if (!dir) { g.log.unshift('Flamecaller: cancelled.'); return; }
 
       await shootCustomProjectile(g, { x: av.x, y: av.y, region: av.region }, dir, total, 'Flamecaller', {
         sourceElement: 'Fire',
         sourceUnit: av,
+        preferredTargetId: cpuShot ? (cpuShot.target as any).id : undefined,
       });
       requestGameSync?.();
     })();
   },
 });
 
+export function activateGeomancerRubbleReplacement(g: Game, pid: PlayerId): boolean {
+  const av = g.avatars[pid];
+  if (av.tapped) { g.log.unshift('Geomancer is already tapped.'); return false; }
+  const rubbleTarget = adjacentCoords(g, av.x, av.y).find(([x, y]) => cellOf(g, x, y).site?.rubble);
+  if (!rubbleTarget) { g.log.unshift('Geomancer: no adjacent Rubble to replace.'); return false; }
+  const top = g.decks[pid].atlas[0];
+  if (!top) { g.log.unshift('Geomancer: atlas empty.'); return false; }
+  if (top.kind !== 'Site') { g.log.unshift('Geomancer: the top Atlas card is not a site.'); return false; }
+
+  av.tapped = true;
+  av.interactedThisTurn = true;
+  g.decks[pid].atlas.shift();
+  const [x, y] = rubbleTarget;
+  forcePlaceSite(
+    g,
+    pid,
+    x,
+    y,
+    top,
+    'Geomancer',
+    `Geomancer replaces Rubble at (${x + 1}, ${y + 1}) with the top Atlas site, ${top.name}.`,
+  );
+  return true;
+}
+
 registerAbility('Geomancer', {
   name: 'Geomancer',
   tapPrimary: SharedTapPrimary,
-  tapSecondary: (ctx) => {
-    const g = ctx.state, pid = ctx.pid, av = g.avatars[pid]
-    if (av.tapped) { g.log.unshift('Geomancer is already tapped.'); return; }
-    av.tapped = true;
-    av.interactedThisTurn = true;
-    const top = g.decks[pid].atlas.shift(); if (!top) { g.log.unshift('Geomancer: atlas empty.'); return }
-    for (const [x,y] of adjacentCoords(g, av.x, av.y)) {
-      const cell = cellOf(g, x, y)
-      if (cell.site?.rubble) {
-        cell.site = { id: uid(), type:'Site', name: top.name, controller: pid, elements: (top as any).elements ?? [], isWater:false, justPlaced:true }
-        provideMana(g, pid)
-        g.log.unshift(`Geomancer replaces Rubble with ${top.name}.`)
-        return
-      }
-    }
-    g.log.unshift('Geomancer: no adjacent Rubble to replace.')
+  tapSecondary: ({ state, pid }) => {
+    activateGeomancerRubbleReplacement(state, pid);
   },
 })
 
@@ -49717,21 +53036,10 @@ registerAbility('Waveshaper', {
 
     if (candidates.length === 0) { g.log.unshift('Waveshaper: no adjacent site to flood near your body of water.'); return; }
 
-    const prevFlood = g.waveshaperFlood[pid];
-    if (prevFlood) {
-      const s = cellOf(g, prevFlood.x, prevFlood.y).site;
-      if (s && s.floodedByPid === pid) {
-        s.isWater = false;
-        s.floodedByPid = null as any;
-        g.log.unshift(`Waveshaper: previous flooded site at (${prevFlood.x + 1}, ${prevFlood.y + 1}) recedes.`);
-      }
-      g.waveshaperFlood[pid] = null;
-    }
-
     void (async () => {
       let idx = 0;
       if (candidates.length > 1) {
-        const selection = await uiSelectOne<number>({
+        const selection = await uiSelectOneForPid<number>(pid, {
           title: 'Waveshaper',
           message: 'Choose a site to flood (adjacent to your body of water).',
           options: candidates.map((c, i) => ({
@@ -49742,7 +53050,10 @@ registerAbility('Waveshaper', {
           cancelLabel: 'Cancel',
         });
         if (selection == null) {
-          g.log.unshift('Waveshaper: cancelled.');
+          const live = getLatestGameState?.() ?? g;
+          const liveAvatar = live.avatars[pid];
+          if (liveAvatar) liveAvatar.tapped = false;
+          live.log.unshift('Waveshaper: cancelled; the Avatar remains ready.');
           requestGameSync?.();
           return;
         }
@@ -49750,15 +53061,41 @@ registerAbility('Waveshaper', {
       }
 
       const dest = candidates[idx];
+      const live = getLatestGameState?.() ?? g;
+      const liveSite = inside(live, dest.x, dest.y) ? cellOf(live, dest.x, dest.y).site : null;
+      if (!liveSite || liveSite.rubble) {
+        const liveAvatar = live.avatars[pid];
+        if (liveAvatar) liveAvatar.tapped = false;
+        live.log.unshift('Waveshaper: the chosen site is no longer available; the Avatar remains ready.');
+        requestGameSync?.();
+        return;
+      }
 
-      dest.site.isWater = true;
-      dest.site.floodedByPid = pid;
-      dest.site.justPlaced = true;
-      g.waveshaperFlood[pid] = { x: dest.x, y: dest.y };
+      const prevFlood = live.waveshaperFlood[pid];
+      if (prevFlood) {
+        const previous = inside(live, prevFlood.x, prevFlood.y)
+          ? cellOf(live, prevFlood.x, prevFlood.y).site
+          : null;
+        if (previous && previous.floodedByPid === pid) {
+          previous.isWater = Boolean((previous as any)._waveshaperPreviousIsWater);
+          previous.floodedByPid = ((previous as any)._waveshaperPreviousFloodedByPid ?? null) as PlayerId | null;
+          delete (previous as any)._waveshaperPreviousIsWater;
+          delete (previous as any)._waveshaperPreviousFloodedByPid;
+          live.log.unshift(`Waveshaper: previous flooded site at (${prevFlood.x + 1}, ${prevFlood.y + 1}) recedes.`);
+        }
+        live.waveshaperFlood[pid] = null;
+      }
 
-      g.log.unshift(`Waveshaper floods ${dest.site.name} at (${dest.x + 1}, ${dest.y + 1}).`);
+      (liveSite as any)._waveshaperPreviousIsWater = liveSite.isWater;
+      (liveSite as any)._waveshaperPreviousFloodedByPid = liveSite.floodedByPid ?? null;
+      liveSite.isWater = true;
+      liveSite.floodedByPid = pid;
+      liveSite.justPlaced = true;
+      live.waveshaperFlood[pid] = { x: dest.x, y: dest.y };
 
-      const unitsHere = unitArrayAtRegion(g, dest.x, dest.y, 'surface');
+      live.log.unshift(`Waveshaper floods ${liveSite.name} at (${dest.x + 1}, ${dest.y + 1}).`);
+
+      const unitsHere = unitArrayAtRegion(live, dest.x, dest.y, 'surface');
       let tappedCount = 0;
       for (const u of unitsHere) {
         if (u.kind === 'Token' && !(u as Token).submerge) {
@@ -49767,7 +53104,7 @@ registerAbility('Waveshaper', {
           tappedCount++;
         }
       }
-      if (tappedCount > 0) g.log.unshift(`Waveshaper taps ${tappedCount} minion(s) (they won’t untap next time).`);
+      if (tappedCount > 0) live.log.unshift(`Waveshaper taps ${tappedCount} minion(s) (they won’t untap next time).`);
       requestGameSync?.();
     })();
   },
@@ -49831,7 +53168,7 @@ registerAbility('Witch', {
           requestGameSync?.();
           return;
         }
-        applyAvatarDamage(g, targetAv, 2, { isDamage: true, sourceElement: 'Curse' })
+        applyAvatarLifeLoss(g, targetAv, 2)
         g.log.unshift('Witch curses: opponent loses 2 life.')
       } else {
         const targetAv = g.avatars[opp] as any
@@ -49893,7 +53230,7 @@ provideAvatarHostHelpers({
   getAbility: (name) => getAvatarAbility(name),
 })
 
-function modifiedCostFor(game: Game, pid: PlayerId, card: Card, baseCost: number) {
+export function modifiedCostFor(game: Game, pid: PlayerId, card: Card, baseCost: number) {
   let keeningFree = false;
   if (card.kind === 'Unit' && /^Black Knight$/i.test(card.name ?? '')) {
     const myLife = game.avatars[pid]?.life ?? 0;
@@ -49919,7 +53256,7 @@ function modifiedCostFor(game: Game, pid: PlayerId, card: Card, baseCost: number
       baseCost = Math.max(0, baseCost - 1);
     }
   }
-  if (keeningFree) return 0;
+  if (keeningFree) baseCost = 0;
   const A = getAvatarAbility(game.avatars[pid].name)
   const currentTurn = typeof game.turnNumber === 'number' ? game.turnNumber : 0;
   const taxStore = (game as any)._spellTax as Record<PlayerId, number> | undefined;
@@ -49928,9 +53265,18 @@ function modifiedCostFor(game: Game, pid: PlayerId, card: Card, baseCost: number
   const expiresOn = taxExpiry ? taxExpiry[pid] : undefined;
   const tax = expiresOn != null && expiresOn < currentTurn ? 0 : storedTax;
   const delta = A?.onCosting?.(abilityCtx(game, pid), card, baseCost) ?? 0
-  const discount = card.kind === 'Spell' ? (((game as any)._spellDiscount ?? {})[pid] ?? 0) : 0
-  const mixDiscount = card.kind === 'Spell' && mixChargeCountForSpell(game, pid, card) > 0 ? 3 : 0
-  return Math.max(0, baseCost + delta + (card.kind === 'Spell' ? tax : 0) - discount - mixDiscount)
+  const discount = isSpellbookSpellCard(card) ? (((game as any)._spellDiscount ?? {})[pid] ?? 0) : 0
+  const rarity = String((card as any).rarity ?? '').toLowerCase();
+  const equityTax = isSpellbookSpellCard(card)
+    ? countActiveCourtSites(game, /^Court of Equity$/i) * (rarity === 'unique' ? 2 : rarity === 'elite' ? 1 : 0)
+    : 0;
+  const mockCourtTax = card.kind === 'Unit' && rarity === 'ordinary'
+    ? countActiveCourtSites(game, /^Mock Court$/i)
+    : 0;
+  return Math.max(
+    0,
+    baseCost + delta + equityTax + mockCourtTax + (isSpellbookSpellCard(card) ? tax : 0) - discount,
+  )
 }
 
 function consumeSpellDiscount(game: Game, pid: PlayerId) {
@@ -49938,6 +53284,8 @@ function consumeSpellDiscount(game: Game, pid: PlayerId) {
     (game as any)._spellDiscount[pid] = 0;
   }
 }
+
+const HotSeatPromptFacingContext = React.createContext(false)
 
 function ModalShell({
   title,
@@ -49952,6 +53300,7 @@ function ModalShell({
   footer?: React.ReactNode
   dismissible?: boolean
 }) {
+  const facePlayerTwo = React.useContext(HotSeatPromptFacingContext)
   return (
     <div
       style={{ position: 'fixed', inset: 0, zIndex: 2600, background: 'rgba(0,0,0,.55)', display: 'grid', placeItems: 'center' }}
@@ -49961,7 +53310,17 @@ function ModalShell({
     >
       <div
         className="panel stack"
-        style={{ minWidth: 320, maxWidth: 520, background: '#0b1116', border: '1px solid #2a3543', borderRadius: 12, padding: 12 }}
+        data-hotseat-facing={facePlayerTwo ? 'player-two' : 'shared'}
+        style={{
+          minWidth: 320,
+          maxWidth: 520,
+          background: '#0b1116',
+          border: '1px solid #2a3543',
+          borderRadius: 12,
+          padding: 12,
+          transform: facePlayerTwo ? 'rotate(180deg)' : undefined,
+          transformOrigin: 'center',
+        }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="title" style={{ marginBottom: 8 }}>{title}</div>
@@ -50665,10 +54024,15 @@ function AlertModal({
 function HotSeatCurtain({
   pid,
   onContinue,
+  layout = 'pass-device',
+  stage = 'turn',
 }: {
   pid: PlayerId
   onContinue: () => void
+  layout?: HotSeatLayout
+  stage?: 'turn' | 'mulligan'
 }) {
+  const oppositeSeat = layout === 'opposite-sides' && pid === 2
   return (
     <div
       style={{
@@ -50684,23 +54048,36 @@ function HotSeatCurtain({
     >
       <div
         className="panel stack"
+        data-hotseat-facing={oppositeSeat ? 'player-two' : 'shared'}
         style={{
           width: 'min(560px, 96vw)',
           padding: 18,
           borderRadius: 16,
           textAlign: 'center',
           gap: 12,
+          transform: oppositeSeat ? 'rotate(180deg)' : undefined,
+          transformOrigin: 'center',
         }}
         onClick={(e) => e.stopPropagation()}
       >
         <div style={{ fontSize: 12, color: '#9fb0c2', letterSpacing: 1, textTransform: 'uppercase' }}>Hot Seat</div>
-        <div style={{ fontSize: 26, fontWeight: 800, color: '#e5eefc' }}>Pass to Player {pid}</div>
+        <div style={{ fontSize: 26, fontWeight: 800, color: '#e5eefc' }}>
+          {stage === 'mulligan'
+            ? `Player ${pid} — Opening Hand`
+            : layout === 'opposite-sides'
+              ? `Player ${pid} — Your Turn`
+              : `Pass to Player ${pid}`}
+        </div>
         <div style={{ fontSize: 13, color: '#b6c2cf', lineHeight: 1.4 }}>
-          Hand the device to the next player. When ready, press Begin Turn to reveal the battlefield.
+          {stage === 'mulligan'
+            ? 'Only this player should inspect the opening hand. Reveal it when the other player is ready.'
+            : layout === 'opposite-sides'
+              ? 'Only the active player’s hand will be revealed. When ready, press Begin Turn from your side of the table.'
+              : 'Hand the device to the next player. When ready, press Begin Turn to reveal the battlefield.'}
         </div>
         <div style={{ display: 'flex', justifyContent: 'center' }}>
           <button className="btn" onClick={onContinue} style={{ padding: '10px 16px', fontSize: 14 }}>
-            Begin Turn
+            {stage === 'mulligan' ? 'Reveal Opening Hand' : 'Begin Turn'}
           </button>
         </div>
       </div>
@@ -50738,6 +54115,15 @@ const ZELDA_THEME_CSS = `
 ::selection {
   background: rgba(231, 193, 143, 0.34);
   color: #22160f;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: hidden;
 }
 
 body {
@@ -51087,7 +54473,7 @@ input::placeholder, textarea::placeholder {
   border-radius: 10px;
   background:
     linear-gradient(180deg, rgba(82,58,39,0.56), rgba(38,27,20,0.58)),
-    url('/assets/Sorcery_Spellbook.png');
+    var(--so-spellbook-back-image, url('/assets/Sorcery_Spellbook.png'));
   background-size: cover;
   background-position: center;
   border: 1px solid rgba(229, 193, 142, 0.28);
@@ -51200,9 +54586,9 @@ input::placeholder, textarea::placeholder {
   position: relative;
   overflow: hidden;
   border-radius: 12px;
-  border: 1px solid rgba(221, 181, 127, 0.28);
-  background: linear-gradient(180deg, rgba(91, 65, 45, 0.92), rgba(61, 43, 30, 0.96));
-  box-shadow: inset 0 1px 0 rgba(255,255,255,0.06), 0 10px 18px rgba(0,0,0,0.22);
+  border: 1px solid rgba(96, 165, 250, 0.28);
+  background: linear-gradient(180deg, rgba(18, 28, 43, 0.96), rgba(9, 15, 26, 0.98));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.05), 0 10px 18px rgba(0,0,0,0.28);
   min-height: 34px;
   display: flex;
   align-items: center;
@@ -51214,7 +54600,7 @@ input::placeholder, textarea::placeholder {
   inset: 1px;
   border-radius: 9px;
   pointer-events: none;
-  background: linear-gradient(90deg, rgba(221,181,127,0.12), transparent 28%, transparent 72%, rgba(255,239,215,0.05));
+  background: linear-gradient(90deg, rgba(96,165,250,0.14), transparent 28%, transparent 72%, rgba(125,211,252,0.08));
 }
 
 .hud-ticker-track {
@@ -51223,12 +54609,12 @@ input::placeholder, textarea::placeholder {
   align-items: center;
   white-space: nowrap;
   padding-left: 100%;
-  animation: hud-ticker-scroll 28s linear infinite;
-  color: #f3e7d3;
+  animation: hud-ticker-scroll 56s linear infinite;
+  color: #dbeafe;
   font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.02em;
-  text-shadow: 0 1px 2px rgba(0,0,0,0.28);
+  text-shadow: 0 1px 2px rgba(0,0,0,0.34);
 }
 
 .hud-ticker-window:hover .hud-ticker-track {
@@ -51803,6 +55189,7 @@ export default function App() {
   const [modalQueue, setModalQueue] = useState<ModalRequest[]>([])
   const [screen, setScreen] = useState<'landing' | 'lobby' | 'playing' | 'codex'>('landing')
   const [game, setGame] = useState<Game | null>(null)
+  const [victoryPopupHidden, setVictoryPopupHidden] = useState(false)
   const [menu, setMenu] = useState<
     | null
     | { kind: 'avatar'; pid: PlayerId; anchor?: { x: number; y: number } }
@@ -51814,6 +55201,7 @@ export default function App() {
   const [aiState, setAiState] = useState<AiGameState | null>(null)
   const [overlayView, setOverlayView] = useState<'none' | 'cemetery' | 'banished' | 'log' | 'chat' | 'notepad' | 'hand' | 'decks' | 'scryTopBottom' | 'gmTools' | 'settings'>('none')
   const [uiLayoutMode, setUiLayoutMode] = useState<UiLayoutMode>(() => readStoredLayoutMode())
+  const [boardPerspectiveMode, setBoardPerspectiveMode] = useState<BoardPerspectiveMode>(() => readStoredBoardPerspective())
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() => readStoredSoundEnabled())
   const [nativeArtPackState, setNativeArtPackState] = useState<NativeArtPackUiState>(() => ({
     supported: isNativeArtPackSupported(),
@@ -51827,8 +55215,8 @@ export default function App() {
     notice: null,
     error: null,
   }))
-  const [portraitBoardViewMode, setPortraitBoardViewMode] = useState<PortraitBoardViewMode>('focus3x3')
   const [portraitActiveDrawerTab, setPortraitActiveDrawerTab] = useState<PortraitDrawerTabId>('hand')
+  const [portraitHandZoneKey, setPortraitHandZoneKey] = useState('main')
   const [sharedNotepadInput, setSharedNotepadInput] = useState('')
   const [sharedNotepadNotice, setSharedNotepadNotice] = useState<string | null>(null)
   const { isTablet, orientation } = useViewport()
@@ -51851,6 +55239,10 @@ export default function App() {
     originY: 0,
   })
   const [tutorialPanelPos, setTutorialPanelPos] = useState<{ x: number; y: number }>({ x: 12, y: 88 })
+  const [tutorialAutoplayPaused, setTutorialAutoplayPaused] = useState(false)
+  const [tutorialAutoAdvanceRemainingMs, setTutorialAutoAdvanceRemainingMs] = useState<number | null>(null)
+  const [tutorialWhyOpen, setTutorialWhyOpen] = useState(false)
+  const [tutorialPanelCollapsed, setTutorialPanelCollapsed] = useState(false)
   const tutorialPanelDragRef = useRef<{
     dragging: boolean;
     pointerId: number | null;
@@ -51872,6 +55264,9 @@ export default function App() {
   const rules = useMemo<RulesAdapter>(() => createSimpleRulesAdapter(), [])
   const cpuRefs = useRef<Record<PlayerId, CPUHandle | null>>({ 1: null, 2: null })
   const gameRef = useRef<Game | null>(null)
+  const modalOpenRef = useRef(false)
+  const cpuTurnRunSeqRef = useRef(0)
+  const cpuTurnActiveRunRef = useRef<number | null>(null)
   // Multiplayer (online) support. When enabled, exactly 2 players connect to a shared room.
   const [mpSession, setMpSession] = useState<MpSession | null>(null);
   const [mpLocalSetup, setMpLocalSetup] = useState<MpPlayerSetupWire | null>(null);
@@ -51987,6 +55382,13 @@ export default function App() {
   const [handHoverCard, setHandHoverCard] = useState<Card | null>(null);
   const [handHoverPos, setHandHoverPos] = useState<{ x: number; y: number } | null>(null);
   const [handInspectorCard, setHandInspectorCard] = useState<Card | null>(null);
+  const [handDragTargetPreview, setHandDragTargetPreview] = useState<HandDragTargetPreview | null>(null);
+  const handDragTargetCacheRef = useRef<{
+    cardId: string;
+    pid: PlayerId;
+    game: Game;
+    overlay: PendingTargetOverlay;
+  } | null>(null);
   const [gmActivePid, setGmActivePid] = useState<PlayerId>(1);
   const [gmCardPool, setGmCardPool] = useState<Card[] | null>(null);
   const [gmBinderQuery, setGmBinderQuery] = useState('');
@@ -52030,8 +55432,13 @@ export default function App() {
     return raw === 'chat' ? 'chat' : 'log';
   });
   const reducedMotion = useReducedMotionPreference();
+  const victoryNoticeKey = game?.winner ? `${game.winner}:${game.turnNumber}` : null;
   const uiSfxCooldownRef = useRef<Partial<Record<UiSfxKind, number>>>({})
   const isTestMatch = matchConfig?.mode === 'test';
+
+  useEffect(() => {
+    setVictoryPopupHidden(false);
+  }, [victoryNoticeKey]);
   const refreshNativeArtPackStatus = useCallback(async () => {
     const supported = isNativeArtPackSupported()
     const cdnConfigured = !!assetCdnBase
@@ -52194,6 +55601,15 @@ export default function App() {
       // ignore storage failures (private mode / quota)
     }
   }, [uiLayoutMode]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem(BOARD_PERSPECTIVE_STORAGE_KEY, boardPerspectiveMode);
+    } catch {
+      // ignore storage failures (private mode / quota)
+    }
+  }, [boardPerspectiveMode]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -53237,6 +56653,7 @@ export default function App() {
         const localId = nextModalId();
         const base = {
           id: localId,
+          pid: req.pid,
           title: req.title,
           message: req.message,
         } as any;
@@ -53842,6 +57259,11 @@ export default function App() {
   }, [])
 
   const currentModal = modalQueue[0]
+  const hasOpenModal = modalQueue.length > 0
+
+  useEffect(() => {
+    modalOpenRef.current = hasOpenModal
+  }, [hasOpenModal])
 
   const clearAsyncNoticeTimers = useCallback(() => {
     if (typeof window !== 'undefined') {
@@ -54191,7 +57613,7 @@ export default function App() {
     ) return false;
     const tutorialRuntime = getTutorialRuntime(state);
     const tutorialOpponentTurn = !!tutorialRuntime && pid === 2;
-    const tutorialAllowsDeckPrompt = !tutorialRuntime || !!tutorialRuntime.expectedDraw;
+    const tutorialAllowsDeckPrompt = tutorialAllowsTurnOpeningPrompt(tutorialRuntime);
     if (tutorialOpponentTurn || !tutorialAllowsDeckPrompt) return false;
     const cpuList = matchConfig?.cpuPlayers ?? [];
     if (cpuList.includes(pid)) return false;
@@ -54228,13 +57650,12 @@ export default function App() {
   }, [remoteDrawChoiceSnapshot]);
 
   const toggleOverlay = (view: 'cemetery' | 'banished' | 'log' | 'chat' | 'notepad' | 'hand' | 'decks' | 'scryTopBottom' | 'gmTools' | 'settings') => {
-    if (shouldForceDrawDeckOverlay(game) && view !== 'decks') {
-      if (uiLayoutMode === 'portrait') {
-        setPortraitActiveDrawerTab('draw');
-        setOverlayView('none');
-      } else {
-        setOverlayView('decks');
-      }
+    if (uiLayoutMode === 'portrait' && view === 'decks') {
+      setOverlayView('none');
+      return;
+    }
+    if (shouldForceDrawDeckOverlay(game) && uiLayoutMode === 'portrait' && view !== 'decks') {
+      setOverlayView('none');
       return;
     }
     setMenu(null);
@@ -54242,7 +57663,6 @@ export default function App() {
     if (uiLayoutMode === 'portrait') {
       const portraitDrawerMap: Partial<Record<typeof view, PortraitDrawerTabId>> = {
         hand: 'hand',
-        decks: 'draw',
         log: 'log',
         chat: 'chat',
         notepad: 'notes',
@@ -54312,7 +57732,7 @@ export default function App() {
     const currentPid = game.turn as PlayerId;
     const tutorialRuntime = getTutorialRuntime(game);
     const tutorialOpponentTurn = !!tutorialRuntime && currentPid === 2;
-    const tutorialAllowsDeckPrompt = !tutorialRuntime || !!tutorialRuntime.expectedDraw;
+    const tutorialAllowsDeckPrompt = tutorialAllowsTurnOpeningPrompt(tutorialRuntime);
     const localControlsCurrentTurn =
       !mpSession ||
       mpSession.status !== 'inGame' ||
@@ -54323,10 +57743,10 @@ export default function App() {
     }
     if (shouldForceDrawDeckOverlay(game)) {
       if (uiLayoutMode === 'portrait') {
-        if (portraitActiveDrawerTab !== 'draw') setPortraitActiveDrawerTab('draw');
         if (overlayView === 'decks') setOverlayView('none');
-      } else if (overlayView !== 'decks') {
-        setOverlayView('decks');
+      } else if (overlayView === 'decks') {
+        // Landscape play uses the physical deck wells around the board instead of a modal.
+        setOverlayView('none');
       }
     }
   }, [screen, game, overlayView, mpSession, portraitActiveDrawerTab, shouldForceDrawDeckOverlay, uiLayoutMode]);
@@ -54363,7 +57783,6 @@ export default function App() {
       }
       const key = evt.key.toLowerCase();
       if (key === 'h') setPortraitActiveDrawerTab('hand');
-      if (key === 'd') setPortraitActiveDrawerTab('draw');
       if (key === 'l') setPortraitActiveDrawerTab('log');
       if (key === 'n') setPortraitActiveDrawerTab('notes');
       if (key === 'c') setPortraitActiveDrawerTab('chat');
@@ -54374,10 +57793,13 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [uiLayoutMode]);
   useEffect(() => {
-    if (uiLayoutMode !== 'portrait') return;
+    if (screen !== 'playing' || uiLayoutMode !== 'portrait') return;
+    if (overlayView === 'decks') {
+      setOverlayView('none');
+      return;
+    }
     const tabFromOverlay: Partial<Record<typeof overlayView, PortraitDrawerTabId>> = {
       hand: 'hand',
-      decks: 'draw',
       log: 'log',
       chat: 'chat',
       notepad: 'notes',
@@ -54387,7 +57809,7 @@ export default function App() {
     if (!mapped) return;
     if (portraitActiveDrawerTab !== mapped) setPortraitActiveDrawerTab(mapped);
     setOverlayView('none');
-  }, [overlayView, portraitActiveDrawerTab, uiLayoutMode]);
+  }, [overlayView, portraitActiveDrawerTab, screen, uiLayoutMode]);
 
   useEffect(() => {
     if (overlayView !== 'hand') {
@@ -54401,8 +57823,11 @@ export default function App() {
 
   useEffect(() => {
     if (!handInspectorCard || !game) return;
-    const pid = game.turn as PlayerId;
-    const cards = [...(game.handAtlas[pid] ?? []), ...(game.handSpells[pid] ?? [])];
+    const cards = ([1, 2] as PlayerId[]).flatMap((pid) => [
+      ...(game.handAtlas[pid] ?? []),
+      ...(game.handSpells[pid] ?? []),
+      ...collectUnitSideHands(game, pid).flatMap((entry) => entry.cards),
+    ]);
     if (!cards.some((card) => card.id === handInspectorCard.id)) {
       setHandInspectorCard(null);
     }
@@ -54425,6 +57850,64 @@ export default function App() {
   useEffect(() => {
     if (screen !== 'playing' || !game) return;
     const tutorial = getTutorialRuntime(game);
+    if (!tutorial) return;
+    if (tutorial.step === 'complete') {
+      clearTutorialCheckpoint();
+      return;
+    }
+    const checkpoint = createTutorialCheckpoint(game, readTutorialCheckpoint());
+    if (checkpoint) writeTutorialCheckpoint(checkpoint);
+  }, [game, screen]);
+
+  useEffect(() => {
+    const tutorial = getTutorialRuntime(game);
+    setTutorialWhyOpen(false);
+    setTutorialPanelCollapsed(!!tutorial && tutorial.step !== 'intro' && tutorial.step !== 'complete');
+    if (!tutorial || !tutorialStepSupportsAutoplay(tutorial.step)) {
+      setTutorialAutoplayPaused(false);
+    }
+  }, [game ? getTutorialRuntime(game)?.step : null]);
+
+  useEffect(() => {
+    if (screen !== 'playing' || !game) {
+      setTutorialAutoAdvanceRemainingMs(null);
+      return;
+    }
+    const tutorial = getTutorialRuntime(game);
+    if (
+      !tutorial ||
+      !tutorial.canAdvanceManually ||
+      !tutorialStepSupportsAutoplay(tutorial.step) ||
+      tutorialAutoplayPaused
+    ) {
+      setTutorialAutoAdvanceRemainingMs(null);
+      return;
+    }
+    const step = tutorial.step;
+    const deadline = Date.now() + 4200;
+    const updateCountdown = () => {
+      setTutorialAutoAdvanceRemainingMs(Math.max(0, deadline - Date.now()));
+    };
+    updateCountdown();
+    const interval = window.setInterval(updateCountdown, 100);
+    const timeout = window.setTimeout(() => {
+      const live = gameRef.current;
+      const liveTutorial = getTutorialRuntime(live);
+      if (!live || !liveTutorial || liveTutorial.step !== step || !liveTutorial.canAdvanceManually) return;
+      const working = structuredClone(live);
+      tutorialAdvance(working);
+      gameRef.current = working;
+      setGame(working);
+    }, 4200);
+    return () => {
+      window.clearInterval(interval);
+      window.clearTimeout(timeout);
+    };
+  }, [game, screen, tutorialAutoplayPaused]);
+
+  useEffect(() => {
+    if (screen !== 'playing' || !game) return;
+    const tutorial = getTutorialRuntime(game);
     if (!tutorial) {
       tutorialAutoOpenedStepRef.current = null;
       return;
@@ -54432,8 +57915,11 @@ export default function App() {
     const needsHand =
       tutorial.step === 'player_select_spire_hand' ||
       tutorial.step === 'player_cast_snow_18' ||
+      tutorial.step === 'player_play_ruins_13' ||
       tutorial.step === 'player_cast_huntress_13' ||
+      tutorial.step === 'player_play_dark_tower_12' ||
       tutorial.step === 'player_play_spire_lich_12' ||
+      tutorial.step === 'player_play_ruins_17' ||
       tutorial.step === 'player_cast_boil_14';
     if (!needsHand) return;
     if (tutorialAutoOpenedStepRef.current === tutorial.step) return;
@@ -54449,6 +57935,21 @@ export default function App() {
       setTutorialPanelPos((prev) => (prev.y < 116 ? { ...prev, y: 116 } : prev));
     }
   }, [screen, game]);
+
+  useEffect(() => {
+    if (screen !== 'playing' || !game || overlayView !== 'cemetery') return;
+    const tutorial = getTutorialRuntime(game);
+    if (!tutorial || tutorial.step !== 'player_cemetery_lesson' || tutorial.flags?.cemeteryOpened) return;
+    const working = structuredClone(game);
+    const nextTutorial = getTutorialRuntime(working);
+    if (!nextTutorial) return;
+    nextTutorial.flags ??= {};
+    nextTutorial.flags.cemeteryOpened = true;
+    nextTutorial.canAdvanceManually = true;
+    working.log.unshift('[Tutorial] Cemetery reviewed. Continue when ready.');
+    gameRef.current = working;
+    setGame(working);
+  }, [screen, game, overlayView]);
 
   useEffect(() => {
     if (!ENABLE_CHAT_EMOTES) return;
@@ -54828,6 +58329,8 @@ export default function App() {
     const state = aiState;
     const baseGame = gameRef.current;
     if (!state || !baseGame) return;
+    if (hasOpenModal) return;
+    if (cpuTurnActiveRunRef.current != null) return;
     if ((baseGame as any).winner) return;
     const current = Number(state.activePlayer) as PlayerId;
     const tutorialRuntime = getTutorialRuntime(baseGame);
@@ -54839,66 +58342,127 @@ export default function App() {
       cpuRefs.current[current] = cpu;
     }
 
-    let cancelled = false;
+    const runId = ++cpuTurnRunSeqRef.current;
+    cpuTurnActiveRunRef.current = runId;
+    const releaseRunLock = () => {
+      if (cpuTurnActiveRunRef.current === runId) cpuTurnActiveRunRef.current = null;
+    };
 
     const run = async () => {
-      await new Promise<void>((resolve) => setTimeout(resolve, 1000));
-      if (cancelled) return;
+      let shouldRequeueCpu = false;
+      const interruptedByExternalChange = (expectedDigest: string): boolean => {
+        if (modalOpenRef.current) return true;
+        const live = gameRef.current;
+        if (live && cpuGameDigest(live) !== expectedDigest) {
+          shouldRequeueCpu = true;
+          return true;
+        }
+        return false;
+      };
+      try {
+        let authoritativeDigest = cpuGameDigest(baseGame);
+        // Leave enough time for the turn banner and the previous action's board VFX to read.
+        await new Promise<void>((resolve) => setTimeout(resolve, 1500));
+        if (interruptedByExternalChange(authoritativeDigest)) return;
 
-      const workingGame = structuredClone(baseGame) as Game;
-      let aiSeed = state;
-      let progressed = false;
-      let scenarioProgressed = false;
-      const adventureEnemyTurn = isAdventureEnemyController(workingGame, current);
+        const workingGame = structuredClone(baseGame) as Game;
+        (workingGame as any)._cpuProfileId = matchConfig?.cpuProfileId;
+        let workingState = state;
+        const maxCpuSteps = 24;
 
-      if (adventureEnemyTurn) {
-        const beforeScenario = cpuGameDigest(workingGame);
-        await processAdventureScenarioEnemyTurn(workingGame, current);
-        scenarioProgressed = cpuGameDigest(workingGame) !== beforeScenario;
-        progressed = scenarioProgressed;
-      }
+        for (let step = 0; step < maxCpuSteps; step += 1) {
+          if (interruptedByExternalChange(authoritativeDigest)) return;
+          if ((workingGame as any).winner) break;
 
-      if (!adventureEnemyTurn) {
-        const { state: nextState, action } = cpu.takeOneAction(state);
-        if (action) {
-          progressed = await applyCpuActionToGame(workingGame, action, current);
-          if (progressed) aiSeed = nextState;
-        } else if (nextState !== state) {
-          aiSeed = nextState;
+          const actingPid = Number(workingState.activePlayer) as PlayerId;
+          const actingTutorialRuntime = getTutorialRuntime(workingGame);
+          if (actingTutorialRuntime && actingPid === 2) break;
+          if (!cpuPlayers.includes(actingPid)) break;
+
+          let actingCpu = cpuRefs.current[actingPid];
+          if (!actingCpu) {
+            actingCpu = createCPU(rules, String(actingPid) as AiPlayerID, cpuProfileById(matchConfig?.cpuProfileId));
+            cpuRefs.current[actingPid] = actingCpu;
+          }
+
+          let aiSeed = workingState;
+          let progressed = false;
+          const profile = cpuProfileById(matchConfig?.cpuProfileId);
+          const adventureEnemyTurn = isAdventureEnemyController(workingGame, actingPid);
+
+          if (adventureEnemyTurn) {
+            const beforeScenario = cpuGameDigest(workingGame);
+            await processAdventureScenarioEnemyTurn(workingGame, actingPid);
+            if (interruptedByExternalChange(authoritativeDigest)) return;
+            progressed = cpuGameDigest(workingGame) !== beforeScenario;
+          }
+
+          if (!adventureEnemyTurn) {
+            const tacticalProgressed = await cpuTryActivatedTactics(workingGame, actingPid, profile);
+            if (interruptedByExternalChange(authoritativeDigest)) return;
+            if (tacticalProgressed) {
+              progressed = true;
+            } else {
+              const { state: nextState, action } = actingCpu.takeOneAction(workingState);
+              if (action) {
+                progressed = await applyCpuActionToGame(workingGame, action, actingPid);
+                if (interruptedByExternalChange(authoritativeDigest)) return;
+                if (progressed) aiSeed = nextState;
+              } else if (nextState !== workingState) {
+                aiSeed = nextState;
+              }
+            }
+          }
+
+          if (!progressed || adventureEnemyTurn) {
+            const fallbackProgressed = await applyCpuFailsafeAction(workingGame, actingPid, profile);
+            if (interruptedByExternalChange(authoritativeDigest)) return;
+            progressed = fallbackProgressed || progressed;
+          }
+
+          if (!progressed) {
+            const resynced = toAiState(workingGame, aiSeed);
+            releaseRunLock();
+            if (resynced !== workingState) setAiState(resynced);
+            return;
+          }
+
+          try {
+            applyAdventureFogAndTriggers(workingGame);
+          } catch (err) {
+            console.error('Adventure fog sync failed', err);
+          }
+
+          const updatedAi = toAiState(workingGame, aiSeed);
+          authoritativeDigest = cpuGameDigest(workingGame);
+          gameRef.current = workingGame;
+          setGame(structuredClone(workingGame));
+          setAiState(updatedAi);
+          workingState = updatedAi;
+
+          const nextCurrent = Number(updatedAi.activePlayer) as PlayerId;
+          const nextTutorialRuntime = getTutorialRuntime(workingGame);
+          if ((workingGame as any).winner) break;
+          if (nextTutorialRuntime && nextCurrent === 2) break;
+          if (!cpuPlayers.includes(nextCurrent)) break;
+          // One deliberate beat per committed action keeps CPU turns legible to a human observer.
+          await new Promise<void>((resolve) => setTimeout(resolve, 1050));
+        }
+      } finally {
+        releaseRunLock();
+        if (shouldRequeueCpu && !modalOpenRef.current) {
+          const latest = gameRef.current;
+          if (latest && !(latest as any).winner) {
+            setAiState((prev) => toAiState(latest, prev ?? undefined));
+          }
         }
       }
-
-      if (!progressed || adventureEnemyTurn) {
-        const fallbackProgressed = await applyCpuFailsafeAction(workingGame, current);
-        progressed = fallbackProgressed || progressed;
-      }
-
-      if (!progressed) {
-        const resynced = toAiState(workingGame, aiSeed);
-        if (resynced !== state) setAiState(resynced);
-        return;
-      }
-
-      if (cancelled) return;
-
-      try {
-        applyAdventureFogAndTriggers(workingGame);
-      } catch (err) {
-        console.error('Adventure fog sync failed', err);
-      }
-      const updatedAi = toAiState(workingGame, aiSeed);
-      gameRef.current = workingGame;
-      setGame(structuredClone(workingGame));
-      setAiState(updatedAi);
     };
 
     void run();
-    return () => {
-      cancelled = true;
-    };
-  }, [aiState, matchConfig, rules]);
+  }, [aiState, game, hasOpenModal, matchConfig, rules]);
 
-  const modalNode = currentModal ? (
+  const modalContent = currentModal ? (
     currentModal.kind === 'single' ? (
       <ActionMenu
         title={currentModal.title}
@@ -54965,19 +58529,202 @@ export default function App() {
       />
     )
   ) : null;
+  const modalFacesPlayerTwo = Boolean(
+    modalContent &&
+    game &&
+    !mpSession &&
+    matchConfig?.opponent === 'human' &&
+    (game.hotSeatLayout ?? matchConfig?.hotSeatLayout) === 'opposite-sides' &&
+    (currentModal?.pid ?? game.turn) === 2,
+  );
+  const modalNode = modalContent ? (
+    <HotSeatPromptFacingContext.Provider value={modalFacesPlayerTwo}>
+      {modalContent}
+    </HotSeatPromptFacingContext.Provider>
+  ) : null;
+
+  const renderSettingsBody = ({
+    showLayout = true,
+    layoutNote,
+  }: {
+    showLayout?: boolean;
+    layoutNote?: React.ReactNode;
+  } = {}) => {
+    const soundOptionStyle = (enabled: boolean): React.CSSProperties => ({
+      padding: '8px 14px',
+      borderRadius: 999,
+      border: '1px solid transparent',
+      background: enabled
+        ? 'linear-gradient(180deg, rgba(22,108,66,0.95) 0%, rgba(16,86,52,0.98) 100%)'
+        : 'linear-gradient(180deg, #1a2434 0%, #111a28 100%)',
+      borderColor: enabled ? 'rgba(74,222,128,0.68)' : '#2a3545',
+      color: enabled ? '#eafff1' : '#cdd9ea',
+      fontWeight: 700,
+      fontSize: 12,
+      minWidth: 110,
+    });
+    const layoutOptionStyle = (mode: UiLayoutMode): React.CSSProperties => ({
+      padding: '8px 14px',
+      borderRadius: 999,
+      border: '1px solid transparent',
+      background: uiLayoutMode === mode
+        ? 'linear-gradient(180deg, rgba(22,108,66,0.95) 0%, rgba(16,86,52,0.98) 100%)'
+        : 'linear-gradient(180deg, #1a2434 0%, #111a28 100%)',
+      borderColor: uiLayoutMode === mode ? 'rgba(74,222,128,0.68)' : '#2a3545',
+      color: uiLayoutMode === mode ? '#eafff1' : '#cdd9ea',
+      fontWeight: 700,
+      fontSize: 12,
+      minWidth: 110,
+    });
+    return (
+      <div style={{ display: 'grid', gap: 14 }}>
+        {showLayout ? (
+          <div style={{ display: 'grid', gap: 8 }}>
+            <div style={{ fontSize: 12, color: '#9fb0c2' }}>Layout</div>
+            <div
+              style={{
+                display: 'inline-flex',
+                gap: 6,
+                padding: 4,
+                borderRadius: 999,
+                border: '1px solid #2a3545',
+                background: 'rgba(10,16,24,0.78)',
+                alignSelf: 'flex-start',
+              }}
+            >
+              <button style={layoutOptionStyle('landscape')} onClick={() => setUiLayoutMode('landscape')}>
+                Landscape
+              </button>
+              <button style={layoutOptionStyle('portrait')} onClick={() => setUiLayoutMode('portrait')}>
+                Portrait
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {!showLayout && layoutNote ? (
+          <div style={{ fontSize: 12, color: '#9fb0c2', lineHeight: 1.45 }}>
+            {layoutNote}
+          </div>
+        ) : null}
+        <div style={{ display: 'grid', gap: 8 }}>
+          <div style={{ fontSize: 12, color: '#9fb0c2' }}>Sound</div>
+          <div
+            style={{
+              display: 'inline-flex',
+              gap: 6,
+              padding: 4,
+              borderRadius: 999,
+              border: '1px solid #2a3545',
+              background: 'rgba(10,16,24,0.78)',
+              alignSelf: 'flex-start',
+            }}
+          >
+            <button style={soundOptionStyle(soundEnabled)} onClick={() => setSoundEnabled(true)}>
+              Enable
+            </button>
+            <button style={soundOptionStyle(!soundEnabled)} onClick={() => setSoundEnabled(false)}>
+              Disable
+            </button>
+          </div>
+        </div>
+        <div style={{ display: 'grid', gap: 8 }}>
+          <div style={{ fontSize: 12, color: '#9fb0c2' }}>Card Art Pack</div>
+          <div
+            style={{
+              display: 'grid',
+              gap: 10,
+              padding: 12,
+              borderRadius: 12,
+              border: '1px solid #2a3545',
+              background: 'rgba(10,16,24,0.78)',
+            }}
+          >
+            <div style={{ fontSize: 12, color: '#dbe9ff', lineHeight: 1.45 }}>
+              {!nativeArtPackState.supported
+                ? 'Downloaded card art is only available inside the iOS and Android app builds.'
+                : !nativeArtPackState.cdnConfigured
+                  ? 'This build is missing the remote art CDN configuration, so downloads are unavailable.'
+                  : nativeArtPackState.installed
+                    ? `Downloaded art is installed locally for ${nativeArtPackState.manifest?.fileCount?.toLocaleString?.() ?? 0} images (${formatByteCountCompact(nativeArtPackState.manifest?.totalBytes ?? 0)}).`
+                    : nativeArtPackState.manifest
+                      ? `The app is currently streaming ${nativeArtPackState.manifest.fileCount.toLocaleString()} card images from the CDN. Download ${formatByteCountCompact(nativeArtPackState.manifest.totalBytes)} for local offline use.`
+                      : 'Loading the downloadable card-art manifest...'}
+            </div>
+            {nativeArtPackState.progress ? (
+              <div style={{ fontSize: 11, color: '#9fb0c2', lineHeight: 1.35 }}>
+                {nativeArtPackState.busy === 'downloading' ? 'Downloading' : 'Processing'}{' '}
+                {nativeArtPackState.progress.completed.toLocaleString()} / {nativeArtPackState.progress.total.toLocaleString()}
+                {' '}files
+                {' '}• {formatByteCountCompact(nativeArtPackState.progress.bytesDownloaded)} / {formatByteCountCompact(nativeArtPackState.progress.totalBytes)}
+                {nativeArtPackState.progress.currentPath
+                  ? ` • ${nativeArtPackState.progress.currentPath.split('/').pop()}`
+                  : ''}
+              </div>
+            ) : null}
+            {nativeArtPackState.notice ? (
+              <div style={{ fontSize: 11, color: '#c7f9cc', lineHeight: 1.35 }}>
+                {nativeArtPackState.notice}
+              </div>
+            ) : null}
+            {nativeArtPackState.error ? (
+              <div style={{ fontSize: 11, color: '#fca5a5', lineHeight: 1.35 }}>
+                {nativeArtPackState.error}
+              </div>
+            ) : null}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              <button
+                className="btn"
+                disabled={
+                  !nativeArtPackState.supported ||
+                  !nativeArtPackState.cdnConfigured ||
+                  !nativeArtPackState.manifest ||
+                  nativeArtPackState.busy !== 'idle'
+                }
+                onClick={() => { void handleDownloadNativeArtPack() }}
+              >
+                {nativeArtPackState.updateAvailable
+                  ? 'Update Art Pack'
+                  : nativeArtPackState.installed
+                    ? 'Redownload Art Pack'
+                    : 'Download Art Pack'}
+              </button>
+              <button
+                className="btn"
+                disabled={
+                  !nativeArtPackState.supported ||
+                  !nativeArtPackState.installed ||
+                  nativeArtPackState.busy !== 'idle'
+                }
+                onClick={() => { void handleRemoveNativeArtPack() }}
+              >
+                Remove Downloaded Art
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   if (screen === 'landing') {
     return (
       <CardHoverProvider>
         <>
           {modalNode}
+          {overlayView === 'settings' ? (
+            <ModalShell title="Settings" onClose={() => setOverlayView('none')}>
+              {renderSettingsBody({
+                showLayout: false,
+                layoutNote: 'Layout only affects the in-game interface. Start a match to switch between landscape and portrait play views.',
+              })}
+            </ModalShell>
+          ) : null}
           <Landing
-            layoutMode={uiLayoutMode}
-            onLayoutModeChange={setUiLayoutMode}
             onlineSession={mpSession}
             onlinePeerSetup={mpPeerSetup}
             onChatNotification={notifyChatMessage}
             onStartOnlineMatch={() => mpStartMatchAsHost()}
+            onOpenSettings={() => setOverlayView('settings')}
             onStart={async (params) => {
               if (params.mode === 'online') {
                 mpStartSession(params);
@@ -55014,7 +58761,7 @@ export default function App() {
                     shuffleDecks: false,
                   }
                 : adventureOpts;
-              const g = isTest
+              let g = isTest
                 ? startGameForTest(params.setup, adventureOpts ? { boardSize: adventureOpts.boardSize } : undefined)
                 : startGameWithConfig(
                     params.setup,
@@ -55031,8 +58778,23 @@ export default function App() {
                     .map(([pid]) => Number(pid) as PlayerId)
                 : (params.opponent === 'cpu' ? [2 as PlayerId] : []);
               (g as any)._cpuPlayerIds = cpuPlayers;
+              g.hotSeatLayout = params.hotSeatLayout;
               if (isTutorial) {
-                tutorialStart(g);
+                const checkpoint = params.tutorialLaunch === 'resume' ? readTutorialCheckpoint() : null;
+                if (checkpoint) {
+                  g = structuredClone(checkpoint.progressGame);
+                  (g as any)._cpuPlayerIds = [];
+                  (g as any)._opponentType = 'cpu';
+                  const resumedTutorial = getTutorialRuntime(g);
+                  if (resumedTutorial) resumedTutorial.blockedMessage = undefined;
+                } else {
+                  clearTutorialCheckpoint();
+                  tutorialStart(g);
+                }
+                setTutorialAutoplayPaused(false);
+                setTutorialAutoAdvanceRemainingMs(null);
+                setTutorialWhyOpen(false);
+                setTutorialPanelCollapsed(false);
                 setTutorialPanelPos({ x: 12, y: 88 });
               }
               setMatchConfig({
@@ -55046,6 +58808,7 @@ export default function App() {
                     : params.adventure
                       ? 'adventure'
                       : 'standard',
+                hotSeatLayout: params.hotSeatLayout,
               });
               cpuRefs.current = { 1: null, 2: null };
               for (const pid of cpuPlayers) {
@@ -55117,6 +58880,7 @@ export default function App() {
             onOpenCodex={() => {
               setCodexOpen(true);
               setCodexPage(0);
+              setOverlayView('none');
               setScreen('codex');
               void ensureCodexLoaded();
             }}
@@ -55183,7 +58947,67 @@ export default function App() {
     gameRef.current = game;
     setGame(structuredClone(game));
   };
+  const loadTutorialSnapshot = (snapshot: Game, opts?: { pauseAutoplay?: boolean }) => {
+    const loaded = structuredClone(snapshot);
+    const runtime = getTutorialRuntime(loaded);
+    if (!runtime) return false;
+    runtime.blockedMessage = undefined;
+    runtime.lastBlockAt = undefined;
+    (loaded as any)._cpuPlayerIds = [];
+    (loaded as any)._opponentType = 'cpu';
+    setTutorialAutoplayPaused(!!opts?.pauseAutoplay && tutorialStepSupportsAutoplay(runtime.step));
+    setTutorialAutoAdvanceRemainingMs(null);
+    setTutorialWhyOpen(false);
+    setTutorialPanelCollapsed(false);
+    tutorialAutoOpenedStepRef.current = null;
+    setMenu(null);
+    setHandInspectorCard(null);
+    setOverlayView('none');
+    gameRef.current = loaded;
+    setGame(loaded);
+    return true;
+  };
+  const tutorialRestartChapter = async () => {
+    if (!game) return;
+    const runtime = getTutorialRuntime(game);
+    if (!runtime) return;
+    const checkpoint = readTutorialCheckpoint();
+    if (!checkpoint || checkpoint.chapter.index !== tutorialChapterForStep(runtime.step).index) {
+      await uiAlert({
+        title: 'Checkpoint Unavailable',
+        message: 'Play one more tutorial action so this chapter checkpoint can be saved.',
+      });
+      return;
+    }
+    const confirmed = await uiConfirm({
+      title: `Restart Chapter ${checkpoint.chapter.index}?`,
+      message: `Return to the beginning of “${checkpoint.chapter.title}”? Progress made inside this chapter will be reset.`,
+      confirmLabel: 'Restart Chapter',
+      cancelLabel: 'Keep Playing',
+    });
+    if (!confirmed) return;
+    loadTutorialSnapshot(checkpoint.chapterGame, { pauseAutoplay: true });
+  };
+  const tutorialRestartAll = async () => {
+    if (!game) return;
+    const checkpoint = readTutorialCheckpoint();
+    if (!checkpoint) return;
+    const confirmed = await uiConfirm({
+      title: 'Restart Entire Tutorial?',
+      message: 'Return to the opening briefing and erase the current tutorial checkpoint?',
+      confirmLabel: 'Restart Tutorial',
+      cancelLabel: 'Keep Playing',
+    });
+    if (!confirmed) return;
+    clearTutorialCheckpoint();
+    loadTutorialSnapshot(checkpoint.startGame);
+  };
   const tutorialFinish = () => {
+    clearTutorialCheckpoint();
+    setTutorialAutoplayPaused(false);
+    setTutorialAutoAdvanceRemainingMs(null);
+    setTutorialWhyOpen(false);
+    setTutorialPanelCollapsed(false);
     setScreen('landing');
     setMatchConfig(null);
     setAiState(null);
@@ -55478,7 +59302,8 @@ const buildAvatarActions = (pidFor: PlayerId) => {
   const ability = getAvatarAbility(av.name);
   const avatarTemplate = getCardTemplateByName(av.name);
   const avatarSpecialText = (avatarTemplate?.text ?? '').trim();
-  const hasSpecial = typeof ability?.tapSecondary === 'function';
+  const specialConsumed = /^Druid$/i.test(av.name ?? '') && !!(av as any)._flipped;
+  const hasSpecial = typeof ability?.tapSecondary === 'function' && !specialConsumed;
   const acts: Array<{ label: string; onClick: () => void; disabled?: boolean; title?: string }> = [];
 
   if (!isMyTurn && adventureActive && pidFor === 1 && !adventureSeatMayActThisTurn(game!, av, pidFor)) {
@@ -56110,6 +59935,58 @@ const buildAvatarActions = (pidFor: PlayerId) => {
     });
   }
 
+  const avx = (av as any).x ?? 0;
+  const avy = (av as any).y ?? 0;
+  const avRegion = (((av as any).region ?? 'surface') as Region);
+  const avatarGroundBoulder = rollingBoulderAt(game!, avx, avy);
+  const avatarLocalBoulder = rollingBoulderAtLocation(game!, avx, avy, avRegion);
+  const avatarCarriedBoulder = unitCarriesArtifact(game!, av, 'Rolling Boulder');
+  const avatarBoulder = avatarCarriedBoulder ?? avatarLocalBoulder ?? avatarGroundBoulder;
+  if (avatarBoulder && isMyTurn && canTapToPay(game!, av)) {
+    acts.push({
+      label: 'Push Rolling Boulder',
+      title: 'Tap → Choose a cardinal direction; the boulder rolls and crushes minions along its path.',
+      onClick: () => {
+        void (async () => {
+          const gState = game!;
+          const liveAvatar = gState.avatars[pidFor] ?? av;
+          const liveBoulder = gState.artifacts.find(a => a.id === avatarBoulder.id);
+          if (!liveBoulder) {
+            gState.log.unshift('Rolling Boulder is not available.');
+            setGame(structuredClone(gState));
+            return;
+          }
+          if (!canTapToPay(gState, liveAvatar)) {
+            gState.log.unshift(`${liveAvatar.name} cannot tap right now.`);
+            setGame(structuredClone(gState));
+            return;
+          }
+          const dir = await uiSelectOne<'N' | 'S' | 'E' | 'W'>({
+            title: 'Push Rolling Boulder',
+            message: 'Choose a direction to roll the boulder.',
+            options: [
+              { label: 'North', value: 'N' },
+              { label: 'South', value: 'S' },
+              { label: 'East', value: 'E' },
+              { label: 'West', value: 'W' },
+            ],
+            allowCancel: true,
+            cancelLabel: 'Cancel',
+          });
+          if (!dir) {
+            gState.log.unshift('Rolling Boulder push cancelled.');
+            setGame(structuredClone(gState));
+            return;
+          }
+          liveAvatar.tapped = true;
+          const usingCarriedBoulder = liveBoulder.carriedBy === liveAvatar.id;
+          rollBoulder(gState, liveBoulder, dir, liveAvatar.name, { forceSurface: usingCarriedBoulder });
+          setGame(structuredClone(gState));
+        })();
+      },
+    });
+  }
+
   const mixMap = {
     'Mix Aer': 'Air',
     'Mix Aqua': 'Water',
@@ -56136,7 +60013,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
           destroyArtifact(g, refreshed, {
             log: `${av.name} sacrifices ${art.name}, empowering the next ${element} spell this turn.`,
           });
-          addMixCharge(g, pidFor, element);
+          addMixCharge(g, pidFor, av as Avatar, element);
           setGame(structuredClone(g));
         },
       });
@@ -57745,8 +61622,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
         const x = (u as any).x as number;
         const y = (u as any).y as number;
         const cell = cellOf(g, x, y);
-        u.stealth = false;
-        maybeEndInfiltrate(g, u);
+        clearUnitStealthFromRealmInteraction(g, u);
         // Destroy other units at this location (not Asmodeus)
         const others = cell.units.filter(v => v.id !== u.id);
         for (const victim of others) {
@@ -57803,8 +61679,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
           setGame(structuredClone(gState));
           return;
         }
-        u.stealth = false;
-        maybeEndInfiltrate(gState, u);
+        clearUnitStealthFromRealmInteraction(gState, u);
         for (const unit of refreshed) {
           (unit as any)._frozenHorrorDisabledUntilPid = pidFor;
         }
@@ -60125,7 +64000,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
           destroyArtifact(g, refreshed, {
             log: `${u.name} sacrifices ${art.name}, empowering the next ${element} spell this turn.`,
           });
-          addMixCharge(g, pidFor, element);
+          addMixCharge(g, pidFor, u, element);
           setGame(structuredClone(g));
         },
       });
@@ -60630,7 +64505,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
           refreshUnitArtifactPassives(g, thief);
 
           if (thiefHadStealth && canGainStealth(thief)) {
-            thief.stealth = true;
+            grantUnitStealth(g, thief);
           }
 
           g.log.unshift(`Sneak Thief lifts ${artifact.name} from ${targetEntry.unit.name}.`);
@@ -63935,20 +67810,20 @@ const buildAvatarActions = (pidFor: PlayerId) => {
       id: uid(),
       kind: 'Artifact',
       name: card.name,
-      player: card.isMonument ? pid : null,
+      player: artifactCardActsAsMonument(card) ? pid : null,
       owner: pid,
       x,
       y,
       region,
       carriedBy: null,
-      isMonument: !!card.isMonument,
+      isMonument: artifactCardActsAsMonument(card),
       isAutomaton: !!card.isAutomaton || (card.subTypes ?? []).some(s => /automaton/i.test(String(s))),
       image: card.image,
       subTypes: card.subTypes ? [...card.subTypes] : undefined,
       cost: card.cost ?? 0,
     };
     (art as any)._srcCard = card;
-    if (artifactHasSubtype(art, 'Monument')) art.isMonument = true;
+    art.isMonument = artifactActsAsMonument(art);
     gState.artifacts.push(art);
     const cell = cellOf(gState, x, y);
     if (!cell.artifacts.some(a => a.id === art.id)) cell.artifacts.push(art);
@@ -64180,6 +68055,10 @@ const buildAvatarActions = (pidFor: PlayerId) => {
     matchConfig?.opponent === 'human' &&
     cpuPlayers.length === 0 &&
     !game.soloMode;
+  const oppositeSidesHotSeat =
+    isHotSeat &&
+    (game.hotSeatLayout ?? matchConfig?.hotSeatLayout) === 'opposite-sides';
+  const playerTwoSeatFacing = oppositeSidesHotSeat && current === 2;
   const currentIsCpu = cpuPlayers.includes(current);
   const enemyPid: PlayerId = current === 1 ? 2 : 1;
   const swivenIntelState = ((game as any)._swivenIntel ?? { 1: [], 2: [] }) as Record<PlayerId, SwivenIntelEntry[]>;
@@ -65118,6 +68997,17 @@ const buildAvatarActions = (pidFor: PlayerId) => {
       const hoveredDestinations = pendingMoveDestinationsAt(pendingMove, x, y);
       const hoveredRegions = new Set<Region>(hoveredDestinations.map((entry) => entry.region));
       const hasRegionChoices = hoveredRegions.size > 1;
+      const currentUnitRegion = (((pendingMove.unit as any).region ?? 'surface') as Region);
+      const isSameLocationRegionChange =
+        destination.x === Number((pendingMove.unit as any).x) &&
+        destination.y === Number((pendingMove.unit as any).y) &&
+        destination.region !== currentUnitRegion;
+      if (isSameLocationRegionChange && !opts?.pendingMoveRegion) {
+        // Keep targeting active until the player explicitly chooses Burrow, Submerge, or Surface.
+        // This is particularly important on touchscreens, where hover cannot expose the intent chip.
+        refresh();
+        return;
+      }
       const implicitAdventureMoveClick =
         adventurePendingMove &&
         !opts?.pendingMoveIntent &&
@@ -65162,7 +69052,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
       const prevVR = game.viewRegion
       game.viewRegion = st.region
 
-      const resolved = runSpell(game, st.pid, st.cardSnap, { kind: 'click', x, y })
+      const resolved = await runSpell(game, st.pid, st.cardSnap, { kind: 'click', x, y })
 
       game.viewRegion = prevVR
       if (resolved) {
@@ -65306,17 +69196,22 @@ const buildAvatarActions = (pidFor: PlayerId) => {
     }
     if ((game as any)._pendingPlay?.pid) { await resolvePendingPlayOnCell(game, x, y); refresh(); return }
     if ((game as any)._pendingUnitMode?.pid) {
-      const pendingUnit = (game as any)._pendingUnitMode as {
-        pid: PlayerId;
-        cardId?: string;
-        region?: Region;
-        source?: 'hand' | 'cemetery';
-      };
+      const pendingUnit = (game as any)._pendingUnitMode as PendingUnitPlayState;
       const region = pendingUnit.region ?? 'surface';
       const source = pendingUnit.source ?? 'hand';
-      const zone = source === 'cemetery'
-        ? (game.cemetery[pendingUnit.pid] ?? [])
-        : (game.handSpells[pendingUnit.pid] ?? []);
+      const zone =
+        source === 'cemetery'
+          ? (game.cemetery[pendingUnit.pid] ?? [])
+          : source === 'morgana'
+            ? (pendingUnit.morganaId ? findMorganaHandData(game, pendingUnit.morganaId)?.hand ?? [] : [])
+            : source === 'algor'
+              ? (() => {
+                  const artifact = pendingUnit.algorId
+                    ? findAlgorArtifactById(game, pendingUnit.algorId)
+                    : null;
+                  return artifact ? getAlgorHand(artifact) ?? [] : [];
+                })()
+              : (game.handSpells[pendingUnit.pid] ?? []);
       const pendingCard = zone.find((entry) => entry.id === pendingUnit.cardId);
       const pendingUnitCard = pendingCard && pendingCard.kind === 'Unit'
         ? pendingCard
@@ -65334,10 +69229,11 @@ const buildAvatarActions = (pidFor: PlayerId) => {
         cancelLabel: 'Cancel',
       });
       if (!confirmed) {
+        delete (game as any)._pendingUnitMode;
         game.log.unshift(
           pendingUnitCard
-            ? `${pendingUnitCard.name} summon cancelled. Choose another tile or reselect the unit.`
-            : 'Unit summon cancelled. Choose another tile or reselect the unit.'
+            ? `${pendingUnitCard.name} summon cancelled.`
+            : 'Unit summon cancelled.'
         );
         refresh();
         return;
@@ -65569,7 +69465,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
       const actions = targetActions(target);
       if (target.kind === 'unit') {
         const tutorialPreferredIndex = tutorialState
-          ? actions.findIndex((entry) => !entry.disabled && tutorialMenuActionAllowed(game, String(entry.label)))
+          ? tutorialPreferredActionIndex(actions, tutorialState.allowMenuActionRegex)
           : -1;
         const moveIndex = actions.findIndex((entry) => /^move\s*\+\s*attack$/i.test(String(entry.label ?? '').trim()));
         const directIndex =
@@ -65600,7 +69496,12 @@ const buildAvatarActions = (pidFor: PlayerId) => {
         setMenu(null);
         return;
       }
-      const actionIndex = pickPrimaryActionIndex(actions);
+      const tutorialPreferredIndex = tutorialState
+        ? tutorialPreferredActionIndex(actions, tutorialState.allowMenuActionRegex)
+        : -1;
+      const actionIndex = tutorialPreferredIndex >= 0
+        ? tutorialPreferredIndex
+        : pickPrimaryActionIndex(actions);
       if (actionIndex < 0) {
         handleOpenMenu(target);
         return;
@@ -66465,7 +70366,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
                 <HandOverlayCard
                   key={c.id}
                   card={c}
-                  highlight={!!(tutorialState?.step === 'player_cast_snow_18' && /^Snow Leopard$/i.test(c.name ?? ''))}
+                  highlight={tutorialHandCardHighlighted(game, c)}
                   canPlay={canUseHandCardAction(c)}
                   reducedMotion={reducedMotion}
                   onPlay={handleHandCardClick}
@@ -67280,157 +71181,16 @@ const buildAvatarActions = (pidFor: PlayerId) => {
       )
     }
     if (overlayView === 'settings') {
-      const soundOptionStyle = (enabled: boolean): React.CSSProperties => ({
-        padding: '8px 14px',
-        borderRadius: 999,
-        border: '1px solid transparent',
-        background: enabled
-          ? 'linear-gradient(180deg, rgba(22,108,66,0.95) 0%, rgba(16,86,52,0.98) 100%)'
-          : 'linear-gradient(180deg, #1a2434 0%, #111a28 100%)',
-        borderColor: enabled ? 'rgba(74,222,128,0.68)' : '#2a3545',
-        color: enabled ? '#eafff1' : '#cdd9ea',
-        fontWeight: 700,
-        fontSize: 12,
-        minWidth: 110,
-      });
-      const layoutOptionStyle = (mode: UiLayoutMode): React.CSSProperties => ({
-        padding: '8px 14px',
-        borderRadius: 999,
-        border: '1px solid transparent',
-        background: uiLayoutMode === mode
-          ? 'linear-gradient(180deg, rgba(22,108,66,0.95) 0%, rgba(16,86,52,0.98) 100%)'
-          : 'linear-gradient(180deg, #1a2434 0%, #111a28 100%)',
-        borderColor: uiLayoutMode === mode ? 'rgba(74,222,128,0.68)' : '#2a3545',
-        color: uiLayoutMode === mode ? '#eafff1' : '#cdd9ea',
-        fontWeight: 700,
-        fontSize: 12,
-        minWidth: 110,
-      });
       return (
         <div style={{ ...shell, maxWidth: 'min(520px, 100%)' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
             <div style={{ fontSize: 18, fontWeight: 600, color: '#cde2ff' }}>Settings</div>
             <button className="btn" onClick={closeOverlay}>Close</button>
           </div>
-          <div style={{ display: 'grid', gap: 14 }}>
-            <div style={{ display: 'grid', gap: 8 }}>
-              <div style={{ fontSize: 12, color: '#9fb0c2' }}>Layout</div>
-              <div
-                style={{
-                  display: 'inline-flex',
-                  gap: 6,
-                  padding: 4,
-                  borderRadius: 999,
-                  border: '1px solid #2a3545',
-                  background: 'rgba(10,16,24,0.78)',
-                  alignSelf: 'flex-start',
-                }}
-              >
-                <button style={layoutOptionStyle('landscape')} onClick={() => setUiLayoutMode('landscape')}>
-                  Landscape
-                </button>
-                <button style={layoutOptionStyle('portrait')} onClick={() => setUiLayoutMode('portrait')}>
-                  Portrait
-                </button>
-              </div>
-            </div>
-            <div style={{ display: 'grid', gap: 8 }}>
-              <div style={{ fontSize: 12, color: '#9fb0c2' }}>Sound</div>
-            <div
-              style={{
-                display: 'inline-flex',
-                gap: 6,
-                padding: 4,
-                borderRadius: 999,
-                border: '1px solid #2a3545',
-                background: 'rgba(10,16,24,0.78)',
-                alignSelf: 'flex-start',
-              }}
-            >
-              <button style={soundOptionStyle(soundEnabled)} onClick={() => setSoundEnabled(true)}>
-                Enable
-              </button>
-              <button style={soundOptionStyle(!soundEnabled)} onClick={() => setSoundEnabled(false)}>
-                Disable
-              </button>
-            </div>
-            </div>
-            <div style={{ display: 'grid', gap: 8 }}>
-              <div style={{ fontSize: 12, color: '#9fb0c2' }}>Card Art Pack</div>
-              <div
-                style={{
-                  display: 'grid',
-                  gap: 10,
-                  padding: 12,
-                  borderRadius: 12,
-                  border: '1px solid #2a3545',
-                  background: 'rgba(10,16,24,0.78)',
-                }}
-              >
-                <div style={{ fontSize: 12, color: '#dbe9ff', lineHeight: 1.45 }}>
-                  {!nativeArtPackState.supported
-                    ? 'Downloaded card art is only available inside the iOS and Android app builds.'
-                    : !nativeArtPackState.cdnConfigured
-                      ? 'This build is missing the remote art CDN configuration, so downloads are unavailable.'
-                      : nativeArtPackState.installed
-                        ? `Downloaded art is installed locally for ${nativeArtPackState.manifest?.fileCount?.toLocaleString?.() ?? 0} images (${formatByteCountCompact(nativeArtPackState.manifest?.totalBytes ?? 0)}).`
-                        : nativeArtPackState.manifest
-                          ? `The app is currently streaming ${nativeArtPackState.manifest.fileCount.toLocaleString()} card images from the CDN. Download ${formatByteCountCompact(nativeArtPackState.manifest.totalBytes)} for local offline use.`
-                          : 'Loading the downloadable card-art manifest...'}
-                </div>
-                {nativeArtPackState.progress ? (
-                  <div style={{ fontSize: 11, color: '#9fb0c2', lineHeight: 1.35 }}>
-                    {nativeArtPackState.busy === 'downloading' ? 'Downloading' : 'Processing'}{' '}
-                    {nativeArtPackState.progress.completed.toLocaleString()} / {nativeArtPackState.progress.total.toLocaleString()}
-                    {' '}files
-                    {' '}• {formatByteCountCompact(nativeArtPackState.progress.bytesDownloaded)} / {formatByteCountCompact(nativeArtPackState.progress.totalBytes)}
-                    {nativeArtPackState.progress.currentPath
-                      ? ` • ${nativeArtPackState.progress.currentPath.split('/').pop()}`
-                      : ''}
-                  </div>
-                ) : null}
-                {nativeArtPackState.notice ? (
-                  <div style={{ fontSize: 11, color: '#c7f9cc', lineHeight: 1.35 }}>
-                    {nativeArtPackState.notice}
-                  </div>
-                ) : null}
-                {nativeArtPackState.error ? (
-                  <div style={{ fontSize: 11, color: '#fca5a5', lineHeight: 1.35 }}>
-                    {nativeArtPackState.error}
-                  </div>
-                ) : null}
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                  <button
-                    className="btn"
-                    disabled={
-                      !nativeArtPackState.supported ||
-                      !nativeArtPackState.cdnConfigured ||
-                      !nativeArtPackState.manifest ||
-                      nativeArtPackState.busy !== 'idle'
-                    }
-                    onClick={() => { void handleDownloadNativeArtPack() }}
-                  >
-                    {nativeArtPackState.updateAvailable
-                      ? 'Update Art Pack'
-                      : nativeArtPackState.installed
-                        ? 'Redownload Art Pack'
-                        : 'Download Art Pack'}
-                  </button>
-                  <button
-                    className="btn"
-                    disabled={
-                      !nativeArtPackState.supported ||
-                      !nativeArtPackState.installed ||
-                      nativeArtPackState.busy !== 'idle'
-                    }
-                    onClick={() => { void handleRemoveNativeArtPack() }}
-                  >
-                    Remove Downloaded Art
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
+          {renderSettingsBody({
+            showLayout: false,
+            layoutNote: 'Use the Portrait / Landscape switch in the game toolbar to change the play view.',
+          })}
         </div>
       );
     }
@@ -67808,14 +71568,14 @@ const buildAvatarActions = (pidFor: PlayerId) => {
   const isPortraitLayout = uiLayoutMode === 'portrait'
 
   const hudButtonBase: React.CSSProperties = {
-    padding: '8px 12px',
-    fontSize: 12,
+    padding: '5px 7px',
+    fontSize: 8,
     fontWeight: 600,
-    borderRadius: 10,
+    borderRadius: 6,
     border: '1px solid #2a3545',
     background: 'linear-gradient(180deg, #121a27 0%, #0b1118 100%)',
     color: '#e5eefc',
-    boxShadow: '0 6px 14px rgba(0,0,0,0.35)',
+    boxShadow: '0 4px 8px rgba(0,0,0,0.35)',
   };
   const hudButtonActive: React.CSSProperties = {
     borderColor: '#7dd3fc',
@@ -67841,6 +71601,58 @@ const buildAvatarActions = (pidFor: PlayerId) => {
     background: 'linear-gradient(180deg, #1f3b7a 0%, #152f63 100%)',
     boxShadow: '0 0 0 1px rgba(59,130,246,0.24), 0 8px 18px rgba(0,0,0,0.35)',
   };
+  const layoutModeSwitch = (
+    <button
+      type="button"
+      className="btn"
+      role="switch"
+      aria-checked={uiLayoutMode === 'landscape'}
+      aria-label="Use landscape play view"
+      title={`Switch to ${uiLayoutMode === 'landscape' ? 'portrait' : 'landscape'} view`}
+      onClick={() => setUiLayoutMode((mode) => mode === 'landscape' ? 'portrait' : 'landscape')}
+      style={{
+        ...hudButtonBase,
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 4,
+        padding: '4px 5px',
+        borderColor: 'rgba(214, 177, 96, 0.62)',
+        background: 'linear-gradient(180deg, rgba(31,37,43,0.98), rgba(10,16,22,0.98))',
+      }}
+    >
+      <span style={{ color: uiLayoutMode === 'portrait' ? '#fff0c4' : '#8f9dad', fontSize: 7 }}>Portrait</span>
+      <span
+        aria-hidden="true"
+        style={{
+          position: 'relative',
+          width: 21,
+          height: 11,
+          flex: '0 0 auto',
+          borderRadius: 999,
+          border: '1px solid rgba(224,190,116,0.58)',
+          background: uiLayoutMode === 'landscape'
+            ? 'linear-gradient(90deg, rgba(59,88,103,0.9), rgba(35,113,96,0.95))'
+            : 'linear-gradient(90deg, rgba(35,113,96,0.95), rgba(59,88,103,0.9))',
+          boxShadow: 'inset 0 2px 5px rgba(0,0,0,0.52)',
+        }}
+      >
+        <span
+          style={{
+            position: 'absolute',
+            top: 1,
+            left: uiLayoutMode === 'landscape' ? 11 : 1,
+            width: 7,
+            height: 7,
+            borderRadius: '50%',
+            background: 'linear-gradient(180deg, #ffe6aa, #d7a94f)',
+            boxShadow: '0 2px 5px rgba(0,0,0,0.55)',
+            transition: 'left 180ms cubic-bezier(0.2, 0.8, 0.2, 1)',
+          }}
+        />
+      </span>
+      <span style={{ color: uiLayoutMode === 'landscape' ? '#fff0c4' : '#8f9dad', fontSize: 7 }}>Landscape</span>
+    </button>
+  );
   const hudButtonToolActive: React.CSSProperties = {
     borderColor: '#fca5a5',
     boxShadow: '0 0 0 2px rgba(248,113,113,0.28), 0 10px 20px rgba(0,0,0,0.42)',
@@ -67868,7 +71680,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
   const hudGroupStyle: React.CSSProperties = {
     display: 'flex',
     flexWrap: 'wrap',
-    gap: 8,
+    gap: 5,
     alignItems: 'center',
   };
   const adventureDayTrackerStyle: React.CSSProperties = {
@@ -67896,9 +71708,14 @@ const buildAvatarActions = (pidFor: PlayerId) => {
     { label: 'Void', value: 'void' },
   ];
   const canShowEndTurn = game.phase !== 'Start' && game.phase !== 'Mulligan' && localControlsTurn;
+  const openingSiteEndTurnBlocked =
+    !!game.firstTurnSiteLock?.[game.turn] &&
+    !isMagicianAvatar(game.avatars[game.turn]) &&
+    (game.handAtlas[game.turn] ?? []).some(card => card.kind === 'Site');
   const endTurnDisabled =
     !!(game as any)?.winner ||
     hasImperialRoadResolutionPending(game) ||
+    openingSiteEndTurnBlocked ||
     (matchConfig?.opponent === 'cpu' && current === 2);
   const tutorialHudDisabled = (key: TutorialHudKey) => tutorialActive && !tutorialHudAllowed(game, key);
   const tutorialHudStyle = (key: TutorialHudKey, base: React.CSSProperties): React.CSSProperties => {
@@ -68062,34 +71879,6 @@ const buildAvatarActions = (pidFor: PlayerId) => {
                   {overlayView === 'hand' ? 'Close Hand' : 'Hand'}
                 </button>
               )}
-              <button
-                className="btn"
-                disabled={tutorialHudDisabled('cemetery')}
-                style={tutorialHudStyle('cemetery', { ...hudButtonBase, ...(overlayView === 'cemetery' ? hudButtonActive : null) })}
-                onClick={() => {
-                  if (tutorialHudDisabled('cemetery')) {
-                    tutorialBlockAndRefresh('Cemetery review is outside this step.');
-                    return;
-                  }
-                  toggleOverlay('cemetery');
-                }}
-              >
-                {overlayView === 'cemetery' ? 'Close Cemetery' : 'Cemetery'}
-              </button>
-              <button
-                className="btn"
-                disabled={tutorialHudDisabled('banished')}
-                style={tutorialHudStyle('banished', { ...hudButtonBase, ...(overlayView === 'banished' ? hudButtonActive : null) })}
-                onClick={() => {
-                  if (tutorialHudDisabled('banished')) {
-                    tutorialBlockAndRefresh('Banished view is outside this step.');
-                    return;
-                  }
-                  toggleOverlay('banished');
-                }}
-              >
-                {overlayView === 'banished' ? 'Close Banished' : 'Banished'}
-              </button>
               {gmEnabled && (
                 <>
                   <button
@@ -68134,6 +71923,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
               >
                 {overlayView === 'settings' ? 'Close Settings' : 'Settings'}
               </button>
+              {layoutModeSwitch}
               <button
                 className="btn"
                 disabled={tutorialHudDisabled('newGame')}
@@ -68206,7 +71996,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
                 style={{
                   ...tutorialHudStyle(view.value as TutorialHudKey, hudButtonBase),
                   ...(game.viewRegion === view.value ? hudButtonActive : null),
-                  padding: '8px 10px',
+                  padding: '5px 6px',
                 }}
                 onClick={() => {
                   if (tutorialHudDisabled(view.value as TutorialHudKey)) {
@@ -68540,7 +72330,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
     const thresholdReq =
       handInspectorCard.kind === 'Site'
         ? buildThresholdFromElements(handInspectorCard.elements)
-        : handInspectorCard.kind === 'Unit' || handInspectorCard.kind === 'Spell' || handInspectorCard.kind === 'AuraCard'
+        : hasThresholdRequirement(handInspectorCard)
           ? handInspectorCard.threshold
           : null;
     const cardTypeLabel =
@@ -68548,8 +72338,8 @@ const buildAvatarActions = (pidFor: PlayerId) => {
         ? 'Site'
         : handInspectorCard.kind === 'Unit'
           ? 'Unit'
-          : handInspectorCard.kind === 'Spell'
-            ? 'Spell'
+          : isMagicCard(handInspectorCard)
+            ? 'Magic'
             : handInspectorCard.kind === 'AuraCard'
               ? 'Aura'
               : handInspectorCard.kind === 'ArtifactCard'
@@ -68571,26 +72361,17 @@ const buildAvatarActions = (pidFor: PlayerId) => {
     if (!handInspectorCard) return 'Play / Select';
     if (handInspectorCard.kind === 'Site') return 'Select Site';
     if (handInspectorCard.kind === 'Unit') return 'Summon Unit';
-    if (handInspectorCard.kind === 'Spell') return 'Cast Spell';
+    if (isMagicCard(handInspectorCard)) return 'Cast Magic';
     if (handInspectorCard.kind === 'AuraCard') return 'Cast Aura';
     if (handInspectorCard.kind === 'ArtifactCard') return 'Conjure Artifact';
     return 'Play / Select';
   })();
-  const handInspectorActions: InspectorAction[] = handInspectorCard
-    ? [
-        {
-          id: `hand:${handInspectorCard.id}:play`,
-          label: handInspectorActionLabel,
-          disabled: !canUseHandCardAction(handInspectorCard),
-          onClick: () => {
-            handleHandCardClick(handInspectorCard);
-            setHandInspectorCard(null);
-          },
-        },
-      ]
-    : [];
   const persistentHandPid: PlayerId = localPerspectivePid;
-  const persistentUnitHands = collectUnitSideHands(game, persistentHandPid);
+  const hotSeatPrivateHandRevealed =
+    !isHotSeat || (hotSeatCurtainPid == null && !mulliganActive);
+  const persistentUnitHands = hotSeatPrivateHandRevealed
+    ? collectUnitSideHands(game, persistentHandPid)
+    : [];
   const boundSideSpellIds = new Set(
     persistentUnitHands
       .filter((entry) => entry.source === 'bound')
@@ -68599,7 +72380,10 @@ const buildAvatarActions = (pidFor: PlayerId) => {
   const persistentHandCards = [
     ...(game.handAtlas[persistentHandPid] ?? []),
     ...(game.handSpells[persistentHandPid] ?? []),
-  ].filter((card) => !(card.kind === 'Spell' && boundSideSpellIds.has(card.id)));
+  ].filter((card) =>
+    hotSeatPrivateHandRevealed &&
+    !(card.kind === 'Spell' && boundSideSpellIds.has(card.id)),
+  );
   const findBoardDropCellFromPoint = (x: number, y: number) => {
     if (typeof document === 'undefined') return null;
     const stack = typeof document.elementsFromPoint === 'function'
@@ -68616,8 +72400,76 @@ const buildAvatarActions = (pidFor: PlayerId) => {
     }
     return null;
   };
-  const isBoardDropPoint = (x: number, y: number) => {
-    return findBoardDropCellFromPoint(x, y) != null;
+  const emptyHandDragTargetOverlay = (): PendingTargetOverlay => ({
+    active: false,
+    legalTiles: new Set<string>(),
+    softTiles: new Set<string>(),
+    sourceTile: null,
+  });
+  const buildHandDragTargetOverlay = (card: Card): PendingTargetOverlay => {
+    const live = game;
+    const pid = current as PlayerId;
+    const cached = handDragTargetCacheRef.current;
+    if (cached && cached.cardId === card.id && cached.pid === pid && cached.game === live) {
+      return cached.overlay;
+    }
+
+    const preview = structuredClone(live);
+    clearPendingHandBoardActionForPlayer(preview, pid);
+    const anyPreview = preview as any;
+    let supportsBoardTarget = true;
+
+    if (card.kind === 'Site') {
+      anyPreview._pendingSiteMode = { pid, cardId: card.id };
+    } else if (card.kind === 'Unit') {
+      anyPreview._pendingUnitMode = { pid, cardId: card.id, region: 'surface', source: 'hand' };
+    } else if (card.kind === 'Spell') {
+      const code = card.spellCode ?? toSpellCode(card.name);
+      const ability = getSpellAbility(code);
+      const needsBoardTarget =
+        code !== 'COMMON_SENSE' &&
+        (ability?.targeting === 'click-tile' || ability?.targeting === 'click-unit');
+      if (needsBoardTarget) {
+        anyPreview._pendingPlay = {
+          pid,
+          cardId: card.id,
+          source: 'hand',
+          forcedCasterId: (card as any)._exclusiveToUnitId,
+        } satisfies PendingPlayState;
+      } else {
+        supportsBoardTarget = false;
+      }
+    } else if (card.kind === 'AuraCard' || card.kind === 'ArtifactCard') {
+      anyPreview._pendingPlay = { pid, cardId: card.id, source: 'hand' } satisfies PendingPlayState;
+    } else {
+      supportsBoardTarget = false;
+    }
+
+    const overlay = supportsBoardTarget ? buildPendingTargetOverlay(preview) : emptyHandDragTargetOverlay();
+    handDragTargetCacheRef.current = { cardId: card.id, pid, game: live, overlay };
+    return overlay;
+  };
+  const isValidHandBoardDrop = (card: Card, x: number, y: number) => {
+    const overlay = buildHandDragTargetOverlay(card);
+    const tile = findBoardDropCellFromPoint(x, y);
+    const hoveredTileKey = tile ? pendingTileKey(tile.x, tile.y) : null;
+    setHandDragTargetPreview((previous) => {
+      if (
+        previous?.cardId === card.id &&
+        previous.overlay === overlay &&
+        previous.hoveredTileKey === hoveredTileKey
+      ) {
+        return previous;
+      }
+      return { cardId: card.id, overlay, hoveredTileKey };
+    });
+    return Boolean(
+      hoveredTileKey &&
+      (overlay.legalTiles.has(hoveredTileKey) || overlay.softTiles.has(hoveredTileKey)),
+    );
+  };
+  const clearHandDragTargetPreview = () => {
+    setHandDragTargetPreview(null);
   };
   const dropHandCardToBoard = async (card: Card, point: { x: number; y: number }) => {
     const tile = findBoardDropCellFromPoint(point.x, point.y);
@@ -68648,7 +72500,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
     }
   };
   const highlightPersistentCard = (card: Card) => {
-    return !!(tutorialState?.step === 'player_cast_snow_18' && /^Snow Leopard$/i.test(card.name ?? ''));
+    return tutorialHandCardHighlighted(game, card);
   };
   const canUsePersistentUnitHandCard = (entry: {
     source: UnitSideHandSource;
@@ -68659,10 +72511,41 @@ const buildAvatarActions = (pidFor: PlayerId) => {
     if (tutorialState && !tutorialHandCardAllowed(game, entry.card)) return false;
     if (entry.source === 'bound') return canUseHandCardAction(entry.card);
     if (mpSession?.role === 'join') return false;
+    const pid = current as PlayerId;
+    if (entry.source === 'algor') {
+      const artifact = findAlgorArtifactById(game, entry.unitId);
+      const controller = artifact
+        ? (artifact.owner as PlayerId | null | undefined) ?? artifact.player ?? null
+        : null;
+      if (!artifact || controller !== pid || (artifact as any)._dreamQuestAsleep) return false;
+      if (!omphalosCanCastCard(artifact, entry.card)) return false;
+      const site = cellOf(game, artifact.x, artifact.y).site;
+      if (!site || site.rubble || site.controller !== pid) return false;
+      if (entry.card.kind === 'Spell') return canCastSpell(game, pid, entry.card);
+      if (entry.card.kind === 'Unit') {
+        if (artifact.region !== 'surface') return false;
+        const thresholdOk =
+          wiccanThresholdFreeForPid(game, pid) ||
+          fourWatersAppliesToCard(game, pid, entry.card) ||
+          hasThreshold(threshold(game, pid), entry.card.threshold);
+        const cost = Math.max(
+          0,
+          modifiedCostFor(game, pid, entry.card, entry.card.cost) -
+            (fourWatersAppliesToCard(game, pid, entry.card) ? 4 : 0),
+        );
+        return thresholdOk && canCoverSpellCostWithManaOrLife(game, pid, cost);
+      }
+      if (entry.card.kind === 'AuraCard') return canCastAura(game, pid, entry.card);
+      return canConjureArtifact(game, pid, entry.card);
+    }
     const unit = findUnitById(game, entry.unitId);
     if (!unit || unit.kind === 'Avatar') return false;
-    if (unit.player !== (current as PlayerId)) return false;
-    return canCastSpell(game, current as PlayerId, entry.card) && unitCanCastElement(game, unit, entry.card.element);
+    if (unit.player !== pid) return false;
+    if (entry.card.kind === 'ArtifactCard') return canConjureArtifact(game, pid, entry.card);
+    if (!unitCanCastElement(game, unit, entry.card.element)) return false;
+    if (entry.card.kind === 'Spell') return canCastSpell(game, pid, entry.card);
+    if (entry.card.kind === 'Unit') return isUnitSummonable(game, pid, entry.card);
+    return canCastAura(game, pid, entry.card);
   };
   const handlePersistentUnitHandCardClick = (entry: {
     source: UnitSideHandSource;
@@ -68675,15 +72558,21 @@ const buildAvatarActions = (pidFor: PlayerId) => {
       return;
     }
     if (mpSession?.role === 'join') return;
-    const unit = findUnitById(game, entry.unitId);
-    if (!unit || unit.kind === 'Avatar') return;
     if (!canUsePersistentUnitHandCard(entry)) {
       playUiSfx('ui_cancel');
       return;
     }
     const pid = current as PlayerId;
     void (async () => {
-      await beginCastFromMorganaHand(game, pid, unit as Token, entry.card.id);
+      if (entry.source === 'algor') {
+        const artifact = findAlgorArtifactById(game, entry.unitId);
+        if (!artifact) return;
+        await beginCastFromAlgorHand(game, pid, artifact, entry.card.id);
+      } else {
+        const unit = findUnitById(game, entry.unitId);
+        if (!unit || unit.kind === 'Avatar') return;
+        await beginCastFromMorganaHand(game, pid, unit as Token, entry.card.id);
+      }
       playUiSfx('ui_confirm');
       setGame(structuredClone(game));
       setHandHoverCard(null);
@@ -68693,6 +72582,35 @@ const buildAvatarActions = (pidFor: PlayerId) => {
       setMenu(null);
     })();
   };
+  const handInspectorSideEntry = handInspectorCard
+    ? persistentUnitHands
+        .flatMap((group) => group.cards.map((card) => ({
+          source: group.source,
+          unitId: group.unitId,
+          unitName: group.unitName,
+          card,
+        })))
+        .find((entry) => entry.card.id === handInspectorCard.id) ?? null
+    : null;
+  const handInspectorActions: InspectorAction[] = handInspectorCard
+    ? [
+        {
+          id: `hand:${handInspectorCard.id}:play`,
+          label: handInspectorActionLabel,
+          disabled: handInspectorSideEntry
+            ? !canUsePersistentUnitHandCard(handInspectorSideEntry)
+            : !canUseHandCardAction(handInspectorCard),
+          onClick: () => {
+            if (handInspectorSideEntry) {
+              handlePersistentUnitHandCardClick(handInspectorSideEntry);
+            } else {
+              handleHandCardClick(handInspectorCard);
+            }
+            setHandInspectorCard(null);
+          },
+        },
+      ]
+    : [];
   const showPersistentHand =
     !isPortraitLayout &&
     !isMpSpectator &&
@@ -68716,9 +72634,44 @@ const buildAvatarActions = (pidFor: PlayerId) => {
       };
     })
     .filter(Boolean) as Array<{ pid: PlayerId; label: string; life: number; power: number; mana: number; active: boolean }>;
-  const persistentHandSafeInset = showPersistentHand ? 53 : 0;
+  const persistentHandSafeInset = showPersistentHand && !playerTwoSeatFacing ? 53 : 0;
   const portraitPid = localPerspectivePid;
-  const portraitHandCards = [...(game.handAtlas[portraitPid] ?? []), ...(game.handSpells[portraitPid] ?? [])];
+  const portraitHandZones: Array<{
+    key: string;
+    title: string;
+    subtitle: string;
+    cards: SpellbookSpellCard[] | Card[];
+    sideHand: UnitSideHand | null;
+  }> = [
+    {
+      key: 'main',
+      title: 'Your Hand',
+      subtitle: 'tap to play • drag up to place',
+      cards: persistentHandCards,
+      sideHand: null,
+    },
+    ...persistentUnitHands.map((entry) => ({
+      key: entry.key,
+      title:
+        entry.source === 'morgana'
+          ? `${entry.unitName}'s Hand`
+          : entry.source === 'algor'
+            ? `${entry.unitName} Spells`
+            : `${entry.unitName}'s Hand`,
+      subtitle:
+        entry.source === 'algor'
+          ? 'stored spells • only this Omphalos can cast'
+          : entry.source === 'morgana'
+            ? 'secret hand • only Morgana can cast'
+            : 'bound hand • only this unit can cast',
+      cards: entry.cards,
+      sideHand: entry,
+    })),
+  ];
+  const requestedPortraitHandZoneIndex = portraitHandZones.findIndex((zone) => zone.key === portraitHandZoneKey);
+  const portraitHandZoneIndex = requestedPortraitHandZoneIndex >= 0 ? requestedPortraitHandZoneIndex : 0;
+  const portraitHandZone = portraitHandZones[portraitHandZoneIndex];
+  const portraitHandCards = portraitHandZone.cards;
   const portraitCanDrawAtlas =
     !mulliganActive &&
     isStartPhase &&
@@ -68737,6 +72690,13 @@ const buildAvatarActions = (pidFor: PlayerId) => {
     !(matchConfig?.opponent === 'cpu' && current === 2);
   const portraitAtlasDrawDisabled = !portraitCanDrawAtlas || (tutorialState ? !tutorialDrawChoiceAllowed(game, 'atlas') : false);
   const portraitSpellDrawDisabled = !portraitCanDrawSpell || (tutorialState ? !tutorialDrawChoiceAllowed(game, 'spells') : false);
+  const tutorialTurnOpeningVisible = tutorialAllowsTurnOpeningPrompt(tutorialState);
+  const activeTurnDrawPlayer = tutorialTurnOpeningVisible && isStartPhase && localControlsTurn && !currentIsCpu && !firstTurnDrawLocked
+    ? current
+    : null;
+  const turnStartPlayer = tutorialTurnOpeningVisible && isStartPhase && !firstTurnDrawLocked
+    ? current
+    : null;
   const portraitAvatarStats = (pid: PlayerId) => {
     const avatar = game.avatars[pid];
     if (!avatar) return null;
@@ -68745,40 +72705,47 @@ const buildAvatarActions = (pidFor: PlayerId) => {
     const mana = displayedManaForAvatar(game, avatar);
     return { label: displayPidLabel(game, pid), life: avatar.life, power, mana };
   };
-  const portraitP1Stats = portraitAvatarStats(1);
-  const portraitP2Stats = portraitAvatarStats(2);
+  const portraitOpponentPid: PlayerId = portraitPid === 1 ? 2 : 1;
   const boardSecondaryInspectEnabled = !isPortraitLayout;
-  const portraitStatPill: React.CSSProperties = {
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: 10,
-    background: 'rgba(8,12,18,0.9)',
-    border: '1px solid rgba(60, 80, 112, 0.8)',
-    borderRadius: 10,
-    padding: '4px 8px',
-    minWidth: 0,
-    flex: '1 1 0',
-    boxShadow: '0 6px 12px rgba(0,0,0,0.3)',
-    fontSize: 12,
-    fontWeight: 700,
-    color: '#e6f0ff',
+  const toggleBoardPerspective = () => {
+    setBoardPerspectiveMode((mode) => mode === 'isometric' ? 'topdown' : 'isometric');
   };
-  const portraitAvatarStatusBar = (
-    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-      <div style={{ ...portraitStatPill, justifyContent: 'flex-start' }}>
-        <span style={{ color: '#9fb0c2', fontSize: 11, minWidth: 22 }}>{portraitP2Stats?.label ?? 'P2'}</span>
-        <span>{ICON.life} {portraitP2Stats?.life ?? '-'}</span>
-        <span>{ICON.power} {portraitP2Stats?.power ?? '-'}</span>
-        <span>{ICON.mana ?? '🔮'} {portraitP2Stats?.mana ?? '-'}</span>
-      </div>
-      <div style={{ ...portraitStatPill, justifyContent: 'flex-end' }}>
-        <span style={{ color: '#9fb0c2', fontSize: 11, minWidth: 22, textAlign: 'right' }}>{portraitP1Stats?.label ?? 'P1'}</span>
-        <span>{ICON.life} {portraitP1Stats?.life ?? '-'}</span>
-        <span>{ICON.power} {portraitP1Stats?.power ?? '-'}</span>
-        <span>{ICON.mana ?? '🔮'} {portraitP1Stats?.mana ?? '-'}</span>
-      </div>
-    </div>
+  const portraitCameraToggle = (
+    <button
+      type="button"
+      className="so-duel-camera-toggle"
+      aria-pressed={boardPerspectiveMode === 'isometric'}
+      aria-label={`Switch to ${boardPerspectiveMode === 'isometric' ? 'top-down' : 'isometric'} battlefield view`}
+      title={`Switch to ${boardPerspectiveMode === 'isometric' ? 'top-down' : 'isometric'} battlefield view`}
+      onClick={toggleBoardPerspective}
+    >
+      <span aria-hidden="true">▱</span>
+      <em>{boardPerspectiveMode === 'isometric' ? 'ISO' : 'TOP'}</em>
+    </button>
   );
+  const renderPortraitDuelIdentity = (pid: PlayerId, placement: 'opponent' | 'player') => {
+    const avatar = game.avatars[pid];
+    const stats = portraitAvatarStats(pid);
+    const avatarImage = normalizeAssetSrc(avatar?.image);
+    const local = pid === portraitPid;
+    return (
+      <div className={`so-duel-identity is-${placement}`} data-player={pid}>
+        <span className="so-duel-identity__portrait" aria-hidden="true">
+          {avatarImage ? <img src={avatarImage} alt="" draggable={false} /> : <b>{pid}</b>}
+        </span>
+        <span className="so-duel-identity__body">
+          <span className="so-duel-identity__eyebrow">{local ? 'You' : 'Opponent'} · {stats?.label ?? `P${pid}`}</span>
+          <strong>{avatar?.name ?? `Player ${pid}`}</strong>
+          <span className="so-duel-identity__vitals">
+            <span title="Life">{ICON.life} {stats?.life ?? '-'}</span>
+            <span title="Power">{ICON.power} {stats?.power ?? '-'}</span>
+            <span title="Mana">{ICON.mana ?? '🔮'} {stats?.mana ?? '-'}</span>
+          </span>
+        </span>
+      </div>
+    );
+  };
+  const portraitAvatarStatusBar = renderPortraitDuelIdentity(portraitPid, 'player');
   const adventureCampaignHud = (() => {
     const adv = (game as any)?._adventure as AdventureRuntime | undefined;
     if (!adv?.enabled) return '';
@@ -68787,26 +72754,51 @@ const buildAvatarActions = (pidFor: PlayerId) => {
     return ` • Day ${campaign.day}${campaign.maxDays != null ? ` / ${campaign.maxDays}` : ''}`;
   })();
   const portraitTurnBar = (
-    <div style={{ display: 'grid', gap: 8 }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-        <div style={{ fontSize: 12, color: '#d9e5f8', fontWeight: 700 }}>
-          Turn {game.turnNumber} • P{game.turn} • {game.phase}{adventureCampaignHud}
+    <div className="so-duel-top-hud">
+      <div className="so-duel-opponent-cluster">
+        {renderPortraitDuelIdentity(portraitOpponentPid, 'opponent')}
+        <div
+          className="so-duel-opponent-decks"
+          aria-label={`Opponent deck counts: Atlas ${game.decks[portraitOpponentPid]?.atlas?.length ?? 0}, Spellbook ${game.decks[portraitOpponentPid]?.spellbook?.length ?? 0}`}
+        >
+          <span title="Opponent Atlas cards remaining">
+            <strong>Atlas</strong>
+            <em>{game.decks[portraitOpponentPid]?.atlas?.length ?? 0}</em>
+          </span>
+          <span title="Opponent Spellbook cards remaining">
+            <strong>Spell</strong>
+            <em>{game.decks[portraitOpponentPid]?.spellbook?.length ?? 0}</em>
+          </span>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+      </div>
+      <div className="so-duel-turn-cluster">
+        <div className="so-duel-phase-chip">
+          <span>Turn {game.turnNumber}</span>
+          <strong>{game.turn === portraitPid ? 'Your' : `P${game.turn}`} {game.phase} Phase</strong>
+          {adventureCampaignHud && <em>{adventureCampaignHud.replace(/^\s*•\s*/, '')}</em>}
+        </div>
+        <div className="so-duel-command-row">
+          {portraitCameraToggle}
+          <button
+            type="button"
+            className="so-duel-menu-button"
+            aria-label="Open portrait settings"
+            title="Open portrait settings"
+            onClick={() => setPortraitActiveDrawerTab('settings')}
+          >
+            ☰
+          </button>
           {canShowEndTurn && (
             <button
-              className="btn"
+              className="so-duel-end-turn"
               disabled={endTurnDisabled || tutorialHudDisabled('endTurn')}
-              style={tutorialHudStyle('endTurn', { ...hudButtonBase, ...hudButtonWarn, padding: '7px 10px', opacity: endTurnDisabled ? 0.6 : 1 })}
+              style={tutorialHudStyle('endTurn', { opacity: endTurnDisabled ? 0.6 : 1 })}
               onClick={handleEndTurn}
             >
-              End Turn
+              End
             </button>
           )}
         </div>
-      </div>
-      <div style={{ fontSize: 11, color: '#9fb0c2' }}>
-        Bottom tabs: Hand, Draw, Views, Chat, Log, Settings.
       </div>
     </div>
   );
@@ -68818,7 +72810,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
             height: '100%',
             width: '100%',
             opacity: tutorialBoardLocked ? 0.45 : 1,
-            pointerEvents: overlayActive || isStartPhase || mulliganActive || tutorialBoardLocked ? 'none' : 'auto',
+            pointerEvents: overlayActive || mulliganActive || tutorialBoardLocked ? 'none' : 'auto',
             transition: 'opacity .2s ease',
           }}
         >
@@ -68835,13 +72827,22 @@ const buildAvatarActions = (pidFor: PlayerId) => {
 	            tutorialFocusUnitId={tutorialState?.focusUnitId}
 	            tutorialFocusLabel={tutorialState?.focusLabel ?? null}
 	            portraitMode
-	            portraitBoardViewMode={portraitBoardViewMode}
+	            cameraMode={boardPerspectiveMode}
 	            reducedMotion={reducedMotion}
 	            flipForOnlineP2={onlineP2FullPerspective}
+	            facePlayerTwoCards={oppositeSidesHotSeat}
+	            activeDrawPlayer={activeTurnDrawPlayer}
+	            turnStartPlayer={turnStartPlayer}
+	            canDrawAtlas={!portraitAtlasDrawDisabled}
+	            canDrawSpellbook={!portraitSpellDrawDisabled}
+	            onDrawFromDeck={drawChoice}
+	            onOpenCemetery={() => toggleOverlay('cemetery')}
+	            onOpenBanished={() => toggleOverlay('banished')}
+	            handDragTargetPreview={handDragTargetPreview}
 	          />
         </div>
       }
-      lookOverlay={(game as any)._lookX && <LookXOverlay game={game} onChange={refresh} mp={mpSession} onIntent={sendMpIntent} />}
+      lookOverlay={(game as any)._lookX && <LookXOverlay game={game} onChange={refresh} mp={mpSession} onIntent={sendMpIntent} facePlayerTwo={oppositeSidesHotSeat} />}
       overlayActive={boardOverlayActive}
       overlayContent={boardOverlayContent}
       startPhaseBanner={null}
@@ -68855,69 +72856,137 @@ const buildAvatarActions = (pidFor: PlayerId) => {
       }
     />
   );
+  const scrollPortraitHand = (direction: -1 | 1) => {
+    if (typeof document === 'undefined') return;
+    const rail = document.getElementById('portrait-hand-card-rail');
+    if (!rail) return;
+    const card = rail.querySelector<HTMLElement>('.so-duel-hand-card');
+    const step = card ? (card.offsetWidth + 10) * 2 : Math.max(180, rail.clientWidth * 0.72);
+    rail.scrollBy({ left: direction * step, behavior: reducedMotion ? 'auto' : 'smooth' });
+  };
+  const browsePortraitHand = (direction: -1 | 1) => {
+    if (portraitHandZones.length <= 1) {
+      scrollPortraitHand(direction);
+      return;
+    }
+    const nextIndex =
+      (portraitHandZoneIndex + direction + portraitHandZones.length) % portraitHandZones.length;
+    setPortraitHandZoneKey(portraitHandZones[nextIndex].key);
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        const rail = document.getElementById('portrait-hand-card-rail');
+        if (rail) rail.scrollLeft = 0;
+      });
+    }
+    playUiSfx('ui_click');
+  };
   const portraitHandDrawer = (
-    <div style={{ display: 'grid', gap: 8 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-        <div style={{ fontSize: 13, fontWeight: 700, color: '#d9e5f8' }}>Hand ({portraitHandCards.length})</div>
+    <div
+      className={[
+        'so-duel-hand-drawer',
+        portraitHandZone.sideHand ? 'is-special-hand' : '',
+      ].filter(Boolean).join(' ')}
+      data-hand-source={portraitHandZone.sideHand?.source ?? 'main'}
+    >
+      <div className="so-duel-hand-toolbar">
+        <span className="so-duel-hand-heading">
+          <strong>{portraitHandZone.title}</strong>
+          <small>
+            {portraitHandCards.length} {portraitHandCards.length === 1 ? 'card' : 'cards'} • {portraitHandZone.subtitle}
+          </small>
+        </span>
+        {portraitHandZones.length > 1 || portraitHandCards.length > 1 ? (
+          <span className="so-duel-hand-browse-controls">
+            <button
+              type="button"
+              aria-label={portraitHandZones.length > 1 ? 'Show previous hand' : 'Show previous hand cards'}
+              onClick={() => browsePortraitHand(-1)}
+            >
+              ‹
+            </button>
+            <em>
+              {portraitHandZones.length > 1
+                ? `${portraitHandZoneIndex + 1}/${portraitHandZones.length} Hands`
+                : 'Swipe'}
+            </em>
+            <button
+              type="button"
+              aria-label={portraitHandZones.length > 1 ? 'Show next hand' : 'Show next hand cards'}
+              onClick={() => browsePortraitHand(1)}
+            >
+              ›
+            </button>
+          </span>
+        ) : null}
       </div>
-      <div style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 2 }}>
+      <div className="so-duel-hand-carousel">
+      <div
+        id="portrait-hand-card-rail"
+        className="so-duel-hand-fan"
+        tabIndex={portraitHandCards.length > 1 ? 0 : -1}
+        aria-label={`${portraitHandZone.title} contains ${portraitHandCards.length} ${portraitHandCards.length === 1 ? 'card' : 'cards'}. ${
+          portraitHandZones.length > 1
+            ? 'Use the arrow buttons to change hands; swipe horizontally to browse this hand.'
+            : 'Swipe horizontally or use the arrow buttons to browse.'
+        }`}
+      >
         {portraitHandCards.length === 0 ? (
-          <div style={{ fontSize: 12, color: '#9fb0c2' }}>Hand is empty.</div>
-        ) : portraitHandCards.map((card) => (
+          <div className="so-duel-hand-empty">{portraitHandZone.title} is empty.</div>
+        ) : portraitHandCards.map((card, index) => {
+          const center = (portraitHandCards.length - 1) / 2;
+          const distance = index - center;
+          const sideEntry = portraitHandZone.sideHand
+            ? {
+                source: portraitHandZone.sideHand.source,
+                unitId: portraitHandZone.sideHand.unitId,
+                unitName: portraitHandZone.sideHand.unitName,
+                card: card as MorganaSpellCard,
+              }
+            : null;
+          return (
           <div
-            key={`portrait-hand-${card.id}`}
+            key={`portrait-hand-${portraitHandZone.key}-${card.id}`}
+            className="so-duel-hand-card"
             style={{
-              position: 'relative',
-              borderRadius: 10,
-              border: '1px solid #2b3b53',
-              background: '#0d141f',
-              padding: 4,
-              minWidth: 84,
+              zIndex: index + 1,
+              ['--so-hand-card-rotation' as any]: `${Math.max(-1.7, Math.min(1.7, distance * 0.65))}deg`,
             }}
           >
-            <button
-              className="btn"
-              onClick={() => handleHandCardClick(card)}
-              style={{ padding: 0, border: 0, background: 'transparent' }}
-              title={card.name}
-            >
-	              <MiniCard c={card} scale={0.9 * HAND_CARD_SIZE_MULTIPLIER} />
-            </button>
-            <button
-              className="btn"
-              onClick={() => openHandInspector(card)}
-              title={`Inspect ${card.name}`}
-              style={{
-                position: 'absolute',
-                top: 4,
-                right: 4,
-                minWidth: 0,
-                padding: '2px 6px',
-                borderRadius: 999,
-                fontSize: 11,
-                lineHeight: 1,
-                opacity: 0.92,
+            <PersistentHandCard
+              card={card}
+              canPlay={sideEntry ? canUsePersistentUnitHandCard(sideEntry) : canUseHandCardAction(card)}
+              highlight={!sideEntry && highlightPersistentCard(card)}
+              reducedMotion={reducedMotion}
+              displayScale={0.82}
+              allowHorizontalPan
+              playSfx={playUiSfx}
+              onPlay={() => {
+                if (sideEntry) handlePersistentUnitHandCardClick(sideEntry);
+                else handleHandCardClick(card);
               }}
-            >
-              i
-            </button>
+              onInspect={openHandInspector}
+              isValidBoardDrop={sideEntry ? () => false : isValidHandBoardDrop}
+              onBoardDragEnd={clearHandDragTargetPreview}
+              onDropToBoard={sideEntry ? () => false : dropHandCardToBoard}
+            />
           </div>
-        ))}
+          );
+        })}
       </div>
-    </div>
-  );
-  const portraitDrawDrawer = (
-    <div style={{ display: 'grid', gap: 8 }}>
-      <div style={{ fontSize: 13, fontWeight: 700, color: '#d9e5f8' }}>Draw Choice</div>
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-        <button className="btn" disabled={portraitAtlasDrawDisabled} onClick={() => drawChoice('atlas')}>
-          Atlas ({game.decks[current].atlas.length})
-        </button>
-        <button className="btn" disabled={portraitSpellDrawDisabled} onClick={() => drawChoice('spells')}>
-          Spellbook ({game.decks[current].spellbook.length})
-        </button>
       </div>
-      <div style={{ fontSize: 11, color: '#9fb0c2' }}>Use this drawer during Start phase to pick where you draw from.</div>
+      {portraitHandCards.length > 3 ? (
+        <div className="so-duel-hand-overflow-cue" aria-hidden="true">
+          <span />
+          <em>All {portraitHandCards.length} cards in this hand are available — browse sideways</em>
+          <span />
+        </div>
+      ) : portraitHandZones.length > 1 ? (
+        <div className="so-duel-hand-overflow-cue" aria-hidden="true">
+          <span />
+          <em>Arrow buttons change hands • swipe browses cards</em>
+          <span />
+        </div>
+      ) : null}
     </div>
   );
   const portraitLogDrawer = (
@@ -69089,36 +73158,6 @@ const buildAvatarActions = (pidFor: PlayerId) => {
   );
   const portraitViewsDrawer = (
     <div style={{ display: 'grid', gap: 10 }}>
-      <div style={{ fontSize: 12, color: '#9fb0c2' }}>Board View</div>
-      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-        <button
-          className="btn"
-          style={{
-            ...hudButtonBase,
-            ...(portraitBoardViewMode === 'full' ? hudButtonActive : null),
-            padding: '6px 10px',
-          }}
-          onClick={() => setPortraitBoardViewMode('full')}
-        >
-          Full Board
-        </button>
-        <button
-          className="btn"
-          style={{
-            ...hudButtonBase,
-            ...(portraitBoardViewMode === 'focus3x3' ? hudButtonActive : null),
-            padding: '6px 10px',
-          }}
-          onClick={() => setPortraitBoardViewMode('focus3x3')}
-        >
-          3x3 Focus
-        </button>
-      </div>
-      {portraitBoardViewMode === 'focus3x3' && (
-        <div style={{ fontSize: 11, color: '#9fb0c2' }}>
-          Swipe to pan the focus window. It opens centered on your avatar (bottom row).
-        </div>
-      )}
       <div style={{ fontSize: 12, color: '#9fb0c2' }}>Realm Layer</div>
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
         {viewButtons.map((view) => (
@@ -69168,22 +73207,22 @@ const buildAvatarActions = (pidFor: PlayerId) => {
   const portraitSettingsDrawer = (
     <div style={{ display: 'grid', gap: 10 }}>
       <div style={{ fontSize: 12, color: '#9fb0c2' }}>Layout</div>
-      <div
-        style={{
-          display: 'inline-flex',
-          gap: 6,
-          padding: 4,
-          borderRadius: 999,
-          border: '1px solid #2a3545',
-          background: 'rgba(10,16,24,0.78)',
-          alignSelf: 'flex-start',
-        }}
-      >
-        <button style={portraitTogglePillStyle(uiLayoutMode === 'landscape')} onClick={() => setUiLayoutMode('landscape')}>
-          Landscape
+      <div style={{ justifySelf: 'start' }}>{layoutModeSwitch}</div>
+      <div style={{ fontSize: 12, color: '#9fb0c2' }}>Battlefield Camera</div>
+      <div className="so-duel-camera-settings" role="group" aria-label="Battlefield camera">
+        <button
+          type="button"
+          className={boardPerspectiveMode === 'topdown' ? 'is-active' : ''}
+          onClick={() => setBoardPerspectiveMode('topdown')}
+        >
+          Top-down
         </button>
-        <button style={portraitTogglePillStyle(uiLayoutMode === 'portrait')} onClick={() => setUiLayoutMode('portrait')}>
-          Portrait
+        <button
+          type="button"
+          className={boardPerspectiveMode === 'isometric' ? 'is-active' : ''}
+          onClick={() => setBoardPerspectiveMode('isometric')}
+        >
+          Isometric
         </button>
       </div>
       <div style={{ fontSize: 12, color: '#9fb0c2' }}>Sound</div>
@@ -69207,9 +73246,29 @@ const buildAvatarActions = (pidFor: PlayerId) => {
       </div>
     </div>
   );
-  const portraitDrawerTabs: Array<{ id: PortraitDrawerTabId; label: string; content: React.ReactNode }> = [
-    { id: 'hand', label: `Hand (${portraitHandCards.length})`, content: portraitHandDrawer },
-    { id: 'draw', label: 'Draw', content: portraitDrawDrawer },
+  const portraitDrawerTabs: Array<{
+    id: PortraitDrawerTabId | 'end-turn';
+    label: string;
+    content?: React.ReactNode;
+    onActivate?: () => void;
+    disabled?: boolean;
+    highlighted?: boolean;
+    tone?: 'default' | 'end-turn';
+  }> = [
+    {
+      id: 'hand',
+      label: `Hand (${persistentHandCards.length})`,
+      content: portraitHandDrawer,
+      highlighted: tutorialHudHighlighted(game, 'hand'),
+    },
+    {
+      id: 'end-turn',
+      label: 'End Turn',
+      onActivate: handleEndTurn,
+      disabled: !canShowEndTurn || endTurnDisabled || tutorialHudDisabled('endTurn'),
+      highlighted: tutorialHudHighlighted(game, 'endTurn'),
+      tone: 'end-turn',
+    },
     { id: 'views', label: 'Views', content: portraitViewsDrawer },
     { id: 'chat', label: inGameChatAttention ? `Chat (${inGameChatUnread})` : 'Chat', content: portraitChatDrawer },
     { id: 'log', label: 'Log', content: portraitLogDrawer },
@@ -69473,6 +73532,14 @@ const buildAvatarActions = (pidFor: PlayerId) => {
     !!currentModal ||
     !!handInspectorCard ||
     asyncNotices.length > 0;
+  const tutorialChapter = tutorialState ? tutorialChapterForStep(tutorialState.step) : null;
+  const tutorialProgressPercent = tutorialState
+    ? Math.max(3, Math.round(((tutorialState.stepIndex + 1) / TUTORIAL_STEPS.length) * 100))
+    : 0;
+  const tutorialAutoplayActive = !!tutorialState && tutorialStepSupportsAutoplay(tutorialState.step);
+  const tutorialAutoplaySeconds = tutorialAutoAdvanceRemainingMs == null
+    ? null
+    : Math.max(0, Math.ceil(tutorialAutoAdvanceRemainingMs / 1000));
 
   return (
     <CardHoverProvider blocked={hoverPreviewBlocked}>
@@ -69481,23 +73548,36 @@ const buildAvatarActions = (pidFor: PlayerId) => {
           {modalNode}
           {asyncNoticeNode}
           {hotSeatCurtainPid != null && isHotSeat && (
-            <HotSeatCurtain pid={hotSeatCurtainPid} onContinue={() => setHotSeatCurtainPid(null)} />
+            <HotSeatCurtain
+              pid={hotSeatCurtainPid}
+              layout={game.hotSeatLayout ?? matchConfig?.hotSeatLayout}
+              onContinue={() => setHotSeatCurtainPid(null)}
+            />
           )}
           {tutorialState && (
             <div
+              role="region"
+              aria-live="polite"
+              aria-label={`Tutorial step ${tutorialState.stepIndex + 1}: ${tutorialState.title}`}
+              data-tutorial-step={tutorialState.step}
               style={{
                 position: 'fixed',
                 top: tutorialPanelPos.y,
                 left: tutorialPanelPos.x,
                 zIndex: 6400,
-                width: 'min(430px, calc(100vw - 24px))',
+                width: tutorialPanelCollapsed
+                  ? 'min(330px, calc(100vw - 24px))'
+                  : 'min(390px, calc(100vw - 24px))',
+                maxHeight: tutorialPanelCollapsed ? 'min(46dvh, 390px)' : 'min(68dvh, 700px)',
+                overflowY: 'auto',
                 background: 'linear-gradient(145deg, rgba(10,16,25,0.97), rgba(6,10,16,0.97))',
                 border: '1px solid #2b3b53',
                 borderRadius: 12,
                 boxShadow: '0 14px 28px rgba(0,0,0,0.45)',
-                padding: 14,
+                padding: tutorialPanelCollapsed ? 10 : 14,
                 display: 'grid',
-                gap: 8,
+                gap: tutorialPanelCollapsed ? 6 : 8,
+                transition: 'width .18s ease, max-height .18s ease, padding .18s ease',
               }}
             >
               <div
@@ -69525,7 +73605,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
                   const rawY = drag.originY + dy;
                   const minX = 8;
                   const minY = 8;
-                  const maxX = typeof window !== 'undefined' ? Math.max(8, window.innerWidth - 440) : rawX;
+                  const maxX = typeof window !== 'undefined' ? Math.max(8, window.innerWidth - 400) : rawX;
                   const maxY = typeof window !== 'undefined' ? Math.max(8, window.innerHeight - 220) : rawY;
                   setTutorialPanelPos({
                     x: Math.max(minX, Math.min(maxX, rawX)),
@@ -69547,19 +73627,46 @@ const buildAvatarActions = (pidFor: PlayerId) => {
                   try { (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId); } catch {}
                 }}
               >
-                <span className="badge">Tutorial</span>
-                <span style={{ fontSize: 11, color: '#9fb0c2' }}>
-                  Step {tutorialState.stepIndex + 1} / {TUTORIAL_STEPS.length}
-                </span>
+                <span className="badge">{tutorialChapter?.title ?? 'Tutorial'}</span>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6 }}>
+                  <span style={{ fontSize: 10, color: '#9fb0c2', whiteSpace: 'nowrap' }}>
+                    {tutorialPanelCollapsed ? 'Step' : `Chapter ${tutorialChapter?.index ?? 1}/${tutorialChapter?.total ?? 1} · Step`}{' '}
+                    {tutorialState.stepIndex + 1}/{TUTORIAL_STEPS.length}
+                  </span>
+                  <button
+                    className="btn"
+                    aria-expanded={!tutorialPanelCollapsed}
+                    onClick={() => setTutorialPanelCollapsed((collapsed) => !collapsed)}
+                    style={{ minWidth: 0, padding: '3px 7px', fontSize: 10 }}
+                  >
+                    {tutorialPanelCollapsed ? 'Expand' : 'Compact'}
+                  </button>
+                </div>
               </div>
-              <div style={{ fontSize: 18, fontWeight: 700, color: '#e7f0ff' }}>{tutorialState.title}</div>
-              <div style={{ fontSize: 13, lineHeight: 1.5, color: '#c2d2e8' }}>
-                {renderTutorialTextWithKeywordLinks(tutorialState.body, `${tutorialState.step}-body`)}
+              <div
+                aria-hidden="true"
+                style={{ height: 3, borderRadius: 999, overflow: 'hidden', background: 'rgba(148,163,184,0.16)' }}
+              >
+                <div
+                  style={{
+                    width: `${tutorialProgressPercent}%`,
+                    height: '100%',
+                    borderRadius: 999,
+                    background: 'linear-gradient(90deg, #6bc8ba, #f6c56f)',
+                    transition: 'width .25s ease',
+                  }}
+                />
               </div>
+              <div style={{ fontSize: tutorialPanelCollapsed ? 15 : 18, fontWeight: 700, color: '#e7f0ff' }}>{tutorialState.title}</div>
+              {!tutorialPanelCollapsed && (
+                <div style={{ fontSize: 13, lineHeight: 1.5, color: '#c2d2e8' }}>
+                  {renderTutorialTextWithKeywordLinks(tutorialState.body, `${tutorialState.step}-body`)}
+                </div>
+              )}
               <div style={{ fontSize: 12, color: '#f6c56f', lineHeight: 1.4 }}>
                 Objective: {renderTutorialTextWithKeywordLinks(tutorialState.objective, `${tutorialState.step}-objective`)}
               </div>
-              {tutorialState.hints.length > 0 && (
+              {!tutorialPanelCollapsed && tutorialState.hints.length > 0 && (
                 <ol style={{ margin: 0, paddingLeft: 18, display: 'grid', gap: 4, color: '#d7e4f7', fontSize: 12, lineHeight: 1.4 }}>
                   {tutorialState.hints.map((hint, idx) => (
                     <li key={`${tutorialState.step}-hint-${idx}`}>
@@ -69568,7 +73675,83 @@ const buildAvatarActions = (pidFor: PlayerId) => {
                   ))}
                 </ol>
               )}
-              {tutorialState.canAdvanceManually && tutorialState.step !== 'complete' && (
+              {tutorialState.blockedMessage && (
+                <div
+                  role="alert"
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    border: '1px solid rgba(246,197,111,0.46)',
+                    background: 'rgba(120,74,16,0.18)',
+                    color: '#ffe5af',
+                    fontSize: 12,
+                    lineHeight: 1.4,
+                  }}
+                >
+                  <strong>Not yet:</strong> {tutorialState.blockedMessage}
+                </div>
+              )}
+              {!tutorialPanelCollapsed && <div style={{ display: 'grid', gap: 6 }}>
+                <button
+                  className="btn"
+                  aria-expanded={tutorialWhyOpen}
+                  onClick={() => setTutorialWhyOpen((open) => !open)}
+                  style={{ justifySelf: 'start', minWidth: 0, padding: '4px 8px', fontSize: 11 }}
+                >
+                  {tutorialWhyOpen ? 'Hide locked-action help' : 'Why is something locked?'}
+                </button>
+                {tutorialWhyOpen && (
+                  <div
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: 8,
+                      background: 'rgba(42,59,83,0.42)',
+                      color: '#cfe0f6',
+                      fontSize: 12,
+                      lineHeight: 1.4,
+                    }}
+                  >
+                    {tutorialContextualHelp(tutorialState)}
+                  </div>
+                )}
+              </div>}
+              {tutorialAutoplayActive && tutorialState.canAdvanceManually && tutorialState.step !== 'complete' && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    padding: '8px 10px',
+                    borderRadius: 9,
+                    border: '1px solid rgba(107,200,186,0.34)',
+                    background: 'rgba(15,65,62,0.2)',
+                  }}
+                >
+                  <span role="status" style={{ color: '#bfeee7', fontSize: 11 }}>
+                    {tutorialAutoplayPaused
+                      ? 'Enemy sequence paused'
+                      : `Next lesson move in ${tutorialAutoplaySeconds ?? 4}s`}
+                  </span>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      className="btn"
+                      onClick={() => setTutorialAutoplayPaused((paused) => !paused)}
+                      style={{ minWidth: 0, padding: '4px 8px', fontSize: 11 }}
+                    >
+                      {tutorialAutoplayPaused ? 'Resume' : 'Pause'}
+                    </button>
+                    <button
+                      className="btn"
+                      onClick={tutorialManualContinue}
+                      style={{ minWidth: 0, padding: '4px 8px', fontSize: 11 }}
+                    >
+                      Next now
+                    </button>
+                  </div>
+                </div>
+              )}
+              {tutorialState.canAdvanceManually && !tutorialAutoplayActive && tutorialState.step !== 'complete' && (
                 <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                   <button className="btn" onClick={tutorialManualContinue}>Continue</button>
                 </div>
@@ -69576,6 +73759,39 @@ const buildAvatarActions = (pidFor: PlayerId) => {
               {tutorialState.step === 'complete' && (
                 <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                   <button className="btn" onClick={tutorialFinish}>Return to Landing</button>
+                </div>
+              )}
+              {!tutorialPanelCollapsed && tutorialState.step !== 'complete' && (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 6,
+                    paddingTop: 7,
+                    borderTop: '1px solid rgba(148,163,184,0.16)',
+                  }}
+                >
+                  <span style={{ color: '#8193aa', fontSize: 10 }}>
+                    Progress saves automatically · checkpoints begin each chapter
+                  </span>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                    <button
+                      className="btn"
+                      onClick={() => { void tutorialRestartChapter(); }}
+                      style={{ minWidth: 0, padding: '3px 7px', fontSize: 10 }}
+                    >
+                      Restart Chapter
+                    </button>
+                    <button
+                      className="btn"
+                      onClick={() => { void tutorialRestartAll(); }}
+                      style={{ minWidth: 0, padding: '3px 7px', fontSize: 10 }}
+                    >
+                      Restart Tutorial
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -69586,12 +73802,21 @@ const buildAvatarActions = (pidFor: PlayerId) => {
                 turnBar={portraitTurnBar}
                 board={portraitBoard}
                 statusBar={portraitAvatarStatusBar}
+                statusBarAutoCollapse={
+                  boardOverlayActive ||
+                  hasOpenModal ||
+                  Boolean((game as any)._lookX) ||
+                  Boolean(menu) ||
+                  mulliganActive ||
+                  turnStartPlayer != null
+                }
                 drawerTabs={portraitDrawerTabs}
                 activeDrawerTab={portraitActiveDrawerTab}
                 onSelectDrawerTab={(tabId) => setPortraitActiveDrawerTab(tabId as PortraitDrawerTabId)}
                 inspector={portraitInspector}
+                facingPlayerTwo={playerTwoSeatFacing}
               />
-              {(game as any)._pendingMulligan && <MulliganOverlay game={game} onChange={refresh} mp={mpSession} onIntent={sendMpIntent} />}
+              {(game as any)._pendingMulligan && <MulliganOverlay game={game} onChange={refresh} mp={mpSession} onIntent={sendMpIntent} hotSeatLayout={isHotSeat ? (game.hotSeatLayout ?? matchConfig?.hotSeatLayout ?? 'pass-device') : undefined} />}
             </React.Fragment>
           ) : (
           <AppShell
@@ -69608,7 +73833,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
                             alignItems: 'stretch',
                             justifyContent: 'stretch',
                             overflow: 'hidden', }}>
-                <BoardFitViewport bottomInset={persistentHandSafeInset}>
+                <div style={{ width: '100%', height: '100%', minWidth: 0, minHeight: 0 }}>
                   <BoardView
                     board={
                       <div
@@ -69616,7 +73841,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
                           height: '100%',
                           width: '100%',
                           opacity: tutorialBoardLocked ? 0.45 : 1,
-                          pointerEvents: overlayActive || isStartPhase || mulliganActive || tutorialBoardLocked ? 'none' : 'auto',
+                          pointerEvents: overlayActive || mulliganActive || tutorialBoardLocked ? 'none' : 'auto',
                           transition: 'opacity .2s ease',
                         }}
                       >
@@ -69635,10 +73860,19 @@ const buildAvatarActions = (pidFor: PlayerId) => {
 		                          bottomInset={persistentHandSafeInset}
 		                          reducedMotion={reducedMotion}
 		                          flipForOnlineP2={onlineP2FullPerspective}
+		                          facePlayerTwoCards={oppositeSidesHotSeat}
+		                          activeDrawPlayer={activeTurnDrawPlayer}
+		                          turnStartPlayer={turnStartPlayer}
+		                          canDrawAtlas={!portraitAtlasDrawDisabled}
+		                          canDrawSpellbook={!portraitSpellDrawDisabled}
+		                          onDrawFromDeck={drawChoice}
+		                          onOpenCemetery={() => toggleOverlay('cemetery')}
+		                          onOpenBanished={() => toggleOverlay('banished')}
+		                          handDragTargetPreview={handDragTargetPreview}
 		                        />
                       </div>
                     }
-                    lookOverlay={(game as any)._lookX && <LookXOverlay game={game} onChange={refresh} mp={mpSession} onIntent={sendMpIntent} />}
+                    lookOverlay={(game as any)._lookX && <LookXOverlay game={game} onChange={refresh} mp={mpSession} onIntent={sendMpIntent} facePlayerTwo={oppositeSidesHotSeat} />}
                     overlayActive={boardOverlayActive}
                     overlayContent={boardOverlayContent}
                     startPhaseBanner={null}
@@ -69651,11 +73885,11 @@ const buildAvatarActions = (pidFor: PlayerId) => {
                       ) : null
                     }
                   />
-                </BoardFitViewport>
+                </div>
 
               </div>
             </div>
-            {(game as any)._pendingMulligan && <MulliganOverlay game={game} onChange={refresh} mp={mpSession} onIntent={sendMpIntent} />}
+            {(game as any)._pendingMulligan && <MulliganOverlay game={game} onChange={refresh} mp={mpSession} onIntent={sendMpIntent} hotSeatLayout={isHotSeat ? (game.hotSeatLayout ?? matchConfig?.hotSeatLayout ?? 'pass-device') : undefined} />}
           </div>
         }
         tablet={
@@ -69683,7 +73917,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
                           height: '100%',
                           width: '100%',
                           opacity: tutorialBoardLocked ? 0.45 : 1,
-                          pointerEvents: overlayActive || isStartPhase || mulliganActive || tutorialBoardLocked ? 'none' : 'auto',
+                          pointerEvents: overlayActive || mulliganActive || tutorialBoardLocked ? 'none' : 'auto',
                           transition: 'opacity .2s ease',
                         }}
                       >
@@ -69702,10 +73936,19 @@ const buildAvatarActions = (pidFor: PlayerId) => {
 		                          bottomInset={persistentHandSafeInset}
 		                          reducedMotion={reducedMotion}
 		                          flipForOnlineP2={onlineP2FullPerspective}
+		                          facePlayerTwoCards={oppositeSidesHotSeat}
+		                          activeDrawPlayer={activeTurnDrawPlayer}
+		                          turnStartPlayer={turnStartPlayer}
+		                          canDrawAtlas={!portraitAtlasDrawDisabled}
+		                          canDrawSpellbook={!portraitSpellDrawDisabled}
+		                          onDrawFromDeck={drawChoice}
+		                          onOpenCemetery={() => toggleOverlay('cemetery')}
+		                          onOpenBanished={() => toggleOverlay('banished')}
+		                          handDragTargetPreview={handDragTargetPreview}
 		                        />
                       </div>
                     }
-                    lookOverlay={(game as any)._lookX && <LookXOverlay game={game} onChange={refresh} mp={mpSession} onIntent={sendMpIntent} />}
+                    lookOverlay={(game as any)._lookX && <LookXOverlay game={game} onChange={refresh} mp={mpSession} onIntent={sendMpIntent} facePlayerTwo={oppositeSidesHotSeat} />}
                     overlayActive={boardOverlayActive}
                     overlayContent={boardOverlayContent}
                     startPhaseBanner={null}
@@ -69720,7 +73963,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
                   />
                 </div>
               </div>
-              {(game as any)._pendingMulligan && <MulliganOverlay game={game} onChange={refresh} mp={mpSession} onIntent={sendMpIntent} />}
+              {(game as any)._pendingMulligan && <MulliganOverlay game={game} onChange={refresh} mp={mpSession} onIntent={sendMpIntent} hotSeatLayout={isHotSeat ? (game.hotSeatLayout ?? matchConfig?.hotSeatLayout ?? 'pass-device') : undefined} />}
             </div>
             {drawerContent && (
               <div
@@ -69754,9 +73997,11 @@ const buildAvatarActions = (pidFor: PlayerId) => {
           onPlayCard={handleHandCardClick}
           onPlayUnitHandCard={handlePersistentUnitHandCardClick}
           onInspectCard={openHandInspector}
-          isBoardDropPoint={isBoardDropPoint}
+          isValidBoardDrop={isValidHandBoardDrop}
+          onBoardDragEnd={clearHandDragTargetPreview}
           onDropToBoard={dropHandCardToBoard}
           avatarVitals={persistentHandAvatarVitals}
+          facingPlayerTwo={playerTwoSeatFacing}
         />
       )}
       {desktopMenuInspectorPanel}
@@ -69773,13 +74018,20 @@ const buildAvatarActions = (pidFor: PlayerId) => {
             loading={!codexEntries}
           />
         )}
-        {(game as any)?.winner && !tutorialState && (() => {
+        {(game as any)?.winner && !tutorialState && !victoryPopupHidden && (() => {
           const winnerPid = (game as any).winner as PlayerId;
           const winnerName = game?.avatars?.[winnerPid]?.name ?? 'Avatar';
           return (
-            <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.55)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 9999 }}>
-              <div style={{ background: '#0b1116', color: '#e5eefc', border: '1px solid #2a3543', padding: 20, borderRadius: 12, minWidth: 360, maxWidth: 520 }}>
-                <h2 style={{ margin: '0 0 8px' }}>Victory</h2>
+            <div className="so-victory-overlay" role="dialog" aria-modal="false" aria-labelledby="so-victory-title">
+              <div
+                className="so-victory-panel"
+                data-hotseat-facing={oppositeSidesHotSeat && winnerPid === 2 ? 'player-two' : 'shared'}
+                style={{
+                  transform: oppositeSidesHotSeat && winnerPid === 2 ? 'rotate(180deg)' : undefined,
+                  transformOrigin: 'center',
+                }}
+              >
+                <h2 id="so-victory-title" style={{ margin: '0 0 8px' }}>Victory</h2>
                 <img
                   src={normalizeAssetSrc('/assets/the_champion.png') ?? '/assets/the_champion.png'}
                   alt="The Champion"
@@ -69789,8 +74041,17 @@ const buildAvatarActions = (pidFor: PlayerId) => {
                   {formatTileText(game, `Player ${winnerPid} ${winnerName} is the Champion!`)}
                 </div>
                 <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                  <button className="btn" onClick={() => toggleOverlay('log')}>
+                  <button
+                    className="btn"
+                    onClick={() => {
+                      setVictoryPopupHidden(true);
+                      toggleOverlay('log');
+                    }}
+                  >
                     Game Log
+                  </button>
+                  <button className="btn" onClick={() => setVictoryPopupHidden(true)}>
+                    Inspect Final Board
                   </button>
                   <button
                     className="btn"
@@ -69814,6 +74075,22 @@ const buildAvatarActions = (pidFor: PlayerId) => {
             </div>
           );
         })()}
+        {(game as any)?.winner && !tutorialState && victoryPopupHidden && (
+          <button
+            type="button"
+            className="so-victory-peek"
+            data-hotseat-facing={oppositeSidesHotSeat && (game as any).winner === 2 ? 'player-two' : 'shared'}
+            style={{
+              transform: oppositeSidesHotSeat && (game as any).winner === 2 ? 'rotate(180deg)' : undefined,
+              transformOrigin: 'center',
+            }}
+            onClick={() => setVictoryPopupHidden(false)}
+            aria-label="Reopen the victory result"
+          >
+            <span>Game concluded</span>
+            <strong>Review Victory</strong>
+          </button>
+        )}
         </>
       </FrameContainer>
     </CardHoverProvider>
@@ -69886,13 +74163,25 @@ const PRECON_IMAGES: Record<PreconName, string> = {
   Harbinger: '/assets/Deckbox/Harbinger_Precon.png',
 };
 
+let landingIntroPlayedThisRuntime = false;
+
+const LANDING_BANNER_FAN_CARDS = [
+  ...FEATURED_LANDING_CARDS.slice(0, 5),
+  {
+    name: 'Lightning Bolt',
+    src: LIGHTNING_BOLT_ART_SRCS[0],
+    accent: 'air' as const,
+    fallbacks: LIGHTNING_BOLT_ART_SRCS.slice(1),
+  },
+  ...FEATURED_LANDING_CARDS.slice(5),
+] as const;
+
 const preconAvatarImage = (name: PreconName) => codexImageForName(name) ?? PRECON_IMAGES[name];
 
 function Landing({
   onStart,
   onOpenCodex,
-  layoutMode,
-  onLayoutModeChange,
+  onOpenSettings,
   onlineSession,
   onlinePeerSetup,
   onStartOnlineMatch,
@@ -69900,13 +74189,30 @@ function Landing({
 }: {
   onStart: (params: StartParams) => void | Promise<void>;
   onOpenCodex: () => void;
-  layoutMode: UiLayoutMode;
-  onLayoutModeChange: (mode: UiLayoutMode) => void;
+  onOpenSettings: () => void;
   onlineSession: MpSession | null;
   onlinePeerSetup: MpPlayerSetupWire | null;
   onStartOnlineMatch: () => void;
   onChatNotification: () => void;
 }) {
+  const reducedMotion = useReducedMotionPreference();
+  const [tutorialCheckpoint] = useState<TutorialCheckpointPayload | null>(() => readTutorialCheckpoint());
+  const [landingIntroCycle, setLandingIntroCycle] = useState(0);
+  const [landingIntroVisible, setLandingIntroVisible] = useState(() => {
+    if (reducedMotion || landingIntroPlayedThisRuntime) return false;
+    landingIntroPlayedThisRuntime = true;
+    return true;
+  });
+  const finishLandingIntro = useCallback(() => setLandingIntroVisible(false), []);
+  const replayLandingIntro = useCallback(() => {
+    if (reducedMotion) return;
+    setLandingIntroCycle((current) => current + 1);
+    setLandingIntroVisible(true);
+  }, [reducedMotion]);
+  useEffect(() => {
+    if (reducedMotion) setLandingIntroVisible(false);
+  }, [reducedMotion]);
+
   const [pool, setPool] = useState<Card[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [bootInfo, setBootInfo] = useState<string>('Loading card pool…');
@@ -69927,18 +74233,33 @@ function Landing({
     const decks = buildPreconDeck(name, pool ?? []);
     return { kind: 'precon', name, decks, showcase: { name, image: preconAvatarImage(name) }, sourceId: name };
   }, [pool]);
-  const loadPlayerShelf = useCallback((): PlayerShelfEntry[] => {
-    if (typeof window === 'undefined' || !window.localStorage) return [];
-    try {
-      const raw = window.localStorage.getItem(PLAYER_SHELF_KEY);
-      const parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
+  const [serverSaveProfile, setServerSaveProfile] = useState<ServerSaveProfile | null>(() => {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    return parseServerSaveProfile(window.localStorage.getItem(SERVER_SAVE_PROFILE_KEY));
+  });
+  const loadPlayerShelf = useCallback((
+    profile: ServerSaveProfile | null,
+    migrateLegacy = false,
+  ): PlayerShelfEntry[] => {
+    return readPlayerShelfFromStorage(profile?.playerId, { migrateLegacy });
   }, []);
 
-  const [playerShelf, setPlayerShelf] = useState<PlayerShelfEntry[]>(() => loadPlayerShelf());
+  const [playerShelf, setPlayerShelf] = useState<PlayerShelfEntry[]>(() => {
+    const active =
+      typeof window !== 'undefined' && window.localStorage
+        ? parseServerSaveProfile(window.localStorage.getItem(SERVER_SAVE_PROFILE_KEY))
+        : null;
+    return loadPlayerShelf(active, true);
+  });
+  const [rememberedServerSaveProfiles, setRememberedServerSaveProfiles] = useState<ServerSaveProfile[]>(() => {
+    const remembered = readRememberedServerSaveProfiles();
+    const active =
+      typeof window !== 'undefined' && window.localStorage
+        ? parseServerSaveProfile(window.localStorage.getItem(SERVER_SAVE_PROFILE_KEY))
+        : null;
+    if (!active || remembered.some((profile) => profile.playerId === active.playerId)) return remembered;
+    return [active, ...remembered];
+  });
   const [picks, setPicks] = useState<Record<PlayerId, DeckPick | null>>({
     1: null, 2: null,
   })
@@ -69948,6 +74269,7 @@ function Landing({
   const [cpuProfileId, setCpuProfileId] = useState<string>(CPU_PROFILES[0]?.id ?? 'aggro')
   const [p1Type, setP1Type] = useState<'human' | 'cpu'>('human');
   const [p2Type, setP2Type] = useState<'human' | 'cpu'>('human');
+  const [hotSeatLayout, setHotSeatLayout] = useState<HotSeatLayout>('pass-device');
   const [playMode, setPlayMode] = useState<'standard' | 'adventure' | 'test' | 'tutorial'>('standard');
   const [sessionMode, setSessionMode] = useState<'local' | 'online'>('local');
   const [onlineRole, setOnlineRole] = useState<MpRole>('join');
@@ -69964,10 +74286,8 @@ function Landing({
   const [onlineWizardOpen, setOnlineWizardOpen] = useState(false);
   const [onlineWizardStep, setOnlineWizardStep] = useState<'identity' | 'role' | 'room' | 'deck'>('identity');
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [serverSaveProfile, setServerSaveProfile] = useState<ServerSaveProfile | null>(() => {
-    if (typeof window === 'undefined' || !window.localStorage) return null;
-    return parseServerSaveProfile(window.localStorage.getItem(SERVER_SAVE_PROFILE_KEY));
-  });
+  const [accountSwitcherOpen, setAccountSwitcherOpen] = useState(false);
+  const [accountSwitchBusy, setAccountSwitchBusy] = useState<string | null>(null);
   const [serverSaveRecoveryVisible, setServerSaveRecoveryVisible] = useState(false);
   const [serverSaveImportId, setServerSaveImportId] = useState('');
   const [serverSaveImportKey, setServerSaveImportKey] = useState('');
@@ -70053,8 +74373,8 @@ function Landing({
   }, [pool, preconNames, buildPreconPick]);
 
   useEffect(() => {
-    if (view === 'main') setPlayerShelf(loadPlayerShelf());
-  }, [view, loadPlayerShelf]);
+    if (view === 'main') setPlayerShelf(loadPlayerShelf(serverSaveProfile));
+  }, [view, loadPlayerShelf, serverSaveProfile]);
   const adventurePreconNames = useMemo(() => Object.keys(ADVENTURE_PRECONS) as AdventurePreconName[], []);
   const adventureActiveSeatIds = useMemo(
     () => ADVENTURE_PLAYER_COUNT_OPTIONS.filter((pid) => pid <= adventurePlayers),
@@ -70082,10 +74402,13 @@ function Landing({
   const applyAdventurePreconSelection = useCallback((pid: AdventureSeatPid, name: AdventurePreconName) => {
     const precon = ADVENTURE_PRECONS[name];
     if (!precon) return;
+    const preconKnown = buildAdventureCardsFromSpecs(cardsNoAv, precon.known).slice(0, ADVENTURE_KNOWN_SIZE);
+    const preconEquipped = buildAdventureCardsFromSpecs(cardsNoAv, precon.equipped).slice(0, ADVENTURE_EQUIPPED_SIZE);
+    const sanitized = sanitizeAdventureLoadoutCards(preconKnown, preconEquipped);
     updateAdventureSeatLoadout(pid, (current) => {
       const next = cloneAdventureSeatLoadout(current);
-      next.known = buildAdventureCardsFromSpecs(cardsNoAv, precon.known).slice(0, ADVENTURE_KNOWN_SIZE);
-      next.equipped = buildAdventureCardsFromSpecs(cardsNoAv, precon.equipped).slice(0, ADVENTURE_EQUIPPED_SIZE);
+      next.known = sanitized.known;
+      next.equipped = sanitized.equipped;
       next.preconId = name;
       const suggestedAvatarName =
         'avatarName' in precon && typeof precon.avatarName === 'string'
@@ -70097,6 +74420,12 @@ function Landing({
       }
       return next;
     });
+    if (sanitized.blocked.length > 0) {
+      void uiAlert({
+        title: 'Banned cards removed',
+        message: `Removed banned card${sanitized.blocked.length === 1 ? '' : 's'} from the ${name} loadout: ${sanitized.blocked.join(', ')}.`,
+      });
+    }
   }, [avatars, cardsNoAv, updateAdventureSeatLoadout]);
 
   useEffect(() => {
@@ -70156,6 +74485,18 @@ function Landing({
     } catch {
       // ignore storage failures
     }
+  }, [serverSaveProfile]);
+
+  useEffect(() => {
+    if (!serverSaveProfile) return;
+    setRememberedServerSaveProfiles((current) => {
+      const next = [
+        serverSaveProfile,
+        ...current.filter((profile) => profile.playerId !== serverSaveProfile.playerId),
+      ];
+      writeRememberedServerSaveProfiles(next);
+      return next;
+    });
   }, [serverSaveProfile]);
 
   useEffect(() => {
@@ -70603,6 +74944,122 @@ function Landing({
     return <>{parts}</>;
   }, []);
 
+  const saveServerPlayerShelf = useCallback(async (
+    profile: ServerSaveProfile,
+    shelf: PlayerShelfEntry[],
+  ): Promise<ServerSaveDecksSaveApiResponse> => {
+    const apiBase = resolveServerSaveApiBase(mpWsUrl);
+    if (!apiBase) throw new Error('Cloudflare backend unavailable.');
+    return postServerSaveApi<ServerSaveDecksSaveApiResponse>(apiBase, '/id/decks/save', {
+      playerId: profile.playerId,
+      recoveryKey: profile.recoveryKey,
+      shelf: parsePlayerShelfEntries(shelf),
+    });
+  }, [mpWsUrl]);
+
+  const loadServerPlayerShelf = useCallback(async (
+    profile: ServerSaveProfile,
+  ): Promise<ServerSaveDecksLoadApiResponse> => {
+    const apiBase = resolveServerSaveApiBase(mpWsUrl);
+    if (!apiBase) throw new Error('Cloudflare backend unavailable.');
+    return postServerSaveApi<ServerSaveDecksLoadApiResponse>(apiBase, '/id/decks/load', {
+      playerId: profile.playerId,
+      recoveryKey: profile.recoveryKey,
+    });
+  }, [mpWsUrl]);
+
+  const clearCustomDeckPicksForAccountSwitch = useCallback(() => {
+    setPicks((current) => ({
+      1: current[1]?.kind === 'custom' ? null : current[1],
+      2: current[2]?.kind === 'custom' ? null : current[2],
+    }));
+    setDeckPickerFor(null);
+  }, []);
+
+  const applyActiveServerSaveProfile = useCallback((
+    profile: ServerSaveProfile | null,
+    shelf: PlayerShelfEntry[],
+  ) => {
+    const normalizedShelf = parsePlayerShelfEntries(shelf);
+    writePlayerShelfToStorage(profile?.playerId, normalizedShelf);
+    setPlayerShelf(normalizedShelf);
+    setServerSaveProfile(profile);
+    clearCustomDeckPicksForAccountSwitch();
+  }, [clearCustomDeckPicksForAccountSwitch]);
+
+  const switchToGuestProfile = useCallback(() => {
+    const guestShelf = loadPlayerShelf(null);
+    applyActiveServerSaveProfile(null, guestShelf);
+    setAccountSwitcherOpen(false);
+    setServerSaveRecoveryVisible(false);
+    setServerSaveNotice(`Using this device's guest profile with ${guestShelf.length} saved deck${guestShelf.length === 1 ? '' : 's'}.`);
+  }, [applyActiveServerSaveProfile, loadPlayerShelf]);
+
+  const switchToRememberedProfileLocally = useCallback((profile: ServerSaveProfile) => {
+    const cachedShelf = loadPlayerShelf(profile);
+    applyActiveServerSaveProfile(profile, cachedShelf);
+    setAccountSwitcherOpen(false);
+    setServerSaveRecoveryVisible(false);
+    setServerSaveNotice(
+      `Switched locally to ${profile.playerId}. Loaded ${cachedShelf.length} cached deck${cachedShelf.length === 1 ? '' : 's'}.`,
+    );
+  }, [applyActiveServerSaveProfile, loadPlayerShelf]);
+
+  const syncAndSwitchServerSaveProfile = useCallback(async (
+    profile: ServerSaveProfile,
+    options?: { closeWhenDone?: boolean },
+  ): Promise<PlayerShelfEntry[]> => {
+    setAccountSwitchBusy(profile.playerId);
+    try {
+      const payload = await loadServerPlayerShelf(profile);
+      const cachedShelf = loadPlayerShelf(profile);
+      let resolvedShelf = payload.hasSave
+        ? parsePlayerShelfEntries(payload.shelf)
+        : cachedShelf;
+
+      if (!payload.hasSave && resolvedShelf.length > 0) {
+        await saveServerPlayerShelf(profile, resolvedShelf);
+      }
+
+      const cloudProfile: ServerSaveProfile = {
+        ...profile,
+        playerId: payload.playerId.trim().toUpperCase(),
+        storageMode: 'cloudflare',
+      };
+      applyActiveServerSaveProfile(cloudProfile, resolvedShelf);
+      setServerSaveRecoveryVisible(false);
+      setServerSaveNotice(
+        payload.hasSave
+          ? `Signed in as ${cloudProfile.playerId}. Restored ${resolvedShelf.length} cloud deck${resolvedShelf.length === 1 ? '' : 's'}.`
+          : resolvedShelf.length > 0
+            ? `Signed in as ${cloudProfile.playerId}. Uploaded ${resolvedShelf.length} locally cached deck${resolvedShelf.length === 1 ? '' : 's'} to Cloudflare.`
+            : `Signed in as ${cloudProfile.playerId}. No saved decks were found yet.`,
+      );
+      if (options?.closeWhenDone !== false) setAccountSwitcherOpen(false);
+      return resolvedShelf;
+    } finally {
+      setAccountSwitchBusy(null);
+    }
+  }, [applyActiveServerSaveProfile, loadPlayerShelf, loadServerPlayerShelf, saveServerPlayerShelf]);
+
+  const updatePlayerShelf = useCallback((nextShelf: PlayerShelfEntry[]) => {
+    const normalizedShelf = parsePlayerShelfEntries(nextShelf);
+    writePlayerShelfToStorage(serverSaveProfile?.playerId, normalizedShelf);
+    setPlayerShelf(normalizedShelf);
+    if (serverSaveProfile?.storageMode === 'cloudflare') {
+      void saveServerPlayerShelf(serverSaveProfile, normalizedShelf)
+        .then((payload) => {
+          setServerSaveNotice(
+            `${payload.deckCount} deck${payload.deckCount === 1 ? '' : 's'} saved locally and to ${payload.playerId}.`,
+          );
+        })
+        .catch((err) => {
+          const message = err instanceof Error ? err.message : String(err);
+          setServerSaveNotice(`Saved locally, but Cloudflare sync failed: ${message}`);
+        });
+    }
+  }, [saveServerPlayerShelf, serverSaveProfile]);
+
   const provisionServerSaveProfile = useCallback(async () => {
     if (serverSaveProfile) {
       setServerSaveRecoveryVisible(true);
@@ -70617,20 +75074,24 @@ function Landing({
     try {
       const payload = await postServerSaveApi<ServerSaveCreateApiResponse>(apiBase, '/id/create', {});
       const createdAt = Number(payload.createdAt);
-      setServerSaveProfile({
+      const profile: ServerSaveProfile = {
         playerId: payload.playerId.trim().toUpperCase(),
         recoveryKey: payload.recoveryKey.trim().toUpperCase(),
         createdAt: Number.isFinite(createdAt) ? createdAt : Date.now(),
         warningAcknowledgedAt: undefined,
         storageMode: 'cloudflare',
-      });
+      };
+      await saveServerPlayerShelf(profile, playerShelf);
+      applyActiveServerSaveProfile(profile, playerShelf);
       setServerSaveRecoveryVisible(true);
-      setServerSaveNotice('Player ID and recovery key created on Cloudflare. Store both values before using server save.');
+      setServerSaveNotice(
+        `Player ID and recovery key created on Cloudflare. ${playerShelf.length} current deck${playerShelf.length === 1 ? '' : 's'} saved to the new account. Store both values.`,
+      );
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       setServerSaveNotice(`Cloudflare create failed: ${message}`);
     }
-  }, [mpWsUrl, serverSaveProfile]);
+  }, [applyActiveServerSaveProfile, mpWsUrl, playerShelf, saveServerPlayerShelf, serverSaveProfile]);
 
   const rotateServerSaveRecoveryKey = useCallback(async () => {
     const current = serverSaveProfile;
@@ -70701,20 +75162,21 @@ function Landing({
         recoveryKey: nextKey,
       });
       const createdAt = Number(payload.createdAt);
-      setServerSaveProfile({
+      const profile: ServerSaveProfile = {
         playerId: payload.playerId.trim().toUpperCase(),
         recoveryKey: nextKey,
         createdAt: Number.isFinite(createdAt) ? createdAt : Date.now(),
         warningAcknowledgedAt: undefined,
         storageMode: 'cloudflare',
-      });
-      setServerSaveRecoveryVisible(false);
-      setServerSaveNotice('Existing Cloudflare server-save credentials applied on this device.');
+      };
+      await syncAndSwitchServerSaveProfile(profile);
+      setServerSaveImportId('');
+      setServerSaveImportKey('');
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      setServerSaveNotice(`Cloudflare verify failed: ${message}`);
+      setServerSaveNotice(`Cloudflare sign-in failed: ${message}`);
     }
-  }, [serverSaveImportId, serverSaveImportKey, mpWsUrl]);
+  }, [serverSaveImportId, serverSaveImportKey, mpWsUrl, syncAndSwitchServerSaveProfile]);
 
   const profileToPrecon = useCallback((profileId: string): PreconName | null => {
     if (profileId === AggroProfile.id) return 'Flamecaller';
@@ -70887,7 +75349,7 @@ function Landing({
     alignItems: 'center',
     letterSpacing: '0.04em',
   }
-  const deckTilts = [-3, 2.5, -2.5, 3];
+  const deckTilts = [-1.15, 1.15, -0.8, 0.8];
   const resolvePickShowcase = (pick: DeckPick | null): DeckShowcase | null => {
     if (!pick) return null;
     if (pick.showcase) return pick.showcase;
@@ -70908,8 +75370,8 @@ function Landing({
     return (
       <button
         type="button"
-        className="deck-stack deck-stack--landing"
-        style={{ ['--deck-tilt' as any]: `${tilt}deg`, ['--deck-tilt-inv' as any]: `${-tilt}deg` } as React.CSSProperties}
+        className={`deck-stack deck-stack--landing is-player-${pid}`}
+        style={{ ['--deck-tilt' as any]: `${tilt}deg` } as React.CSSProperties}
         onClick={interactive ? opts?.onClick : undefined}
         disabled={!interactive}
       >
@@ -70917,6 +75379,8 @@ function Landing({
           <span className="deck-stack__card layer-1" />
           <span className="deck-stack__card layer-2" />
           <span className="deck-stack__card layer-3" />
+          <span className="deck-stack__card layer-4" />
+          <span className="deck-stack__card layer-5" />
           {showcase?.image ? (
             <img
               className="deck-stack__showcase"
@@ -71187,6 +75651,10 @@ function Landing({
     if (!adventureRespawnTile) return 'Set a respawn tile in the realm editor.';
     for (const seat of adventureSeatSummaries) {
       if (!seat.avatar) return `Choose an Adventure avatar for Player ${seat.pid}.`;
+      const bannedNames = collectBannedDeckCardNames([...seat.loadout.known, ...seat.loadout.equipped]);
+      if (bannedNames.length > 0) {
+        return `Player ${seat.pid} loadout contains banned cards: ${bannedNames.join(', ')}.`;
+      }
       if (!adventureKnownCountIsValid(seat.loadout.preconId, seat.knownCount)) {
         return `Player ${seat.pid} Known Spells deck must contain ${adventureKnownCountRequirementText(seat.loadout.preconId)}.`;
       }
@@ -71355,7 +75823,7 @@ function Landing({
     return { avatars: { 1: { card: p1Avatar! }, 2: { card: p2Avatar! } }, decks: { 1: p1Deck, 2: p2Deck } }
   }
 
-  const handleStart = async () => {
+  const handleStart = async (tutorialLaunch?: 'resume' | 'restart') => {
     if (sessionMode === 'online') {
       let normalizedRoom = activeRoomCode;
       if (!normalizedRoom && onlineRole === 'host') {
@@ -71401,6 +75869,14 @@ function Landing({
 
       const localDeck = resolvePickDeck(pick);
       const avatar = resolvePickAvatar(pick) ?? localDeck.avatar ?? avatars[0];
+      const bannedIssues = deckBannedCardIssues(localDeck);
+      if (bannedIssues.length > 0) {
+        await uiAlert({
+          title: 'Deck contains banned cards',
+          message: bannedIssues.join('\n'),
+        });
+        return false;
+      }
 
       const issues: string[] = [];
       if (avatar.name === 'Pathfinder') {
@@ -71413,7 +75889,7 @@ function Landing({
       }
       const isMagician = avatar.name === 'Magician';
       if (!isMagician) {
-        issues.push(...constructedDeckWarnings(localDeck));
+        issues.push(...withoutBannedDeckWarnings(constructedDeckWarnings(localDeck)));
       }
 
       if (issues.length > 0) {
@@ -71454,6 +75930,18 @@ function Landing({
       return true;
     }
 
+    const resolvedTutorialLaunch = playMode === 'tutorial'
+      ? (tutorialLaunch ?? (tutorialCheckpoint ? 'resume' : 'restart'))
+      : undefined;
+    if (playMode === 'tutorial' && resolvedTutorialLaunch === 'restart' && tutorialCheckpoint) {
+      const confirmed = await uiConfirm({
+        title: 'Restart Tutorial?',
+        message: `This will replace your saved Chapter ${tutorialCheckpoint.chapter.index} progress with a new tutorial.`,
+        confirmLabel: 'Restart',
+        cancelLabel: 'Keep Progress',
+      });
+      if (!confirmed) return false;
+    }
     const setup = buildSetup();
     if (playMode !== 'test' && playMode !== 'adventure') {
       const pathfinderIssues: string[] = [];
@@ -71501,8 +75989,20 @@ function Landing({
     if (playMode === 'standard') {
       const isMag1 = isMagicianAvatar(setup.avatars[1].card);
       const isMag2 = isMagicianAvatar(setup.avatars[2].card);
-      const p1Issues = isMag1 ? [] : constructedDeckWarnings(setup.decks[1]);
-      const p2Issues = isMag2 ? [] : constructedDeckWarnings(setup.decks[2]);
+      const p1BannedIssues = deckBannedCardIssues(setup.decks[1]);
+      const p2BannedIssues = deckBannedCardIssues(setup.decks[2]);
+      const bannedMessages: string[] = [];
+      if (p1BannedIssues.length > 0) bannedMessages.push(`P1 Deck:\n- ${p1BannedIssues.join('\n- ')}`);
+      if (p2BannedIssues.length > 0) bannedMessages.push(`P2 Deck:\n- ${p2BannedIssues.join('\n- ')}`);
+      if (bannedMessages.length > 0) {
+        await uiAlert({
+          title: 'Deck contains banned cards',
+          message: bannedMessages.join('\n\n'),
+        });
+        return false;
+      }
+      const p1Issues = isMag1 ? [] : withoutBannedDeckWarnings(constructedDeckWarnings(setup.decks[1]));
+      const p2Issues = isMag2 ? [] : withoutBannedDeckWarnings(constructedDeckWarnings(setup.decks[2]));
       const messages: string[] = [];
       if (p1Issues.length > 0) messages.push(`P1 Deck:\n- ${p1Issues.join('\n- ')}`);
       if (p2Issues.length > 0) messages.push(`P2 Deck:\n- ${p2Issues.join('\n- ')}`);
@@ -71532,6 +76032,11 @@ function Landing({
       cpuProfileId: actualOpponent === 'cpu' ? cpuProfileId : undefined,
       playerTypes: localPlayerTypes,
       mode: playMode,
+      tutorialLaunch: resolvedTutorialLaunch,
+      hotSeatLayout:
+        playMode === 'standard' && actualOpponent === 'human' && p1Type === 'human' && p2Type === 'human'
+          ? hotSeatLayout
+          : undefined,
     };
     if (playMode === 'adventure' && adventureScenario) {
       const primaryLoadout = adventureSeatLoadouts[1];
@@ -71647,6 +76152,8 @@ function Landing({
             initial={picks[builderFor]?.decks}
             initialName={picks[builderFor]?.name}
             initialShowcase={picks[builderFor]?.showcase ?? null}
+            playerShelf={playerShelf}
+            onPlayerShelfChange={updatePlayerShelf}
             prefillListText={pendingSharedDecklist}
             onPrefillListConsumed={consumePendingSharedDecklist}
             cardPool={pool ?? []}
@@ -71743,7 +76250,7 @@ function Landing({
             </button>
           </div>
           <div style={{ fontSize: 12, color: '#9fb0c2', lineHeight: 1.4 }}>
-            Optional: create a registration-less Player ID if you want decks/game states saved server-side.
+            Create a registration-less Username / Player ID to keep each user’s deck shelf separate and retrievable from Cloudflare.
           </div>
           {serverSaveProfile ? (
             <>
@@ -71760,7 +76267,7 @@ function Landing({
                   fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                 }}
               >
-                <div>Player ID: {serverSaveProfile.playerId}</div>
+                <div>Username / Player ID: {serverSaveProfile.playerId}</div>
                 <div>
                   Recovery Key:{' '}
                   {serverSaveRecoveryVisible ? serverSaveProfile.recoveryKey : '••••-••••-••••-••••'}
@@ -71830,12 +76337,12 @@ function Landing({
           )}
           <div className="stack" style={{ gap: 6, borderTop: '1px solid rgba(43,58,85,0.85)', paddingTop: 8 }}>
             <div style={{ fontSize: 11, color: '#9fb0c2' }}>
-              Have an existing ID from another device?
+              Have an existing Username / Player ID from another device?
             </div>
             <input
               value={serverSaveImportId}
               onChange={(e) => setServerSaveImportId(e.target.value.toUpperCase())}
-              placeholder="Player ID (e.g. ARCANE-SPIRE-1234)"
+              placeholder="Username / Player ID (e.g. ARCANE-SPIRE-1234)"
               style={{
                 width: '100%',
                 padding: '8px 10px',
@@ -71869,7 +76376,7 @@ function Landing({
               onClick={importServerSaveProfile}
               style={{ ...emphasizedButtonStyle, padding: '8px 12px', minWidth: 170, fontSize: 12, alignSelf: 'center' }}
             >
-              Use Existing ID/Key
+              Sign In & Restore Decks
             </button>
           </div>
           {serverSaveNotice && (
@@ -72444,8 +76951,20 @@ function Landing({
 
   return (
     <div
-      className="app landing-shell"
+      className={`app landing-shell ${landingIntroVisible ? 'is-intro-playing' : 'is-dashboard-ready'}`}
+      style={{
+        ['--so-spellbook-back-image' as any]: `url("${normalizeAssetSrc('/assets/Sorcery_Spellbook.png') ?? '/assets/Sorcery_Spellbook.png'}")`,
+      }}
     >
+      <LandingIntroCinematic
+        visible={landingIntroVisible}
+        cycle={landingIntroCycle}
+        reducedMotion={reducedMotion}
+        onComplete={finishLandingIntro}
+        onSkip={finishLandingIntro}
+        resolveAssetSrc={normalizeAssetSrc}
+      />
+      <LandingCardBackdrop resolveAssetSrc={normalizeAssetSrc} />
       <div className={`landing-board ${isOnlineSelected ? 'is-online' : 'is-local'}${modeContextPanel ? ' has-mode-context' : ''}`}>
         <div className="stack landing-column landing-column--p1">
           {playerOneSetupPanel}
@@ -72576,7 +77095,39 @@ function Landing({
         <div className="panel stack landing-command landing-board__command">
           <div className="landing-command__masthead">
             <div className="stack landing-command__copy" style={{ gap: 8 }}>
-              <div className="landing-command__banner-wrap">
+              <div className="landing-command__banner-wrap has-lightning-art">
+                <div className="landing-command__card-fan" aria-hidden="true">
+                  {LANDING_BANNER_FAN_CARDS.map((card, index) => {
+                    const fanOffset = index - ((LANDING_BANNER_FAN_CARDS.length - 1) / 2);
+                    const distanceFromCenter = Math.abs(fanOffset);
+                    const fallbacks = 'fallbacks' in card ? card.fallbacks : [];
+                    const fanImageSrcs = buildAssetFallbacks(card.src, [...fallbacks]);
+                    return (
+                      <figure
+                        key={card.src}
+                        className={`landing-command__fan-card is-${card.accent}`}
+                        style={{
+                          ['--fan-left' as any]: `${50 + (fanOffset * 8.4)}%`,
+                          ['--fan-y' as any]: `${-5 + (distanceFromCenter * 2.25)}%`,
+                          ['--fan-rotate' as any]: `${fanOffset * 4.5}deg`,
+                          ['--fan-z' as any]: `${20 - Math.round(distanceFromCenter)}`,
+                          ['--fan-delay' as any]: `${index * -310}ms`,
+                        }}
+                      >
+                        <img
+                          src={fanImageSrcs[0] ?? normalizeAssetSrc(card.src) ?? card.src}
+                          data-fallbacks={fanImageSrcs.slice(1).join('|')}
+                          onError={advanceImageFallback}
+                          alt=""
+                          decoding="async"
+                          draggable={false}
+                        />
+                      </figure>
+                    );
+                  })}
+                </div>
+                <div className="landing-command__banner-energy" aria-hidden="true" />
+                <div className="landing-command__logo-veil" aria-hidden="true" />
                 <img
                   className="landing-command__banner"
                   src={DRAWASPELL_BANNER_SRCS[0]}
@@ -72584,6 +77135,17 @@ function Landing({
                   onError={advanceImageFallback}
                   alt="DrawASpell.com"
                 />
+                <div className="landing-command__banner-meta">
+                  <button
+                    type="button"
+                    className="landing-command__replay"
+                    onClick={replayLandingIntro}
+                    disabled={reducedMotion}
+                    title={reducedMotion ? 'Cinematic disabled by reduced-motion preference' : 'Replay the Lightning Bolt intro'}
+                  >
+                    <span aria-hidden="true">⚡</span> Replay strike
+                  </button>
+                </div>
               </div>
             </div>
             <div className="landing-command__status">
@@ -72676,15 +77238,80 @@ function Landing({
                       ))}
                     </div>
                   </div>
+                  {playMode === 'standard' && p1Type === 'human' && p2Type === 'human' && (
+                    <div className="stack" style={{ gap: 6, alignItems: 'center' }}>
+                      <span className="badge">Local Two-Player Seating</span>
+                      <div style={landingToggleShellStyle}>
+                        <button
+                          className="btn"
+                          onClick={() => setHotSeatLayout('pass-device')}
+                          style={landingToggleButtonStyle(hotSeatLayout === 'pass-device')}
+                          title="Both players use the same screen orientation and pass the device between turns."
+                        >
+                          Pass Device
+                        </button>
+                        <button
+                          className="btn"
+                          onClick={() => setHotSeatLayout('opposite-sides')}
+                          style={landingToggleButtonStyle(hotSeatLayout === 'opposite-sides')}
+                          title="Player 2's cards, hand, mulligan, draw choice, and prompts face the opposite edge of the table."
+                        >
+                          Opposite Sides
+                        </button>
+                      </div>
+                      <div style={{ maxWidth: 420, color: 'var(--zelda-muted)', fontSize: 11, lineHeight: 1.35, textAlign: 'center' }}>
+                        {hotSeatLayout === 'opposite-sides'
+                          ? 'For players seated across from one another. Private panes move to the active player’s edge.'
+                          : 'For passing one device. The interface keeps one shared orientation.'}
+                      </div>
+                    </div>
+                  )}
                 </>
               )}
             </div>
 
             <div className="stack landing-command__module">
               <span className="landing-panel-kicker">Launch & Tools</span>
+              <button
+                className="btn"
+                onClick={() => setAccountSwitcherOpen(true)}
+                style={{
+                  ...emphasizedButtonStyle,
+                  width: '100%',
+                  minWidth: 0,
+                  padding: '8px 10px',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                }}
+                title="Switch between guest, locally cached, and Cloudflare-synced users"
+              >
+                <span>Switch User</span>
+                <span className="landing-mono" style={{ opacity: 0.82, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {serverSaveProfile?.playerId ?? 'Guest · This Device'}
+                </span>
+              </button>
+              {playMode === 'tutorial' && tutorialCheckpoint && (
+                <div
+                  role="status"
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: 9,
+                    border: '1px solid rgba(107,200,186,0.42)',
+                    background: 'rgba(20,83,76,0.18)',
+                    color: '#c9fff5',
+                    fontSize: 12,
+                    lineHeight: 1.4,
+                    textAlign: 'center',
+                  }}
+                >
+                  Saved at Chapter {tutorialCheckpoint.chapter.index}: {tutorialCheckpoint.chapter.title}
+                  {' · '}Step {TUTORIAL_STEPS.indexOf(tutorialCheckpoint.step) + 1}/{TUTORIAL_STEPS.length}
+                </div>
+              )}
               <div className="landing-command__actions">
                 <button
-                  className="btn"
+                  className="btn landing-command__primary-launch"
                   disabled={!canStart}
                   onClick={() => { void handleStart(); }}
                   style={{
@@ -72702,12 +77329,24 @@ function Landing({
                     ? onlinePrimaryActionLabel
                     : playMode === 'adventure'
                       ? 'Start Adventure'
-                      : playMode === 'test'
-                        ? 'Start Test'
+                        : playMode === 'test'
+                          ? 'Start Test'
                         : playMode === 'tutorial'
-                          ? 'Start Tutorial'
+                          ? tutorialCheckpoint
+                            ? `Resume Chapter ${tutorialCheckpoint.chapter.index}`
+                            : 'Start Tutorial'
                           : 'Start Game'}
                 </button>
+                {playMode === 'tutorial' && tutorialCheckpoint && (
+                  <button
+                    className="btn"
+                    onClick={() => { void handleStart('restart'); }}
+                    style={{ ...emphasizedButtonStyle, minWidth: 132, padding: '9px 10px' }}
+                    title="Discard saved tutorial progress and begin again"
+                  >
+                    Restart Tutorial
+                  </button>
+                )}
                 {playMode !== 'test' && playMode !== 'tutorial' && (
                   <button
                     className="btn"
@@ -72730,6 +77369,13 @@ function Landing({
                   style={{ ...emphasizedButtonStyle, minWidth: 104, padding: '9px 10px' }}
                 >
                   Codex
+                </button>
+                <button
+                  className="btn"
+                  onClick={onOpenSettings}
+                  style={{ ...emphasizedButtonStyle, minWidth: 104, padding: '9px 10px' }}
+                >
+                  Settings
                 </button>
                 {sessionMode === 'online' && (
                   <button
@@ -72869,6 +77515,140 @@ function Landing({
           <div>{serverSaveNotice}</div>
         </div>
       )}
+      {accountSwitcherOpen && (
+        <ModalShell
+          title="Switch User"
+          onClose={() => setAccountSwitcherOpen(false)}
+          footer={
+            <button className="btn" onClick={() => setAccountSwitcherOpen(false)}>
+              Close
+            </button>
+          }
+        >
+          <div className="stack" style={{ gap: 12, maxHeight: '72dvh', overflowY: 'auto', paddingRight: 4 }}>
+            <div style={{ fontSize: 12, color: 'var(--zelda-muted)', lineHeight: 1.45 }}>
+              Use a cached profile instantly for local play, or choose Sync &amp; Use to verify its key and restore the latest Cloudflare deck shelf.
+            </div>
+
+            <div className="stack landing-subpanel" style={{ gap: 8 }}>
+              <div className="rowwrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                <div className="stack" style={{ gap: 2 }}>
+                  <strong>Guest · This Device</strong>
+                  <span style={{ fontSize: 11, color: 'var(--zelda-muted)' }}>
+                    {loadPlayerShelf(null).length} local deck{loadPlayerShelf(null).length === 1 ? '' : 's'} · never uploaded
+                  </span>
+                </div>
+                <button
+                  className="btn"
+                  disabled={!serverSaveProfile}
+                  onClick={switchToGuestProfile}
+                  style={{ ...emphasizedButtonStyle, minWidth: 112, padding: '7px 10px', opacity: serverSaveProfile ? 1 : 0.55 }}
+                >
+                  {serverSaveProfile ? 'Use Guest' : 'Current'}
+                </button>
+              </div>
+            </div>
+
+            {rememberedServerSaveProfiles.length > 0 && (
+              <div className="stack" style={{ gap: 8 }}>
+                <span className="landing-panel-kicker">Remembered Users</span>
+                {rememberedServerSaveProfiles.map((profile) => {
+                  const cachedCount = loadPlayerShelf(profile).length;
+                  const active = serverSaveProfile?.playerId === profile.playerId;
+                  const busy = accountSwitchBusy === profile.playerId;
+                  return (
+                    <div key={profile.playerId} className="stack landing-subpanel" style={{ gap: 8 }}>
+                      <div className="rowwrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                        <div className="stack" style={{ gap: 2, minWidth: 0 }}>
+                          <strong className="landing-mono" style={{ overflowWrap: 'anywhere' }}>
+                            {profile.playerId}
+                          </strong>
+                          <span style={{ fontSize: 11, color: 'var(--zelda-muted)' }}>
+                            {cachedCount} cached deck{cachedCount === 1 ? '' : 's'}
+                            {active ? ' · current user' : ''}
+                          </span>
+                        </div>
+                        {active && <span className="badge">Active</span>}
+                      </div>
+                      <div className="rowwrap" style={{ justifyContent: 'flex-end', gap: 8 }}>
+                        <button
+                          className="btn"
+                          disabled={busy}
+                          onClick={() => switchToRememberedProfileLocally(profile)}
+                          style={{ ...emphasizedButtonStyle, minWidth: 112, padding: '7px 10px', opacity: busy ? 0.55 : 1 }}
+                        >
+                          Use Cached
+                        </button>
+                        <button
+                          className="btn"
+                          disabled={busy}
+                          onClick={() => {
+                            void syncAndSwitchServerSaveProfile(profile).catch((err) => {
+                              const message = err instanceof Error ? err.message : String(err);
+                              setServerSaveNotice(`Cloudflare sign-in failed: ${message}`);
+                            });
+                          }}
+                          style={{ ...emphasizedButtonStyle, minWidth: 126, padding: '7px 10px', opacity: busy ? 0.55 : 1 }}
+                        >
+                          {busy ? 'Syncing…' : 'Sync & Use'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="stack landing-subpanel" style={{ gap: 8 }}>
+              <span className="landing-panel-kicker">Add Existing User</span>
+              <div style={{ fontSize: 11, color: 'var(--zelda-muted)', lineHeight: 1.4 }}>
+                Enter the generated Username / Player ID and Recovery Key. Successful sign-in downloads that user’s decks and remembers the profile on this device.
+              </div>
+              <input
+                className="landing-input landing-mono"
+                value={serverSaveImportId}
+                onChange={(event) => setServerSaveImportId(event.target.value.toUpperCase())}
+                placeholder="Username / Player ID"
+                autoComplete="username"
+                style={{ width: '100%', padding: '9px 10px' }}
+              />
+              <input
+                className="landing-input landing-mono"
+                value={serverSaveImportKey}
+                onChange={(event) => setServerSaveImportKey(event.target.value.toUpperCase())}
+                placeholder="Recovery Key"
+                autoComplete="current-password"
+                type="password"
+                style={{ width: '100%', padding: '9px 10px' }}
+              />
+              <button
+                className="btn"
+                disabled={!!accountSwitchBusy}
+                onClick={() => { void importServerSaveProfile(); }}
+                style={{ ...emphasizedButtonStyle, minWidth: 190, padding: '8px 12px', alignSelf: 'center', opacity: accountSwitchBusy ? 0.55 : 1 }}
+              >
+                {accountSwitchBusy ? 'Signing In…' : 'Sign In, Sync & Switch'}
+              </button>
+            </div>
+
+            {!serverSaveProfile && (
+              <div className="stack landing-subpanel" style={{ gap: 8 }}>
+                <span className="landing-panel-kicker">New User</span>
+                <div style={{ fontSize: 11, color: 'var(--zelda-muted)', lineHeight: 1.4 }}>
+                  Generate a new Cloudflare identity and attach the current guest deck shelf to it.
+                </div>
+                <button
+                  className="btn"
+                  onClick={() => { void provisionServerSaveProfile(); }}
+                  style={{ ...emphasizedButtonStyle, minWidth: 180, padding: '8px 12px', alignSelf: 'center' }}
+                >
+                  Generate New User
+                </button>
+              </div>
+            )}
+          </div>
+        </ModalShell>
+      )}
       {sessionMode === 'online' && onlineWizardOpen && (
         <ModalShell
           title={
@@ -72952,7 +77732,7 @@ function Landing({
           {onlineWizardStep === 'identity' ? (
             <div className="stack" style={{ gap: 12 }}>
               <div style={{ fontSize: 12, color: 'var(--zelda-muted)', lineHeight: 1.45 }}>
-                Confirm the Player ID you want to use for online play. If none is configured, generate one here or import an existing ID from another device.
+                Confirm the Username / Player ID you want to use. Signing in also restores that user’s Cloudflare deck shelf on this device.
               </div>
               {serverSaveProfile ? (
                 <>
@@ -73050,7 +77830,7 @@ function Landing({
                       onClick={() => { void importServerSaveProfile(); }}
                       style={{ ...emphasizedButtonStyle, minWidth: 176, padding: '8px 12px', fontSize: 12, alignSelf: 'center' }}
                     >
-                      Use Existing ID
+                      Sign In & Restore Decks
                     </button>
                   </div>
                 </>
@@ -74092,9 +78872,13 @@ function AdventureDeckBuilderView({
   onSave,
   onClose,
 }: AdventureDeckBuilderViewProps) {
+  const initialLoadoutState = useMemo(
+    () => sanitizeAdventureLoadoutCards(initialKnown, initialEquipped),
+    [initialEquipped, initialKnown]
+  );
   const [tab, setTab] = useState<'browse' | 'known' | 'equipped'>('browse');
-  const [known, setKnown] = useState<Card[]>(() => initialKnown.map(c => structuredClone(c)));
-  const [equipped, setEquipped] = useState<Card[]>(() => initialEquipped.map(c => structuredClone(c)));
+  const [known, setKnown] = useState<Card[]>(() => initialLoadoutState.known.map(c => structuredClone(c)));
+  const [equipped, setEquipped] = useState<Card[]>(() => initialLoadoutState.equipped.map(c => structuredClone(c)));
   const [selectedAvatarName, setSelectedAvatarName] = useState<string>(initialAvatarName ?? '');
   const [selectedPrecon, setSelectedPrecon] = useState<AdventurePreconName | null>(initialPrecon);
   const adventurePrecons = useMemo(() => Object.keys(ADVENTURE_PRECONS) as AdventurePreconName[], []);
@@ -74124,13 +78908,25 @@ function AdventureDeckBuilderView({
     adventureKnownCountIsValid(selectedPrecon, known.length) &&
     equipped.length === ADVENTURE_EQUIPPED_SIZE;
 
+  useEffect(() => {
+    if (initialLoadoutState.blocked.length === 0) return;
+    void uiAlert({
+      title: 'Banned cards removed',
+      message: `Removed banned card${initialLoadoutState.blocked.length === 1 ? '' : 's'} from this adventure loadout: ${initialLoadoutState.blocked.join(', ')}.`,
+    });
+  }, [initialLoadoutState]);
+
   const applyAdventurePrecon = useCallback((name: AdventurePreconName) => {
     const precon = ADVENTURE_PRECONS[name];
     if (!precon) return;
     const preconKnown = buildAdventureCardsFromSpecs(cardPool, precon.known);
     const preconEquipped = buildAdventureCardsFromSpecs(cardPool, precon.equipped);
-    setKnown(preconKnown.slice(0, ADVENTURE_KNOWN_SIZE));
-    setEquipped(preconEquipped.slice(0, ADVENTURE_EQUIPPED_SIZE));
+    const sanitized = sanitizeAdventureLoadoutCards(
+      preconKnown.slice(0, ADVENTURE_KNOWN_SIZE),
+      preconEquipped.slice(0, ADVENTURE_EQUIPPED_SIZE),
+    );
+    setKnown(sanitized.known);
+    setEquipped(sanitized.equipped);
     setSelectedPrecon(name);
     const suggestedAvatarName =
       'avatarName' in precon && typeof precon.avatarName === 'string'
@@ -74140,9 +78936,20 @@ function AdventureDeckBuilderView({
       const suggested = findAdventureAvatarByName(avatars, suggestedAvatarName);
       if (suggested) setSelectedAvatarName(suggested.name);
     }
+    if (sanitized.blocked.length > 0) {
+      void uiAlert({
+        title: 'Banned cards removed',
+        message: `Removed banned card${sanitized.blocked.length === 1 ? '' : 's'} from the ${name} loadout: ${sanitized.blocked.join(', ')}.`,
+      });
+    }
   }, [avatars, cardPool]);
 
   const addKnown = (card: Card) => {
+    const bannedRule = bannedDeckCardRule(card);
+    if (bannedRule) {
+      alert(bannedRule.reason);
+      return;
+    }
     if (known.length >= ADVENTURE_KNOWN_SIZE) {
       alert(`Known Spells deck is limited to ${ADVENTURE_KNOWN_SIZE} cards.`);
       return;
@@ -74157,6 +78964,11 @@ function AdventureDeckBuilderView({
   };
 
   const addEquipped = (card: Card) => {
+    const bannedRule = bannedDeckCardRule(card);
+    if (bannedRule) {
+      alert(bannedRule.reason);
+      return;
+    }
     if (equipped.length >= ADVENTURE_EQUIPPED_SIZE) {
       alert(`Equipped Spells hand is limited to ${ADVENTURE_EQUIPPED_SIZE} cards.`);
       return;
@@ -74178,6 +78990,11 @@ function AdventureDeckBuilderView({
   };
 
   const handleSave = () => {
+    const bannedNames = collectBannedDeckCardNames([...known, ...equipped]);
+    if (bannedNames.length > 0) {
+      alert(`Remove banned cards before saving this adventure loadout: ${bannedNames.join(', ')}.`);
+      return;
+    }
     if (!selectedAvatar) {
       alert('Choose an Adventure avatar before saving this loadout.');
       return;
@@ -74343,10 +79160,19 @@ function Board({
   tutorialFocusUnitId,
   tutorialFocusLabel,
   portraitMode = false,
-  portraitBoardViewMode = 'focus3x3',
+  cameraMode = 'topdown',
   bottomInset = 0,
   reducedMotion = false,
   flipForOnlineP2 = false,
+  facePlayerTwoCards = false,
+  activeDrawPlayer = null,
+  turnStartPlayer = null,
+  canDrawAtlas = false,
+  canDrawSpellbook = false,
+  onDrawFromDeck,
+  onOpenCemetery,
+  onOpenBanished,
+  handDragTargetPreview = null,
 }: {
   game: Game;
   onCellClick: (x: number, y: number, opts?: PendingMoveTargetSelection) => void | Promise<void>;
@@ -74373,10 +79199,19 @@ function Board({
   tutorialFocusUnitId?: string;
   tutorialFocusLabel?: string | null;
   portraitMode?: boolean;
-  portraitBoardViewMode?: PortraitBoardViewMode;
+  cameraMode?: BoardPerspectiveMode;
   bottomInset?: number;
   reducedMotion?: boolean;
   flipForOnlineP2?: boolean;
+  facePlayerTwoCards?: boolean;
+  activeDrawPlayer?: PlayerId | null;
+  turnStartPlayer?: PlayerId | null;
+  canDrawAtlas?: boolean;
+  canDrawSpellbook?: boolean;
+  onDrawFromDeck?: (deck: 'atlas' | 'spells') => void;
+  onOpenCemetery?: (pid: PlayerId) => void;
+  onOpenBanished?: (pid: PlayerId) => void;
+  handDragTargetPreview?: HandDragTargetPreview | null;
 }) {
   const [hoverCarry, setHoverCarry] = useState<{ arts: Artifact[]; x: number; y: number } | null>(null)
   const [foregroundUnitId, setForegroundUnitId] = useState<string | null>(null);
@@ -74386,6 +79221,7 @@ function Board({
   const gridRef = useRef<HTMLDivElement | null>(null);
   const [avatarTileScale, setAvatarTileScale] = useState(1);
   const [zoom, setZoom] = useState(1);
+  const renderedBoardZoom = portraitMode ? 1 : zoom;
   const [userZoomed, setUserZoomed] = useState(false);
   const [adventureViewportOrigin, setAdventureViewportOrigin] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -74396,8 +79232,6 @@ function Board({
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
   const lastCenteredTurnRef = useRef<number | null>(null);
-  const [portraitFocusOrigin, setPortraitFocusOrigin] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const [focusControlsVisible, setFocusControlsVisible] = useState(true);
   const touchSwipeRef = useRef<{ active: boolean; startX: number; startY: number; lastX: number; lastY: number; moved: boolean }>({
     active: false,
     startX: 0,
@@ -74539,8 +79373,8 @@ function Board({
       if (!rect.width || !rect.height) return;
       const cols = game.width;
       const rows = game.height;
-      const tileWidth = (rect.width / Math.max(1, cols)) / (zoom * boardScale);
-      const tileHeight = (rect.height / Math.max(1, rows)) / (zoom * boardScale);
+      const tileWidth = (rect.width / Math.max(1, cols)) / (renderedBoardZoom * boardScale);
+      const tileHeight = (rect.height / Math.max(1, rows)) / (renderedBoardZoom * boardScale);
       const tileSize = Math.min(tileWidth, tileHeight);
       const baseWidth = BOARD_AVATAR_W;
       if (baseWidth > 0) {
@@ -74555,7 +79389,7 @@ function Board({
     observer.observe(grid);
 
     return () => observer.disconnect();
-  }, [game.width, game.height, portraitMode, zoom]);
+  }, [game.width, game.height, portraitMode, renderedBoardZoom]);
 
   const adventureRuntime = (game as any)._adventure as AdventureRuntime | undefined;
   const adventureActive = Boolean(adventureRuntime?.enabled);
@@ -74595,21 +79429,16 @@ function Board({
   const adventureViewTiles = adventureActive ? adventureViewportTilesForMode(adventureViewportMode) : null;
   const fullBoardColumns = game.width;
   const fullBoardRows = game.height;
-  const focusViewport = portraitMode && portraitBoardViewMode === 'focus3x3';
   const adventureWindowViewport = adventureActive && adventureViewTiles != null;
-  const boardColumns = focusViewport
-    ? Math.min(3, fullBoardColumns)
-    : adventureWindowViewport
-      ? Math.min(adventureViewTiles ?? fullBoardColumns, fullBoardColumns)
-      : fullBoardColumns;
-  const boardRows = focusViewport
-    ? Math.min(3, fullBoardRows)
-    : adventureWindowViewport
-      ? Math.min(adventureViewTiles ?? fullBoardRows, fullBoardRows)
-      : fullBoardRows;
-  const maxFocusX = Math.max(0, fullBoardColumns - boardColumns);
-  const maxFocusY = Math.max(0, fullBoardRows - boardRows);
-  const boardTileHeightRatio = TAPPED_CARD_HEIGHT_RATIO;
+  const boardColumns = adventureWindowViewport
+    ? Math.min(adventureViewTiles ?? fullBoardColumns, fullBoardColumns)
+    : fullBoardColumns;
+  const boardRows = adventureWindowViewport
+    ? Math.min(adventureViewTiles ?? fullBoardRows, fullBoardRows)
+    : fullBoardRows;
+  // The physical playmat uses a true 5 × 4 field: each numbered location owns an
+  // equal rectangular boundary, independent of the aspect ratio of cards inside it.
+  const boardTileHeightRatio = portraitMode ? 1 : BOARD_TAPPED_CARD_HEIGHT_RATIO;
   const viewportAspect = `${boardColumns} / ${(boardRows * boardTileHeightRatio).toFixed(3)}`;
   const tileWidthPx = (viewportSize.width || 0) / Math.max(1, boardColumns);
   const tileHeightPx = tileWidthPx * boardTileHeightRatio;
@@ -74618,7 +79447,7 @@ function Board({
   const baseOffsetX = 0;
   const baseOffsetY = 0;
   const interactiveViewport = false;
-  const swipeViewport = focusViewport || adventureWindowViewport;
+  const swipeViewport = adventureWindowViewport;
   const pointerViewportEnabled = interactiveViewport || swipeViewport;
   const portraitPanSlackX = 0;
   const portraitPanSlackY = 0;
@@ -74650,11 +79479,9 @@ function Board({
     }
     return { x: sourceX, y: sourceY };
   };
-  const activeViewportOrigin = focusViewport
-    ? portraitFocusOrigin
-    : adventureWindowViewport
-      ? adventureViewportOrigin
-      : { x: 0, y: 0 };
+  const activeViewportOrigin = adventureWindowViewport
+    ? adventureViewportOrigin
+    : { x: 0, y: 0 };
   const mapGameCoordToOverlayPercent = useCallback((sx: number, sy: number) => {
     if (!Number.isFinite(sx) || !Number.isFinite(sy)) return null;
     const sourceX = Math.floor(sx);
@@ -74907,15 +79734,6 @@ function Board({
 
     lastFxVisualEventIdRef.current = pending[pending.length - 1]?.id ?? lastFxVisualEventIdRef.current;
   }, [boardColumns, boardRows, game, mapGameCoordToOverlayPercent, reducedMotion]);
-  const shiftFocusWindow = (dx: number, dy: number) => {
-    if (!focusViewport) return;
-    if (!dx && !dy) return;
-    setPortraitFocusOrigin((prev) => {
-      const nextX = clampValue(prev.x + dx, maxFocusX, 0);
-      const nextY = clampValue(prev.y + dy, maxFocusY, 0);
-      return nextX === prev.x && nextY === prev.y ? prev : { x: nextX, y: nextY };
-    });
-  };
   const shiftAdventureWindow = (dx: number, dy: number) => {
     if (!adventureWindowViewport) return;
     if (!dx && !dy) return;
@@ -74928,41 +79746,8 @@ function Board({
     });
   };
   const shiftVisibleWindow = (dx: number, dy: number) => {
-    if (focusViewport) {
-      shiftFocusWindow(dx, dy);
-      return;
-    }
     shiftAdventureWindow(dx, dy);
   };
-
-  useEffect(() => {
-    if (!focusViewport) return;
-    setPortraitFocusOrigin((prev) => {
-      const nextX = clampValue(prev.x, maxFocusX, 0);
-      const nextY = clampValue(prev.y, maxFocusY, 0);
-      return nextX === prev.x && nextY === prev.y ? prev : { x: nextX, y: nextY };
-    });
-  }, [focusViewport, maxFocusX, maxFocusY]);
-  useEffect(() => {
-    if (focusViewport) setFocusControlsVisible(true);
-  }, [focusViewport]);
-
-  const wasFocusViewportRef = useRef(false);
-  useEffect(() => {
-    const wasFocus = wasFocusViewportRef.current;
-    wasFocusViewportRef.current = focusViewport;
-    if (!focusViewport || wasFocus) return;
-    const activeAvatar = game.avatars?.[game.turn as PlayerId];
-    const ax = Number((activeAvatar as any)?.x);
-    const ay = Number((activeAvatar as any)?.y);
-    if (!Number.isFinite(ax) || !Number.isFinite(ay)) return;
-    const display = mapSourceToDisplay(ax, ay);
-    const nextX = clampValue(display.x - Math.floor(boardColumns / 2), maxFocusX, 0);
-    const nextY = clampValue(display.y - (boardRows - 1), maxFocusY, 0);
-    setPortraitFocusOrigin((prev) =>
-      prev.x === nextX && prev.y === nextY ? prev : { x: nextX, y: nextY }
-    );
-  }, [focusViewport, game.avatars, game.turn, boardColumns, boardRows, maxFocusX, maxFocusY]);
 
   useEffect(() => {
     setPan((prev) => ({
@@ -75221,19 +80006,6 @@ function Board({
     setPan({ x: 0, y: 0 });
   };
 
-  const canZoomIn = adventureActive
-    ? cycleAdventureViewportMode(adventureViewportMode, 1) !== adventureViewportMode
-    : zoom < MAX_ZOOM - 0.01;
-  const canZoomOut = adventureActive
-    ? cycleAdventureViewportMode(adventureViewportMode, -1) !== adventureViewportMode
-    : zoom > MIN_ZOOM + 0.01;
-  const zoomReadout = adventureActive
-    ? (ADVENTURE_VIEW_MODE_OPTIONS.find((entry) => entry.mode === adventureViewportMode)?.label ?? adventureViewportMode)
-    : `${Math.round(zoom * 100)}%`;
-  const zoomShortcutsTitle = adventureActive
-    ? 'Hotkeys: + tighter view, - wider view, 0 full board'
-    : 'Hotkeys: + / - / 0';
-
   useEffect(() => {
     const isTypingTarget = (target: EventTarget | null): boolean => {
       if (!(target instanceof HTMLElement)) return false;
@@ -75321,6 +80093,12 @@ function Board({
 
   // Auto-fit board on non-interactive layouts.
   useEffect(() => {
+    // Portrait owns a correctly proportioned viewport already. Scaling only the
+    // DOM grid made it drift inward from the full-size WebGL fog/grid canvas.
+    if (portraitMode) {
+      setZoom((previous) => previous === 1 ? previous : 1);
+      return;
+    }
     if (interactiveViewport) return;
     if (userZoomed) return;
     if (!viewportSize.width || !viewportSize.height) return;
@@ -75332,7 +80110,7 @@ function Board({
     );
     const target = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, fit * 0.98));
     setZoom(prev => Math.abs(prev - target) < 0.01 ? prev : target);
-  }, [boardContentWidth, boardContentHeight, viewportSize.width, viewportSize.height, userZoomed, interactiveViewport]);
+  }, [boardContentWidth, boardContentHeight, viewportSize.width, viewportSize.height, userZoomed, interactiveViewport, portraitMode]);
 
   useEffect(() => {
     if (!adventureActive || !interactiveViewport) return;
@@ -75455,9 +80233,6 @@ function Board({
   const boardHasPendingAction = stateHasPendingBoardAction(game)
   const pendingTargetOverlay = useMemo(() => buildPendingTargetOverlay(game), [game]);
   const pendingMoveData = useMemo(() => pendingMoveStateForGame(game), [game]);
-  const boardActionHint = secondaryInspectEnabled
-    ? 'Click act • Right-click menu'
-    : 'Tap act • Hold for menu';
   const pendingMoveSignature = pendingMoveData
     ? `${pendingMoveData.pending.pid}:${pendingMoveData.pending.unitId}`
     : null;
@@ -75660,7 +80435,16 @@ function Board({
       }
       return false;
     });
-    if (matches.length <= 1) {
+    const sourceX = Number((pendingMoveData.unit as any).x);
+    const sourceY = Number((pendingMoveData.unit as any).y);
+    const sourceRegion = (((pendingMoveData.unit as any).region ?? 'surface') as Region);
+    const hasSameLocationRegionChange = matches.some(
+      (entry) =>
+        entry.x === sourceX &&
+        entry.y === sourceY &&
+        entry.region !== sourceRegion,
+    );
+    if (matches.length <= 1 && !hasSameLocationRegionChange) {
       return [] as Array<{
         key: string;
         label: string;
@@ -75674,7 +80458,7 @@ function Board({
     for (const entry of matches) {
       if (!byRegion.has(entry.region)) byRegion.set(entry.region, entry);
     }
-    if (byRegion.size <= 1) {
+    if (byRegion.size <= 1 && !hasSameLocationRegionChange) {
       return [] as Array<{
         key: string;
         label: string;
@@ -75686,7 +80470,7 @@ function Board({
 
     const regionOrder: Region[] = ['surface', 'underground', 'underwater', 'void'];
     const regions = regionOrder.filter((region) => byRegion.has(region));
-    if (regions.length <= 1) {
+    if (regions.length <= 1 && !hasSameLocationRegionChange) {
       return [] as Array<{
         key: string;
         label: string;
@@ -75955,6 +80739,42 @@ function Board({
     return new Set(preview.tiles.map((t) => `${t.x},${t.y}`));
   }, [game]);
 
+  const threeBattlefieldTiles: ThreeBattlefieldTile[] = [];
+  for (let row = 0; row < boardRows; row += 1) {
+    for (let column = 0; column < boardColumns; column += 1) {
+      const displayX = activeViewportOrigin.x + column;
+      const displayY = activeViewportOrigin.y + row;
+      const source = mapDisplayToSource(displayX, displayY);
+      if (!inside(game, source.x, source.y)) continue;
+      const boardCell = game.board[source.y]?.[source.x];
+      if (!boardCell) continue;
+      const adventureTile = adventureTiles?.[`${source.x},${source.y}`];
+      const adventureSite = adventureTile?.cards.find((card) => adventureSiteStubIsAvailable(card));
+      const adventureSiteTemplate = adventureSite
+        ? adventureSite.card ?? getCardTemplateByName(adventureSite.name)
+        : null;
+      const visualElements = normalizeElementList(
+        boardCell.site?.elements ??
+        (adventureSiteTemplate?.kind === 'Site' ? adventureSiteTemplate.elements : []),
+      );
+      const occupiedUnits = boardCell.units.filter(
+        (unit) => (((unit as any).region ?? 'surface') as Region) === game.viewRegion,
+      ).length;
+      const occupiedArtifacts = boardCell.artifacts.filter(
+        (artifact) => !artifact.carriedBy && ((artifact.region ?? 'surface') as Region) === game.viewRegion,
+      ).length;
+      threeBattlefieldTiles.push({
+        column,
+        row,
+        elements: visualElements,
+        controller: boardCell.site?.controller ?? null,
+        occupied: occupiedUnits + occupiedArtifacts,
+        rubble: !!boardCell.site?.rubble,
+        fogged: !!adventureTile?.fog,
+      });
+    }
+  }
+
   const auraAnchors = useMemo(() => {
     const map = new Map<string, Aura[]>()
     if (game.viewRegion !== 'surface') return map
@@ -75990,16 +80810,73 @@ function Board({
     ['--so-board-shake-x' as any]: `${reducedMotion ? 0 : shakeOffset.x}px`,
     ['--so-board-shake-y' as any]: `${reducedMotion ? 0 : shakeOffset.y}px`,
     ['--so-board-scale' as any]: `${isImpact && !reducedMotion ? 1.018 : 1}`,
-    minHeight: '100%',
-    height: adventureWindowViewport ? '100%' : 'auto',
+    minHeight: portraitMode ? 0 : '100%',
+    height: portraitMode ? 'auto' : '100%',
   }
+
+  const cemeteryImageFor = (pid: PlayerId): string | undefined => {
+    const cemetery = game.cemetery[pid] ?? [];
+    const topCard = cemetery.length > 0 ? cemetery[cemetery.length - 1] : null;
+    return normalizeAssetSrc(topCard?.image);
+  };
+  const banishedImageFor = (pid: PlayerId): string | undefined => {
+    const banished = game.banished[pid] ?? [];
+    const topCard = banished.length > 0 ? banished[banished.length - 1] : null;
+    return normalizeAssetSrc(topCard?.image);
+  };
 
   return (
     <div
       className="so-board-root"
+      data-portrait-mode={portraitMode ? 'true' : 'false'}
+      data-camera-mode={portraitMode ? cameraMode : 'topdown'}
       data-reduced-motion={reducedMotion ? 'true' : 'false'}
-      style={{ ['--so-board-safe-bottom' as any]: `${Math.max(0, bottomInset)}px` }}
+      style={{
+        ['--so-board-safe-bottom' as any]: `${Math.max(0, bottomInset)}px`,
+        ['--so-landscape-board-aspect' as any]: viewportAspect,
+      }}
     >
+      <BattlefieldPlaymatFrame
+        reducedMotion={reducedMotion}
+        compactOpponentDecks={portraitMode}
+        activeDrawPlayer={activeDrawPlayer}
+        turnStartPlayer={turnStartPlayer}
+        turnNumber={game.turnNumber}
+        resolveAssetSrc={normalizeAssetSrc}
+        facePlayerTwoPrompts={facePlayerTwoCards}
+        playerOne={{
+          player: 1,
+          displayName: game.avatars[1]?.name,
+          atlasCount: game.decks[1]?.atlas?.length ?? 0,
+          spellbookCount: game.decks[1]?.spellbook?.length ?? 0,
+          cemeteryCount: game.cemetery[1]?.length ?? 0,
+          banishedCount: game.banished[1]?.length ?? 0,
+          cemeteryImage: cemeteryImageFor(1),
+          banishedImage: banishedImageFor(1),
+          canDrawAtlas: activeDrawPlayer === 1 && canDrawAtlas,
+          canDrawSpellbook: activeDrawPlayer === 1 && canDrawSpellbook,
+          onDrawAtlas: () => onDrawFromDeck?.('atlas'),
+          onDrawSpellbook: () => onDrawFromDeck?.('spells'),
+          onOpenCemetery: () => onOpenCemetery?.(1),
+          onOpenBanished: () => onOpenBanished?.(1),
+        }}
+        playerTwo={{
+          player: 2,
+          displayName: game.avatars[2]?.name,
+          atlasCount: game.decks[2]?.atlas?.length ?? 0,
+          spellbookCount: game.decks[2]?.spellbook?.length ?? 0,
+          cemeteryCount: game.cemetery[2]?.length ?? 0,
+          banishedCount: game.banished[2]?.length ?? 0,
+          cemeteryImage: cemeteryImageFor(2),
+          banishedImage: banishedImageFor(2),
+          canDrawAtlas: activeDrawPlayer === 2 && canDrawAtlas,
+          canDrawSpellbook: activeDrawPlayer === 2 && canDrawSpellbook,
+          onDrawAtlas: () => onDrawFromDeck?.('atlas'),
+          onDrawSpellbook: () => onDrawFromDeck?.('spells'),
+          onOpenCemetery: () => onOpenCemetery?.(2),
+          onOpenBanished: () => onOpenBanished?.(2),
+        }}
+      >
       <div
         ref={boardScrollRef}
         className="so-board-scroll-shell"
@@ -76037,6 +80914,18 @@ function Board({
           overscrollBehavior: pointerViewportEnabled ? 'contain' : undefined,
         }}
       >
+        <React.Suspense fallback={<div className="so-three-battlefield" aria-hidden="true" />}>
+          <ThreeBattlefield
+            columns={boardColumns}
+            rows={boardRows}
+            tiles={threeBattlefieldTiles}
+            bursts={impactBursts}
+            region={game.viewRegion}
+            activePlayer={game.turn}
+            reducedMotion={reducedMotion}
+            isImpact={isImpact}
+          />
+        </React.Suspense>
         <div
           ref={gridRef}
           className="grid"
@@ -76046,7 +80935,9 @@ function Board({
             display: 'grid',
             gridTemplateColumns: `repeat(${boardColumns}, 1fr)`,
             gridTemplateRows: `repeat(${boardRows}, ${boardTileHeightRatio}fr)`,
-            transform: interactiveViewport ? `translate(${-pan.x}px, ${-pan.y}px) scale(${zoom})` : `scale(${zoom})`,
+            transform: interactiveViewport
+              ? `translate(${-pan.x}px, ${-pan.y}px) scale(${renderedBoardZoom})`
+              : `scale(${renderedBoardZoom})`,
             transformOrigin: interactiveViewport ? 'top left' : 'center center',
             transition: interactiveViewport ? undefined : 'transform 170ms cubic-bezier(0.2, 0.8, 0.2, 1)',
           }}
@@ -76060,12 +80951,18 @@ function Board({
               const y = sourcePos.y;
               if (!inside(game, x, y)) return null;
               const cellKey = pendingTileKey(x, y);
+              const visibleTargetOverlay = handDragTargetPreview?.overlay ?? pendingTargetOverlay;
               const pendingTargetState =
-                pendingTargetOverlay.legalTiles.has(cellKey)
+                visibleTargetOverlay.legalTiles.has(cellKey)
                   ? 'legal'
-                  : pendingTargetOverlay.softTiles.has(cellKey)
+                  : visibleTargetOverlay.softTiles.has(cellKey)
                     ? 'soft'
                     : null;
+              const handDropIntentInvalid = Boolean(
+                handDragTargetPreview &&
+                handDragTargetPreview.hoveredTileKey === cellKey &&
+                !pendingTargetState,
+              );
               const harbingerControllers = harbingerOwnersByCell.get(cellKey) ?? [];
               const tileLabelNumber = tileNumberFrom(game, x, y);
               return (
@@ -76077,6 +80974,7 @@ function Board({
                 tileLabelNumber={tileLabelNumber}
                 game={game}
                 portraitMode={portraitMode}
+                facePlayerTwoCards={facePlayerTwoCards}
                 onCellClick={onCellClick}
                 hasPendingBoardAction={boardHasPendingAction}
                 hasPendingSpellTargeting={pendingSpellTargeting}
@@ -76099,10 +80997,15 @@ function Board({
                 tutorialFocusUnitId={tutorialFocusUnitId}
                 tutorialFocusLabel={tutorialFocusLabel}
                 pendingTargetState={pendingTargetState}
-                isPendingTargetHover={activePendingTileKey === cellKey}
+                isPendingTargetHover={
+                  handDragTargetPreview
+                    ? handDragTargetPreview.hoveredTileKey === cellKey
+                    : activePendingTileKey === cellKey
+                }
                 isPendingTargetSelected={selectedPendingTileKey === cellKey}
-                onPendingTargetHover={pendingTargetOverlay.active ? handlePendingTileHover : undefined}
-                onPendingTargetSelect={pendingTargetOverlay.active ? handlePendingTileSelect : undefined}
+                onPendingTargetHover={!handDragTargetPreview && pendingTargetOverlay.active ? handlePendingTileHover : undefined}
+                onPendingTargetSelect={!handDragTargetPreview && pendingTargetOverlay.active ? handlePendingTileSelect : undefined}
+                handDropIntentInvalid={handDropIntentInvalid}
                 pendingMoveInfo={
                   pendingMoveData
                     ? { pid: pendingMoveData.pending.pid as PlayerId, unitId: pendingMoveData.pending.unitId }
@@ -76258,167 +81161,10 @@ function Board({
             ))}
           </div>
         )}
-        {focusViewport && (
-          <div
-            data-board-interactive="true"
-            style={{
-              position: 'absolute',
-              left: '50%',
-              top: 8,
-              transform: 'translateX(-50%)',
-              zIndex: 80,
-              display: 'grid',
-              gap: 6,
-              padding: 8,
-              borderRadius: 10,
-              border: '1px solid rgba(43,58,85,0.9)',
-              background: 'rgba(8,12,18,0.92)',
-              boxShadow: '0 8px 18px rgba(0,0,0,0.35)',
-              pointerEvents: 'auto',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-              <div style={{ fontSize: 10, color: '#9fb0c2', fontWeight: 700, whiteSpace: 'nowrap' }}>
-                3x3 Focus
-              </div>
-              <button
-                className="btn"
-                onClick={() => setFocusControlsVisible((prev) => !prev)}
-                style={{ minWidth: 28, padding: '2px 6px', borderRadius: 999, lineHeight: 1 }}
-                title={focusControlsVisible ? 'Hide focus controls' : 'Show focus controls'}
-              >
-                {focusControlsVisible ? '▴' : '▾'}
-              </button>
-            </div>
-            {focusControlsVisible && (
-              <>
-                <div style={{ display: 'flex', justifyContent: 'center' }}>
-                  <button className="btn" onClick={() => shiftFocusWindow(0, -1)} disabled={portraitFocusOrigin.y <= 0} style={{ minWidth: 32, padding: '4px 6px' }}>
-                    ▲
-                  </button>
-                </div>
-                <div style={{ display: 'flex', gap: 6, justifyContent: 'center' }}>
-                  <button className="btn" onClick={() => shiftFocusWindow(-1, 0)} disabled={portraitFocusOrigin.x <= 0} style={{ minWidth: 32, padding: '4px 6px' }}>
-                    ◀
-                  </button>
-                  <button className="btn" onClick={() => shiftFocusWindow(1, 0)} disabled={portraitFocusOrigin.x >= maxFocusX} style={{ minWidth: 32, padding: '4px 6px' }}>
-                    ▶
-                  </button>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'center' }}>
-                  <button className="btn" onClick={() => shiftFocusWindow(0, 1)} disabled={portraitFocusOrigin.y >= maxFocusY} style={{ minWidth: 32, padding: '4px 6px' }}>
-                    ▼
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        )}
-        <div
-          className="so-board-zoom-controls"
-          data-board-interactive="true"
-          style={{
-            position: 'absolute',
-            right: 10,
-            top: 10,
-            zIndex: 84,
-            display: 'grid',
-            gap: 6,
-            padding: 8,
-            borderRadius: 10,
-            border: '1px solid rgba(44,64,92,0.9)',
-            background: 'rgba(8,12,18,0.9)',
-            boxShadow: '0 10px 20px rgba(0,0,0,0.35)',
-            pointerEvents: 'auto',
-            minWidth: 72,
-            justifyItems: 'center',
-          }}
-        >
-          <div
-            key={`zoom-${zoomReadout}`}
-            className="so-board-zoom-readout"
-            style={{
-              fontSize: 10,
-              color: '#9fb0c2',
-              fontWeight: 700,
-              letterSpacing: 0.2,
-              lineHeight: 1,
-            }}
-            title={zoomShortcutsTitle}
-          >
-            {adventureActive ? 'View' : zoomReadout}
-          </div>
-          {adventureActive ? (
-            <select
-              value={adventureViewportMode}
-              onChange={(event) => onAdventureViewportModeChange(event.target.value as AdventureViewportMode)}
-              title="Choose the Adventure board view"
-              style={{
-                minWidth: 84,
-                padding: '4px 8px',
-                borderRadius: 8,
-                border: '1px solid rgba(84, 104, 137, 0.56)',
-                background: 'rgba(16, 24, 36, 0.96)',
-                color: '#f3e7d3',
-                fontSize: 12,
-                fontWeight: 700,
-              }}
-            >
-              {ADVENTURE_VIEW_MODE_OPTIONS.map((option) => (
-                <option key={option.mode} value={option.mode}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <>
-              <div className="so-board-zoom-row" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <button
-                  className="btn so-board-zoom-btn"
-                  onClick={handleZoomOut}
-                  disabled={!canZoomOut}
-                  title="Zoom out (-)"
-                  style={{ minWidth: 30, padding: '4px 6px', lineHeight: 1 }}
-                >
-                  -
-                </button>
-                <button
-                  className="btn so-board-zoom-btn"
-                  onClick={handleZoomIn}
-                  disabled={!canZoomIn}
-                  title="Zoom in (+)"
-                  style={{ minWidth: 30, padding: '4px 6px', lineHeight: 1 }}
-                >
-                  +
-                </button>
-              </div>
-              <button
-                className="btn so-board-zoom-btn so-board-zoom-reset"
-                onClick={handleZoomReset}
-                title="Reset board zoom (0)"
-                style={{ minWidth: 60, padding: '3px 8px', lineHeight: 1.1 }}
-              >
-                Reset
-              </button>
-            </>
-          )}
-          <div
-            style={{
-              maxWidth: 112,
-              textAlign: 'center',
-              fontSize: 9,
-              lineHeight: 1.25,
-              color: '#6f8196',
-              letterSpacing: 0.15,
-            }}
-            title="Board interaction shortcut"
-          >
-            {boardActionHint}
-          </div>
-        </div>
         </div>
       </div>
       </div>
+      </BattlefieldPlaymatFrame>
       {hoverCarry && hoverCarry.arts.length > 0 && (
         <div
           style={{
@@ -76470,6 +81216,7 @@ function BoardCell({
   tileLabelNumber,
   game,
   portraitMode,
+  facePlayerTwoCards = false,
   onCellClick,
   hasPendingBoardAction,
   hasPendingSpellTargeting,
@@ -76492,6 +81239,7 @@ function BoardCell({
   tutorialFocusUnitId,
   tutorialFocusLabel,
   pendingTargetState,
+  handDropIntentInvalid = false,
   isPendingTargetHover,
   isPendingTargetSelected,
   onPendingTargetHover,
@@ -76505,6 +81253,7 @@ function BoardCell({
   tileLabelNumber?: number
   game: Game
   portraitMode?: boolean
+  facePlayerTwoCards?: boolean
   onCellClick: (x: number, y: number, opts?: PendingMoveTargetSelection) => void | Promise<void>
   hasPendingBoardAction: boolean
   hasPendingSpellTargeting: boolean
@@ -76539,6 +81288,7 @@ function BoardCell({
   tutorialFocusUnitId?: string
   tutorialFocusLabel?: string | null
   pendingTargetState?: 'legal' | 'soft' | null
+  handDropIntentInvalid?: boolean
   isPendingTargetHover?: boolean
   isPendingTargetSelected?: boolean
   onPendingTargetHover?: (x: number, y: number, hovered: boolean) => void
@@ -76690,8 +81440,10 @@ function BoardCell({
     const avatarBoardScale = isAvatar ? (hasAvatarCompanionInRegion ? 1.08 : 1.275) : 1;
     const widthPercent = `${UNIT_SIZE_PCT * (isMountainGiant ? 2 : 1) * avatarPortraitScale * avatarBoardScale}%`;
     const unitOwner = (u as any).player as PlayerId | undefined;
+    const cardRotationDegrees = tabletopCardRotationDegrees(unitOwner, !!u.tapped, facePlayerTwoCards);
     const isActiveOwner = unitOwner === game.turn;
     const hasWard = inView && isWarded(u);
+    const hasStealth = inView && !isAvatar && !!(u as Token).stealth;
     const badgeScale = isAvatar ? Math.max(0.65, Math.min(1, 0.3)) : 1;
     const cardBorderWidth = portraitMode ? 1 : 2;
     const activeRingWidth = portraitMode ? 1 : 3;
@@ -76703,7 +81455,7 @@ function BoardCell({
       width: widthPercent,
       height: 'auto',
       aspectRatio,
-      transform: `translate(-50%, -50%) ${u.tapped ? 'rotate(90deg)' : ''}`.trim(),
+      transform: `translate(-50%, -50%)${cardRotationDegrees ? ` rotate(${cardRotationDegrees}deg)` : ''}`,
       transformOrigin: 'center center',
       zIndex: pos.z,
       opacity: inView ? 1 : 0.28,
@@ -76807,11 +81559,13 @@ function BoardCell({
       !isAvatar && inView && woundDamage > 0
         ? Math.max(0, unitThresholdHPPlus(game, u) - woundDamage)
         : null;
-    return { unit: u, className, style, powerWithAura, carriedArts, avatarInfo, hasWard, tutorialFocus, remainingHealth }
+    return { unit: u, className, style, powerWithAura, carriedArts, avatarInfo, hasWard, hasStealth, tutorialFocus, remainingHealth }
   })
   const artifactSprites = looseArtifacts.map((art, i) => {
     const pos = layoutFn(renderUnits.length + i, pieceCount);
     const widthPercent = `${UNIT_SIZE_PCT}%`;
+    const artifactController = art.owner ?? art.player;
+    const artifactRotation = tabletopCardRotationDegrees(artifactController, false, facePlayerTwoCards);
     const style: React.CSSProperties = {
       position: 'absolute',
       left: `calc(50% + ${pos.dx}%)`,
@@ -76819,7 +81573,7 @@ function BoardCell({
       width: widthPercent,
       height: 'auto',
       aspectRatio: `${BOARD_UNIT_W}/${BOARD_UNIT_H}`,
-      transform: 'translate(-50%, -50%)',
+      transform: `translate(-50%, -50%)${artifactRotation ? ` rotate(${artifactRotation}deg)` : ''}`,
       transformOrigin: 'center center',
       zIndex: pos.z,
       pointerEvents: 'auto',
@@ -76830,6 +81584,68 @@ function BoardCell({
     };
     return { art, style };
   });
+  const stackPickerTargetCount = renderUnits.length + looseArtifacts.length;
+  const stackPickerTargets: Array<{
+    label: string;
+    target:
+      | { kind: 'avatar'; pid: PlayerId; anchor?: { x: number; y: number } }
+      | { kind: 'unit'; unit: Token; anchor?: { x: number; y: number } }
+      | { kind: 'site'; pos: { x: number; y: number }; site: Site; anchor?: { x: number; y: number } }
+      | { kind: 'artifact'; artifact: Artifact; anchor?: { x: number; y: number } };
+  }> = [];
+  if (stackPickerTargetCount > 1 && !adventureFogged) {
+    if (site) {
+      stackPickerTargets.push({
+        label: formatTileText(game, `${site.name ?? 'Site'} (Site)`),
+        target: { kind: 'site', pos: { x, y }, site },
+      });
+    } else if (pseudoAdventureSite) {
+      stackPickerTargets.push({
+        label: formatTileText(game, `${pseudoAdventureSite.name ?? 'Site'} (Site)`),
+        target: { kind: 'site', pos: { x, y }, site: pseudoAdventureSite },
+      });
+    }
+    for (const unit of renderUnits) {
+      if (unit.kind === 'Avatar') {
+        stackPickerTargets.push({
+          label: formatTileText(game, `${unit.name} (Avatar)`),
+          target: { kind: 'avatar', pid: (unit as Avatar).player },
+        });
+      } else {
+        stackPickerTargets.push({
+          label: formatTileText(game, `${unit.name} (Unit)`),
+          target: { kind: 'unit', unit: unit as Token },
+        });
+      }
+    }
+    for (const art of looseArtifacts) {
+      stackPickerTargets.push({
+        label: formatTileText(game, `${art.name ?? 'Artifact'} (Artifact)`),
+        target: { kind: 'artifact', artifact: art },
+      });
+    }
+  }
+  const openStackPicker = (anchor: { x: number; y: number }) => {
+    if (stackPickerTargets.length <= 1) return;
+    void (async () => {
+      const idx = await uiSelectOne<number>({
+        title: 'Tile Contents',
+        message: formatTileText(game, 'Choose what to interact with on this tile.'),
+        options: stackPickerTargets.map((entry, entryIndex) => ({
+          label: entry.label,
+          value: entryIndex,
+        })),
+        allowCancel: true,
+        cancelLabel: 'Cancel',
+      });
+      if (idx == null || idx < 0 || idx >= stackPickerTargets.length) return;
+      const picked = stackPickerTargets[idx];
+      if (picked.target.kind === 'unit') {
+        setForegroundUnitId((picked.target.unit as any).id ?? null);
+      }
+      onPrimaryAction({ ...picked.target, anchor });
+    })();
+  };
 
   const handlePendingPointerEnter = () => {
     if (!pendingTargetState || !onPendingTargetHover) return;
@@ -76894,9 +81710,14 @@ function BoardCell({
 
   return (
     <div
-      className="cell"
+      className="cell so-realm-cell"
       data-board-x={x}
       data-board-y={y}
+      data-realm-element={(site ?? pseudoAdventureSite)?.elements?.[0] ?? 'None'}
+      data-realm-occupied={pieceCount > 0 ? 'true' : 'false'}
+      data-realm-fogged={adventureFogged ? 'true' : 'false'}
+      data-realm-controller={(site ?? pseudoAdventureSite)?.controller ?? 'none'}
+      data-realm-region={game.viewRegion}
       onClick={handleCellClick}
       onPointerUp={handleCellPointerUp}
       onPointerEnter={handlePendingPointerEnter}
@@ -76915,6 +81736,12 @@ function BoardCell({
             pendingTargetState === 'legal' ? 'target-legal' : 'target-soft',
             isPendingTargetHover ? 'is-hover' : '',
           ].filter(Boolean).join(' ')}
+          aria-hidden="true"
+        />
+      )}
+      {handDropIntentInvalid && (
+        <div
+          className="so-cell-target-overlay target-invalid"
           aria-hidden="true"
         />
       )}
@@ -76961,6 +81788,7 @@ function BoardCell({
         <SiteInCell
           site={site}
           rotateCard90={true}
+          facePlayerTwo={facePlayerTwoCards && site.controller === 2}
           compactHighlights={!!portraitMode}
           hasWard={siteHasWard}
           highlight={site.controller === game.turn && site.controller != null && !site.rubble}
@@ -77349,6 +82177,36 @@ function BoardCell({
       <div style={{ position: 'absolute', left: 4, bottom: 4, fontSize: 10, opacity: 0.6, pointerEvents: 'none', userSelect: 'none', zIndex: 30 }}>
         {tileLabelNumber ?? tileNumberFrom(game, x, y)}
       </div>
+      {stackPickerTargets.length > 1 && !forceCellTargeting && !pendingMoveActive && (
+        <button
+          type="button"
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+            openStackPicker({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+          }}
+          title={`Choose from ${stackPickerTargets.length} occupants on this tile.`}
+          style={{
+            position: 'absolute',
+            top: 4,
+            left: 4,
+            zIndex: 34,
+            border: '1px solid rgba(148, 163, 184, 0.6)',
+            borderRadius: 8,
+            background: 'rgba(7,12,18,0.9)',
+            color: '#e5eefc',
+            padding: '2px 6px',
+            fontSize: 10,
+            fontWeight: 700,
+            lineHeight: 1.1,
+            cursor: 'pointer',
+            boxShadow: '0 4px 10px rgba(0,0,0,0.35)',
+          }}
+        >
+          ≡ {stackPickerTargets.length}
+        </button>
+      )}
 
       {artifactSprites.map((sprite) => (
         <BoardArtifactSprite
@@ -77404,6 +82262,7 @@ function BoardCell({
           remainingHealth={sprite.remainingHealth}
           chatBubble={sprite.unit.kind === 'Avatar' ? (avatarEmotes[(sprite.unit as Avatar).player] ?? null) : null}
           hasWard={sprite.hasWard}
+          hasStealth={sprite.hasStealth}
           setForegroundUnitId={setForegroundUnitId}
           tutorialFocus={sprite.tutorialFocus}
           tutorialFocusLabel={sprite.tutorialFocus ? tutorialFocusLabel : null}
@@ -77596,6 +82455,7 @@ function BoardUnitSprite({
   remainingHealth,
   chatBubble,
   hasWard,
+  hasStealth,
   setForegroundUnitId,
   tutorialFocus,
   tutorialFocusLabel,
@@ -77629,6 +82489,7 @@ function BoardUnitSprite({
   remainingHealth: number | null
   chatBubble: string | null
   hasWard: boolean
+  hasStealth: boolean
   setForegroundUnitId: React.Dispatch<React.SetStateAction<string | null>>
   tutorialFocus?: boolean
   tutorialFocusLabel?: string | null
@@ -77997,6 +82858,27 @@ function BoardUnitSprite({
         >
           <span className="badge" style={{ borderColor: 'rgba(255,212,97,0.9)', color: '#ffe9a5', background: 'rgba(92,66,0,0.72)' }}>
             🛡 WARD
+          </span>
+        </div>
+      )}
+      {hasStealth && (
+        <div
+          style={{
+            position: 'absolute',
+            bottom: hasWard ? 24 : 4,
+            left: 6,
+            fontSize: portraitStatusFont,
+            color: '#dbefff',
+            opacity: 0.95,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+            transform: portraitMode ? `scale(${portraitStatusScale})` : undefined,
+            transformOrigin: 'bottom left',
+          }}
+        >
+          <span className="badge" style={{ borderColor: 'rgba(166,206,255,0.88)', color: '#dbefff', background: 'rgba(18,38,56,0.78)' }}>
+            STEALTH
           </span>
         </div>
       )}
@@ -78803,6 +83685,7 @@ function SiteInCell({
   interactive = true,
   longPressMenuEnabled = false,
   compactHighlights = false,
+  facePlayerTwo = false,
 }: {
   site: Site;
   onClick?: (e: React.MouseEvent<HTMLDivElement>) => void;
@@ -78814,20 +83697,35 @@ function SiteInCell({
   interactive?: boolean;
   longPressMenuEnabled?: boolean;
   compactHighlights?: boolean;
+  facePlayerTwo?: boolean;
 }) {
-  const hb = useHoverBindingsForCard({ src: site.image, name: site.name, rotate90: rotateCard90, baseWidth: 240, zoom: 1.05 })
+  const canonicalSiteImage = React.useMemo(() => {
+    if (site.image) return site.image;
+    const template = getCardTemplateByName(site.name ?? '');
+    return template?.kind === 'Site' ? template.image : undefined;
+  }, [site.image, site.name]);
+  const hb = useHoverBindingsForCard({ src: canonicalSiteImage, name: site.name, rotate90: rotateCard90, baseWidth: 240, zoom: 1.05 })
   const isFlooded = !site.rubble && site.floodedByPid != null;
   const hideRubbleLabel = Boolean(site.rubble && (site as any)._adventureRubble);
   const siteFxStyle = classifySiteFxStyle(normalizeElementList(site.elements));
   const firePlacementFxActive = site.justPlaced && siteFxStyle === 'fire';
   const siteImageOptions = React.useMemo(
-    () => buildAssetFallbacks(site.image, SITE_CARD_BACKS),
-    [site.image, site.id],
+    () => buildAssetFallbacks(canonicalSiteImage),
+    [canonicalSiteImage, site.id],
   );
+  const fallbackSiteCard = React.useMemo(() => {
+    const template = getCardTemplateByName(site.name ?? '');
+    return {
+      ...(template ?? {}),
+      ...site,
+      kind: 'Site',
+      name: site.rubble ? 'Rubble' : site.name,
+    } as any;
+  }, [site]);
   const [siteImgSrc, setSiteImgSrc] = React.useState<string>(siteImageOptions[0] ?? '');
   React.useEffect(() => {
     setSiteImgSrc(siteImageOptions[0] ?? '');
-  }, [site.id, site.image, siteImageOptions]);
+  }, [site.id, canonicalSiteImage, siteImageOptions]);
   const advanceSiteImage = React.useCallback(() => {
     const idx = siteImageOptions.indexOf(siteImgSrc);
     const next = idx >= 0 ? siteImageOptions[idx + 1] : undefined;
@@ -78876,9 +83774,8 @@ function SiteInCell({
       siteFadeTimerRef.current = null;
     }, SITE_PLACEMENT_FX_MS + 50);
   }, [site.id, site.justPlaced, clearSiteFadeTimers]);
-  const siteBaseTransform = rotateCard90
-    ? (compactHighlights ? 'translateY(37px) scale(0.924) rotate(90deg)' : 'rotate(90deg) scale(1.32)')
-    : undefined;
+  const siteBaseRotation = (rotateCard90 ? 90 : 0) + (facePlayerTwo ? 180 : 0);
+  const siteBaseTransform = `translate(-50%, -50%)${siteBaseRotation ? ` rotate(${siteBaseRotation}deg)` : ''}`;
   const holdMenu = useTouchHoldMenu({
     enabled: interactive && longPressMenuEnabled && !!onLongPressMenu,
     onLongPress: (target) => {
@@ -78913,7 +83810,8 @@ function SiteInCell({
           ? `${compactHighlights ? '0 0 10px rgba(255, 209, 78, 0.8), inset 0 0 10px rgba(255, 219, 117, 0.3)' : '0 0 16px rgba(255, 209, 78, 0.85), inset 0 0 16px rgba(255, 219, 117, 0.35)'}`
           : undefined,
         transition: 'box-shadow 0.2s ease, border-color 0.2s ease',
-        boxSizing: 'content-box',
+        boxSizing: 'border-box',
+        containerType: 'size',
         background: siteImgSrc ? 'transparent' : undefined,
       }}
       onClick={handleClick}
@@ -78942,12 +83840,13 @@ function SiteInCell({
     >
       {siteImgSrc ? (
         <div
+          className="so-site-art-frame"
           style={{
             position: 'absolute',
             inset: 0,
             width: '100%',
             height: '100%',
-            transformOrigin: 'center',
+            overflow: 'hidden',
             pointerEvents: 'none',
           }}
         >
@@ -78958,8 +83857,11 @@ function SiteInCell({
             onError={advanceSiteImage}
             style={{
               ['--so-site-base-transform' as any]: siteBaseTransform ?? 'none',
-              width: '100%',
-              height: '100%',
+              position: 'absolute',
+              left: '50%',
+              top: '50%',
+              width: rotateCard90 ? '100cqh' : '100%',
+              height: rotateCard90 ? '100cqw' : '100%',
               objectFit: 'contain',
               objectPosition: 'center',
               transform: 'var(--so-site-base-transform)',
@@ -78972,9 +83874,13 @@ function SiteInCell({
             }}
           />
         </div>
+      ) : site.rubble ? (
+        <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', color: '#cde2ff', background: 'rgba(0,0,0,.25)' }}>
+          {hideRubbleLabel ? '' : 'Rubble'}
+        </div>
       ) : (
-        <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', color: '#cde2ff', background: site.rubble ? 'rgba(0,0,0,.25)' : 'transparent' }}>
-          {site.rubble ? (hideRubbleLabel ? '' : 'Rubble') : site.name}
+        <div style={{ position: 'absolute', inset: 0, transform: facePlayerTwo ? 'rotate(180deg)' : undefined }}>
+          <CardFallbackFace card={fallbackSiteCard} landscape />
         </div>
       )}
       {firePlacementFxActive && (
@@ -79043,32 +83949,21 @@ function SiteInCell({
 }
 
 function UnitOnBoard({ u, showPower }: { u: Unit; showPower: number }) {
-  const imageSrcs = useMemo(() => buildAssetFallbacks((u as any).image), [((u as any).image as string | undefined)]);
-  if (imageSrcs.length > 0) {
-    return (
-      <img
-        src={imageSrcs[0]}
-        data-fallbacks={imageSrcs.slice(1).join('|')}
-        alt={`${u.name} art`}
-        onError={advanceImageFallback}
-        style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', pointerEvents: 'none' }}
-      />
-    )
-  }
+  const sourceCard = (u as any)._srcCard ?? getCardTemplateByName(u.name ?? '') ?? u;
+  const fallbackUnitCard = {
+    ...sourceCard,
+    ...u,
+    kind: u.kind === 'Avatar' ? 'Avatar' : 'Unit',
+    power: showPower,
+    atk: showPower,
+  };
   return (
-    <>
-      <div className="av-row"><span className="tag">{elemIcon(u.element)} {u.name} {u.kind === 'Avatar' && (u as Avatar).deathsDoor ? ICON.dd : ''}</span></div>
-      <div className="av-row" style={{ justifyContent: 'space-between' }}>
-        <span className="tag">{ICON.power} {showPower}</span>
-        <span className="tag">{ICON.life} {u.kind === 'Avatar' ? (u as Avatar).life : Math.max(0, (unitThresholdHP(u) - ((u as Token).damage ?? 0)))}</span>
-      </div>
-      {'summonedThisTurn' in u && (u as Token).summonedThisTurn && (<div style={{ position: 'absolute', bottom: 4, right: 6, fontSize: 10, opacity: 0.8 }}>⏳</div>)}
-      {(u as any).ranged && (
-        <div style={{ position: 'absolute', bottom: 4, left: 6, fontSize: 10, opacity: 0.8 }}>
-          {ICON.bow} R∞
-        </div>
-      )}
-    </>
+    <CardArtworkWithFallback
+      card={fallbackUnitCard}
+      image={(u as any).image ?? (sourceCard as any)?.image}
+      alt={`${u.name} art`}
+      imageStyle={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', pointerEvents: 'none' }}
+    />
   )
 }
 
@@ -79087,7 +83982,19 @@ function baseStatsForUnit(u: Unit): { power?: number; def?: number } | null {
   return { power: basePower, def: baseDef };
 }
 
-function LookXOverlay({ game, onChange, mp, onIntent }: { game: Game; onChange: () => void; mp?: MpSession | null; onIntent?: (intent: MpIntent) => void }) {
+function LookXOverlay({
+  game,
+  onChange,
+  mp,
+  onIntent,
+  facePlayerTwo = false,
+}: {
+  game: Game;
+  onChange: () => void;
+  mp?: MpSession | null;
+  onIntent?: (intent: MpIntent) => void;
+  facePlayerTwo?: boolean;
+}) {
   const s = (game as any)._lookX as
     | { pid: PlayerId; which: 'atlas' | 'spells'; cards: Card[]; toTake: number; putRest: 'top' | 'bottom'; pickedIds: string[] }
     | undefined
@@ -79156,7 +84063,20 @@ function LookXOverlay({ game, onChange, mp, onIntent }: { game: Game; onChange: 
 
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.6)', display: 'grid', placeItems: 'center', zIndex: 1000 }}>
-      <div className="panel stack" style={{ maxWidth: 980, width: '92%', background: '#0b1116', border: '1px solid #2a3543', padding: 16, borderRadius: 12 }}>
+      <div
+        className="panel stack"
+        data-hotseat-facing={facePlayerTwo && s.pid === 2 ? 'player-two' : 'shared'}
+        style={{
+          maxWidth: 980,
+          width: '92%',
+          background: '#0b1116',
+          border: '1px solid #2a3543',
+          padding: 16,
+          borderRadius: 12,
+          transform: facePlayerTwo && s.pid === 2 ? 'rotate(180deg)' : undefined,
+          transformOrigin: 'center',
+        }}
+      >
         <div className="title">Look at top {s.cards.length} of {titleDeck}</div>
         <div className="rowwrap" style={{ gap: 12, flexWrap: 'wrap', alignItems: 'flex-start', justifyContent: 'center' }}>
           {displayCards.map((c, idx) => (
@@ -79203,10 +84123,35 @@ function LookXOverlay({ game, onChange, mp, onIntent }: { game: Game; onChange: 
   )
 }
 
-function MulliganOverlay({ game, onChange, mp, onIntent }: { game: Game; onChange: () => void; mp?: MpSession | null; onIntent?: (intent: MpIntent) => void }) {
+function MulliganOverlay({
+  game,
+  onChange,
+  mp,
+  onIntent,
+  hotSeatLayout,
+}: {
+  game: Game;
+  onChange: () => void;
+  mp?: MpSession | null;
+  onIntent?: (intent: MpIntent) => void;
+  hotSeatLayout?: HotSeatLayout;
+}) {
   const pending = (game as any)._pendingMulligan as PendingMulliganState | undefined;
+  const [revealedHotSeatPid, setRevealedHotSeatPid] = useState<PlayerId | null>(null);
   if (!pending) return null;
   const pid = pending.pid as PlayerId;
+  const localHotSeat = !mp && hotSeatLayout != null;
+  if (localHotSeat && revealedHotSeatPid !== pid) {
+    return (
+      <HotSeatCurtain
+        pid={pid}
+        layout={hotSeatLayout}
+        stage="mulligan"
+        onContinue={() => setRevealedHotSeatPid(pid)}
+      />
+    );
+  }
+  const facePlayerTwo = hotSeatLayout === 'opposite-sides' && pid === 2;
   const isMpJoin = !!(mp && mp.role === 'join' && onIntent)
   const isRemoteOpponentView = !!(mp && mp.localPid !== pid)
   const canControl = !mp || mp.localPid === pid
@@ -79291,6 +84236,7 @@ function MulliganOverlay({ game, onChange, mp, onIntent }: { game: Game; onChang
     >
       <div
         className="panel stack"
+        data-hotseat-facing={facePlayerTwo ? 'player-two' : 'shared'}
         style={{
           background: '#091018',
           border: '1px solid #243041',
@@ -79300,6 +84246,8 @@ function MulliganOverlay({ game, onChange, mp, onIntent }: { game: Game; onChang
           overflowY: 'auto',
           width: 'fit-content',
           maxWidth: 'min(94vw, 900px)',
+          transform: facePlayerTwo ? 'rotate(180deg)' : undefined,
+          transformOrigin: 'center',
         }}
       >
         <div className="title">Player {pid} — Opening Mulligan</div>
@@ -79397,7 +84345,7 @@ function MulliganOverlay({ game, onChange, mp, onIntent }: { game: Game; onChang
   );
 }
 
-function MulliganCardOption({
+export function MulliganCardOption({
   card,
   selected,
   onToggle,
@@ -79437,6 +84385,7 @@ function MulliganCardOption({
           bottom: 4,
           left: '50%',
           transform: 'translateX(-50%)',
+          zIndex: 3,
           minWidth: 84,
           opacity: 0.95,
           borderColor: selected ? '#7dd3fc' : undefined,
@@ -79489,7 +84438,7 @@ function LookXCardOption({
       onBlur={hb.onBlur}
     >
       <MiniCard c={card} scale={1.85} />
-      <div style={{ position: 'absolute', top: 4, left: 4, display: 'flex', gap: 4 }}>
+      <div style={{ position: 'absolute', top: 4, left: 4, zIndex: 3, display: 'flex', gap: 4 }}>
         <button className="btn" onClick={onMoveLeft} disabled={!canMoveLeft}>←</button>
         <button className="btn" onClick={onMoveRight} disabled={!canMoveRight}>→</button>
       </div>
@@ -79497,7 +84446,7 @@ function LookXCardOption({
         <button
           className="btn"
           onClick={onToggle}
-          style={{ position: 'absolute', bottom: 4, left: 4, opacity: 0.95, borderColor: selected ? '#7dd3fc' : undefined }}
+          style={{ position: 'absolute', bottom: 4, left: 4, zIndex: 3, opacity: 0.95, borderColor: selected ? '#7dd3fc' : undefined }}
         >
           {selected ? '✓ Take' : 'Take'}
         </button>
@@ -79625,7 +84574,7 @@ function _runOrbImmediateCopy(g: Game, pid: PlayerId, card: Extract<Card,{kind:'
         return;
       }
       (g as any)._pendingBoneSpear = { pid, ...pending };
-      const resolved = runSpell(g, pid, card, { kind: 'immediate' });
+      const resolved = await runSpell(g, pid, card, { kind: 'immediate' });
       if (!resolved) {
         delete (g as any)._pendingBoneSpear;
         g.log.unshift(`${card.name} fizzles — Orb copy has no effect.`);
@@ -79648,7 +84597,7 @@ function _runOrbImmediateCopy(g: Game, pid: PlayerId, card: Extract<Card,{kind:'
         return;
       }
       (g as any)._pendingHeatRayDir = dir;
-      const resolved = runSpell(g, pid, card, { kind: 'immediate' });
+      const resolved = await runSpell(g, pid, card, { kind: 'immediate' });
       if (!resolved) {
         delete (g as any)._pendingHeatRayDir;
         g.log.unshift(`${card.name} fizzles — Orb copy has no effect.`);
@@ -79661,13 +84610,17 @@ function _runOrbImmediateCopy(g: Game, pid: PlayerId, card: Extract<Card,{kind:'
     })();
     return;
   }
-  const resolved = runSpell(g, pid, card, { kind: 'immediate' })
-  if (!resolved) {
-    g.log.unshift(`${card.name} fizzles — Orb copy has no effect.`);
-    return;
-  }
-  applyHoundsAuraForAll(g);
-  g.log.unshift(`Orb of Ba’al Berith copies ${card.name}.`)
+  void (async () => {
+    const resolved = await runSpell(g, pid, card, { kind: 'immediate' });
+    if (!resolved) {
+      g.log.unshift(`${card.name} fizzles — Orb copy has no effect.`);
+      requestGameSync?.();
+      return;
+    }
+    applyHoundsAuraForAll(g);
+    g.log.unshift(`Orb of Ba’al Berith copies ${card.name}.`);
+    requestGameSync?.();
+  })();
 }
 
 function _armOrbPendingCopy(g: Game, pid: PlayerId, code: string, card: Extract<Card,{kind:'Spell'}>, region: Region) {
@@ -79708,12 +84661,20 @@ function _maybeTriggerOrbOnSpellCast(
 function unitCarriesArtifact(g: Game, u: Unit, name: string): Artifact | null {
   const id = (u as any).id as string | undefined
   if (!id) return null
-  return g.artifacts.find(a => a.carriedBy === id && a.name === name) ?? null
+  const carried = g.artifacts.find(a => a.carriedBy === id && a.name === name);
+  if (carried) return carried;
+  const infusionSource = infusionAutomatonSourceArtifact(g, u);
+  return infusionSource?.name === name ? infusionSource : null;
 }
 
 function artifactHasSubtype(art: Artifact, subtype: string): boolean {
   const subs = (art.subTypes ?? []).map(s => s.toLowerCase())
   return subs.includes(subtype.toLowerCase())
+}
+
+function artifactActsAsMonument(art: Pick<Artifact, 'name' | 'isMonument' | 'subTypes'>): boolean {
+  if (/^Nadir Seed$/i.test(art.name ?? '')) return false;
+  return !!art.isMonument || artifactHasSubtype(art as Artifact, 'Monument');
 }
 
 function cardHasSubtype(card: Card, subtype: string): boolean {
@@ -79723,6 +84684,11 @@ function cardHasSubtype(card: Card, subtype: string): boolean {
       ? ((card as any).subTypes as string).split(/[,/]/).map(s => s.trim())
       : [];
   return list.some(s => s.toLowerCase() === subtype.toLowerCase());
+}
+
+function artifactCardActsAsMonument(card: Extract<Card, { kind: 'ArtifactCard' }>): boolean {
+  if (/^Nadir Seed$/i.test(card.name ?? '')) return false;
+  return !!card.isMonument || cardHasSubtype(card, 'Monument');
 }
 
 function cardIsEvilForDenOfEvil(card: Card): boolean {
@@ -79927,9 +84893,8 @@ function applySirBorsAura(g: Game): void {
     for (const unit of cell.units) {
       if (unit.kind === 'Avatar') continue;
       if ((unit as any)._borsSuppressed) {
-        const base = ensureUnitArtifactBase(unit as Token);
-        (unit as any).stealth = base.stealth;
         delete (unit as any)._borsSuppressed;
+        refreshUnitArtifactPassives(g, unit);
       }
     }
   }
@@ -79947,8 +84912,7 @@ function applySirBorsAura(g: Game): void {
         for (const other of units) {
           if (other.player === token.player) continue;
           if (other.kind === 'Avatar') continue;
-          (other as any).stealth = false;
-          maybeEndInfiltrate(g, other);
+          suppressUnitStealth(g, other);
           (other as any)._borsSuppressed = true;
         }
       }
@@ -80703,7 +85667,7 @@ function artifactIsCarryable(art: Artifact): boolean {
   const isAutomaton =
     art.isAutomaton ||
     (Array.isArray(art.subTypes) && art.subTypes.some(s => typeof s === 'string' && /automaton/i.test(s)));
-  const isMonument = art.isMonument || artifactHasSubtype(art, 'Monument');
+  const isMonument = artifactActsAsMonument(art);
   return !isMonument && !isAutomaton;
 }
 
@@ -81150,6 +86114,9 @@ function createInfusionAutomaton(
   const binding: InfusionBinding = { artifactId: art.id, tokenId: token.id };
   (token as any)._infusionBinding = binding;
   (art as any)._infusionBinding = binding;
+  // The Automaton is only the artifact's battlefield form. It must not also resolve
+  // as a synthetic Unit card when destroyed; the source Artifact is the sole card.
+  delete (token as any)._srcCard;
   // Codex: units without carry capability must immediately drop carried objects.
   // Infusion automatons therefore do not self-carry their source artifact.
   (art as any)._infusionFactoryCarry = false;
@@ -81171,7 +86138,70 @@ function createInfusionAutomaton(
   return token;
 }
 
+function reconcileInfusionAutomatonIdentities(g: Game): boolean {
+  type Occurrence = { key: string; token: Token; x: number; y: number };
+  const byArtifact = new Map<string, Occurrence[]>();
+
+  for (let y = 0; y < g.board.length; y += 1) {
+    const row = g.board[y];
+    for (let x = 0; x < row.length; x += 1) {
+      const cell = row[x];
+      for (let index = 0; index < cell.units.length; index += 1) {
+        const unit = cell.units[index];
+        if (unit.kind === 'Avatar') continue;
+        const binding = (unit as any)._infusionBinding as InfusionBinding | undefined;
+        if (!binding) continue;
+        const list = byArtifact.get(binding.artifactId) ?? [];
+        list.push({ key: `${y}:${x}:${index}`, token: unit as Token, x, y });
+        byArtifact.set(binding.artifactId, list);
+      }
+    }
+  }
+
+  const retainedOccurrences = new Set<string>();
+  for (const [artifactId, occurrences] of byArtifact) {
+    const artifact = g.artifacts.find(entry => entry.id === artifactId);
+    const artifactBinding = (artifact as any)?._infusionBinding as InfusionBinding | undefined;
+    if (!artifact || !artifactBinding || artifactBinding.artifactId !== artifactId) continue;
+    const valid = occurrences.filter(({ token }) => {
+      const tokenBinding = (token as any)._infusionBinding as InfusionBinding | undefined;
+      return token.id === artifactBinding.tokenId
+        && tokenBinding?.artifactId === artifactId
+        && tokenBinding.tokenId === token.id;
+    });
+    const canonical = valid.find(({ token, x, y }) => token.x === x && token.y === y) ?? valid[0];
+    if (canonical) {
+      // Migrate in-progress games created before the source-card fix as well.
+      delete (canonical.token as any)._srcCard;
+      retainedOccurrences.add(canonical.key);
+    }
+  }
+
+  let changed = false;
+  for (let y = 0; y < g.board.length; y += 1) {
+    const row = g.board[y];
+    for (let x = 0; x < row.length; x += 1) {
+      const cell = row[x];
+      const next: Unit[] = [];
+      for (let index = 0; index < cell.units.length; index += 1) {
+        const unit = cell.units[index];
+        const binding = unit.kind === 'Avatar'
+          ? undefined
+          : ((unit as any)._infusionBinding as InfusionBinding | undefined);
+        if (!binding || retainedOccurrences.has(`${y}:${x}:${index}`)) {
+          next.push(unit);
+        } else {
+          changed = true;
+        }
+      }
+      if (next.length !== cell.units.length) cell.units = next;
+    }
+  }
+  return changed;
+}
+
 function syncInfusionFactoryAutomata(g: Game): boolean {
+  let changed = reconcileInfusionAutomatonIdentities(g);
   const factories: Array<{ x: number; y: number }> = [];
   forEachSite(g, (site, x, y) => {
     if (!/^Infusion Factory$/i.test(site.name ?? '')) return;
@@ -81179,7 +86209,7 @@ function syncInfusionFactoryAutomata(g: Game): boolean {
     factories.push({ x, y });
   });
   if (factories.length === 0) {
-    let released = false;
+    let released = changed;
     for (const art of g.artifacts) {
       const binding = (art as any)._infusionBinding as InfusionBinding | undefined;
       if (binding) {
@@ -81197,7 +86227,6 @@ function syncInfusionFactoryAutomata(g: Game): boolean {
   }
   const isAdjacentFactory = (x: number, y: number): boolean => factoryReach.has(`${x},${y}`);
 
-  let changed = false;
   for (const art of g.artifacts) {
     const binding = (art as any)._infusionBinding as InfusionBinding | undefined;
     if ((art as any)._grosseBinding) {
@@ -81208,6 +86237,21 @@ function syncInfusionFactoryAutomata(g: Game): boolean {
       continue;
     }
     if ((art as any)._hemogolemBinding) continue;
+    if (binding) {
+      const boardToken = findTokenOnBoard(g, binding.tokenId)?.token;
+      const carriedToken = boardToken ? null : findCarriedMinionById(g, binding.tokenId);
+      const tokenAnchor = carriedToken?.carrier ?? boardToken;
+      if (tokenAnchor) {
+        // The Artifact and its Automaton are one battlefield object. Keep the source
+        // coordinates attached to the live token so adjacency and release use its new tile.
+        art.x = tokenAnchor.x;
+        art.y = tokenAnchor.y;
+        art.region = ((tokenAnchor as any).region ?? 'surface') as Region;
+        for (const cell of g.board.flat()) {
+          cell.artifacts = cell.artifacts.filter(entry => entry.id !== art.id);
+        }
+      }
+    }
     const { x, y, region } = getArtifactCurrentPosition(g, art);
     const adjacent = region === 'surface' && Number.isFinite(x) && Number.isFinite(y) && isAdjacentFactory(x, y);
     if (art.carriedBy) {
@@ -81270,7 +86314,7 @@ function syncInfusionFactoryAutomata(g: Game): boolean {
     if (owner == null) continue;
     if (createInfusionAutomaton(g, art, owner, x, y, region)) changed = true;
   }
-  return changed;
+  return reconcileInfusionAutomatonIdentities(g) || changed;
 }
 
 function createHemogolemAutomaton(
@@ -81639,6 +86683,7 @@ function usePnakoticManuscript(g: Game, pid: PlayerId, unitId: string) {
 }
 
 async function pudgeButcherHook(g: Game, pudge: Token, dir: 'N' | 'S' | 'E' | 'W'): Promise<void> {
+  const pid = pudge.player as PlayerId;
   const region = (pudge as any).region ?? 'surface';
   let x = pudge.x;
   let y = pudge.y;
@@ -81657,6 +86702,15 @@ async function pudgeButcherHook(g: Game, pudge: Token, dir: 'N' | 'S' | 'E' | 'W
 
     let target = occupants[0];
     if (occupants.length > 1) {
+      if (isCpuPlayer(g, pid)) {
+        const picked = cpuChooseBestTargetOnTile(g, pid, pudge, occupants, {
+          amount: Math.max(0, strikeDamagePlus(g, pudge)),
+          forcedFight: true,
+        });
+        if (picked) {
+          target = picked;
+        }
+      } else {
       const sel = await uiSelectOne<number>({
         title: 'Pudge Butcher — Hook Target',
         message: formatTileText(g, `Choose a unit to snag (${dir}).`),
@@ -81673,6 +86727,7 @@ async function pudgeButcherHook(g: Game, pudge: Token, dir: 'N' | 'S' | 'E' | 'W
         return;
       }
       target = occupants[sel];
+      }
     }
 
     if ((target as any).size2x2) {
@@ -81691,7 +86746,7 @@ async function pudgeButcherHook(g: Game, pudge: Token, dir: 'N' | 'S' | 'E' | 'W
         style: 'hook',
         returnToSource: true,
         hit: true,
-        pid: pudge.player as PlayerId,
+        pid,
         cardName: 'Pudge Butcher',
         source: 'effect',
       });
@@ -81707,7 +86762,7 @@ async function pudgeButcherHook(g: Game, pudge: Token, dir: 'N' | 'S' | 'E' | 'W
       style: 'hook',
       returnToSource: true,
       hit: true,
-      pid: pudge.player as PlayerId,
+      pid,
       cardName: 'Pudge Butcher',
       source: 'effect',
     });
@@ -81715,12 +86770,14 @@ async function pudgeButcherHook(g: Game, pudge: Token, dir: 'N' | 'S' | 'E' | 'W
     g.log.unshift(`Pudge Butcher hooks ${target.name} to (${anchorX + 1}, ${anchorY + 1}).`);
     requestGameSync?.();
 
-    const wantFight = await uiConfirm({
-      title: 'Pudge Butcher',
-      message: formatTileText(g, `Fight ${target.name}?`),
-      confirmLabel: 'Fight',
-      cancelLabel: 'Spare',
-    });
+    const wantFight = isCpuPlayer(g, pid)
+      ? true
+      : await uiConfirm({
+          title: 'Pudge Butcher',
+          message: formatTileText(g, `Fight ${target.name}?`),
+          confirmLabel: 'Fight',
+          cancelLabel: 'Spare',
+        });
     if (wantFight) {
       const post = await maybeHandleWitherwingRescues(g, pudge, [target], cellOf(g, anchorX, anchorY));
       if (post.length > 0) fight(g, pudge, post, true);
@@ -81786,6 +86843,15 @@ async function meatHookPull(g: Game, bearer: Token, dir: 'N' | 'S' | 'E' | 'W'):
 
     let target = occupants[0];
     if (occupants.length > 1) {
+      if (isCpuPlayer(g, pid)) {
+        const picked = cpuChooseBestTargetOnTile(g, pid, bearer, occupants, {
+          amount: Math.max(0, strikeDamagePlus(g, bearer)),
+          forcedFight: true,
+        });
+        if (picked) {
+          target = picked;
+        }
+      } else {
       const sel = await uiSelectOne<number>({
         title: 'Meat Hook — Target',
         message: formatTileText(g, `Choose a unit to hook (${dir}).`),
@@ -81802,6 +86868,7 @@ async function meatHookPull(g: Game, bearer: Token, dir: 'N' | 'S' | 'E' | 'W'):
         return;
       }
       target = occupants[sel];
+      }
     }
 
     if ((target as any).size2x2) {
@@ -81883,12 +86950,24 @@ async function meatHookPull(g: Game, bearer: Token, dir: 'N' | 'S' | 'E' | 'W'):
 
 type ProjectileLoc = { x: number; y: number; region: Region };
 
-function projectileBlockedBySite(
+function projectileRegionExistsAt(g: Game, x: number, y: number, region: Region): boolean {
+  if (!inside(g, x, y)) return false;
+  const site = cellOf(g, x, y).site;
+  const standingSite = site && !site.rubble ? site : null;
+  if (region === 'void') return !standingSite;
+  if (!standingSite) return false;
+  if (region === 'underwater') return isSiteWater(g, standingSite, x, y);
+  if (region === 'underground') return !isSiteWater(g, standingSite, x, y);
+  return true;
+}
+
+export function projectileBlockedBySite(
   g: Game,
   from: ProjectileLoc,
   to: ProjectileLoc,
   sourcePid?: PlayerId,
-  sourceUnit?: Unit
+  sourceUnit?: Unit,
+  opts?: { silent?: boolean },
 ): boolean {
   if (!inside(g, to.x, to.y)) return false;
   const unitsAtTarget = unitArrayAtRegion(g, to.x, to.y, to.region);
@@ -81898,10 +86977,17 @@ function projectileBlockedBySite(
       const owner = (blocker as any).player as PlayerId | undefined;
       const shooterPid = sourcePid ?? ((sourceUnit as any)?.player as PlayerId | undefined);
       if (owner != null && shooterPid != null && owner !== shooterPid) {
-        g.log.unshift(`Sir Morien wards this tile — enemy projectile cannot enter (${to.x + 1}, ${to.y + 1}).`);
+        if (!opts?.silent) g.log.unshift(`Sir Morien wards this tile — enemy projectile cannot enter (${to.x + 1}, ${to.y + 1}).`);
         return true;
       }
     }
+  }
+  if (!projectileRegionExistsAt(g, to.x, to.y, to.region)) {
+    if (!opts?.silent) {
+      const regionLabel = to.region === 'surface' ? 'void' : `${to.region} boundary`;
+      g.log.unshift(`The projectile stops at the ${regionLabel} before (${to.x + 1}, ${to.y + 1}).`);
+    }
+    return true;
   }
   if (to.region !== 'surface') return false;
   const nextSite = cellOf(g, to.x, to.y).site;
@@ -81909,7 +86995,7 @@ function projectileBlockedBySite(
   let fromSite: Site | null = null;
   if (inside(g, from.x, from.y)) fromSite = cellOf(g, from.x, from.y).site;
   if (fromSite && fromSite === nextSite) return false;
-  g.log.unshift(`Impenetrable Copse deflects the projectile at (${to.x + 1}, ${to.y + 1}).`);
+  if (!opts?.silent) g.log.unshift(`Impenetrable Copse deflects the projectile at (${to.x + 1}, ${to.y + 1}).`);
   return true;
 }
 
@@ -81963,7 +87049,7 @@ async function shootCustomProjectile(
   dir: 'N'|'S'|'E'|'W',
   amount: number,
   label = 'Projectile',
-  opts?: DamageOpts & { projectileStyle?: ProjectileFxStyle }
+  opts?: DamageOpts & { projectileStyle?: ProjectileFxStyle; preferredTargetId?: string }
 ) {
   const fromX = from.x;
   const fromY = from.y;
@@ -81998,8 +87084,8 @@ async function shootCustomProjectile(
       .filter(u => !projectileSkipsUnit(g, u));
     if (targetables.length === 0) continue;
 
-    let target: Unit = targetables[0];
-    if (targetables.length > 1) {
+    let target: Unit = targetables.find(unit => (unit as any).id === opts?.preferredTargetId) ?? targetables[0];
+    if (targetables.length > 1 && !opts?.preferredTargetId) {
       const choice = await uiSelectOne<number>({
         title: label,
         message: formatTileText(g, `Choose a unit to hit (${dir}).`),
@@ -82027,7 +87113,8 @@ async function shootCustomProjectile(
       cardName: label,
       source: 'effect',
     });
-    const dmgOpts: DamageOpts = { ...(opts ?? {}), isRangedStrike: true };
+    const { projectileStyle: _projectileStyle, preferredTargetId: _preferredTargetId, ...damageOpts } = opts ?? {};
+    const dmgOpts: DamageOpts = { ...damageOpts, isRangedStrike: true };
     damageUnit(g, target, amount, dmgOpts);
     return;
   }
@@ -82136,6 +87223,12 @@ async function fireballProjectile(
 function canReachCellThisAction(g: Game, u: Unit, x: number, y: number, region: Region): boolean {
   const reach = neighborsFor(u, g);
   return reach.some(s => s.x === x && s.y === y && s.region === region);
+}
+
+export function stealthAttackPreventsDefense(
+  unit: Pick<Unit, 'kind'> & { stealth?: boolean },
+): boolean {
+  return unit.kind !== 'Avatar' && unit.stealth === true;
 }
 
 function canDefendAtBattleLocation(
@@ -82474,9 +87567,27 @@ async function resolveMoveAndAttack(
     battleFocus?: { x: number; y: number; region: Region };
   },
 ) {
-  let unit = g.board.flat().flatMap(c => c.units).find(u => u.id === unitId)
-  if (!unit) return
-  if (!canTapToPay(g, unit)) { g.log.unshift(`Cannot activate: ${unit.name} cannot tap this turn.`); return }
+  const lockKey = [
+    pid,
+    unitId,
+    to.x,
+    to.y,
+    to.region,
+    opts?.skipAttack ? 1 : 0,
+    opts?.quickAttack ? 1 : 0,
+    opts?.preferredTargetUnitId ?? '',
+  ].join(':');
+  let activeLocks = moveAndAttackLocks.get(g);
+  if (!activeLocks) {
+    activeLocks = new Set<string>();
+    moveAndAttackLocks.set(g, activeLocks);
+  }
+  if (activeLocks.has(lockKey)) return;
+  activeLocks.add(lockKey);
+  try {
+    let unit = g.board.flat().flatMap(c => c.units).find(u => u.id === unitId)
+    if (!unit) return
+    if (!canTapToPay(g, unit)) { g.log.unshift(`Cannot activate: ${unit.name} cannot tap this turn.`); return }
 
   const forceState = (g as any)._tvinnaxForce as { unitId?: string } | undefined;
   const forcingTvinnax = forceState?.unitId === unit.id;
@@ -82491,6 +87602,10 @@ async function resolveMoveAndAttack(
 
   const neigh = neighborsFor(unit, g)
   const prev = { x: (unit as any).x as number, y: (unit as any).y as number, region: (unit as any).region as Region }
+  // Preserve the Stealth state that began this Move and Attack activation.
+  // Later reveal timing must not create a defend or intercept window for the
+  // Stealth attack that the Codex says cannot be defended.
+  const stealthBlocksDefense = stealthAttackPreventsDefense(unit as Unit & { stealth?: boolean })
   const originSite =
     prev.region === 'surface' && inside(g, prev.x, prev.y)
       ? cellOf(g, prev.x, prev.y).site
@@ -82657,7 +87772,7 @@ async function resolveMoveAndAttack(
   let defenseResolved = false
   const cannotAttack = unit.kind !== 'Avatar' && (unit as any)._cannotAttack;
   const moverIsAirborne = !!(unit as any).airborne && (unit as any).region === 'surface'
-  const moverHasStealth = !!(unit as any).stealth
+  const moverHasStealth = stealthBlocksDefense
   const moverMadDash = (unit as any)._madDashTurn === g.turn
   const describeUnits = (list: Unit[]) =>
     list
@@ -82698,9 +87813,7 @@ async function resolveMoveAndAttack(
     if (attackerStealthRevealed) return;
     if (unit.kind === 'Avatar') return;
     const token = unit as Token;
-    if (!token.stealth) return;
-    token.stealth = false;
-    maybeEndInfiltrate(g, token);
+    if (!clearUnitStealthFromRealmInteraction(g, token)) return;
     attackerStealthRevealed = true;
     g.log.unshift(`${unit.name} reveals itself to attack.`);
   };
@@ -83229,7 +88342,10 @@ async function resolveMoveAndAttack(
           })
         : null;
     const declinedDefensePrompts = repeatedDefensePromptKey ? defenseDeclineStoreForTurn(g) : null;
-    if (dreadThicketReady && dreadThicketSite) {
+    if (stealthBlocksDefense) {
+      allowDefend = false;
+      g.log.unshift(`${unit.name}'s Stealth attack cannot be defended.`);
+    } else if (dreadThicketReady && dreadThicketSite) {
       (dreadThicketSite as any)._dreadThicketTurn = g.turnNumber;
       allowDefend = false;
       g.log.unshift('Dread Thicket shrouds the assault — defenders cannot be declared.');
@@ -83395,23 +88511,28 @@ async function resolveMoveAndAttack(
           let keepTargetInFight = true;
           if (defenderIsCpu && liveTarget?.kind === 'Avatar') {
             const avatarDefender = liveTarget as Avatar;
-            const attackerHp = estimateRemainingHp(unit);
-            const otherStrike = otherDefenders.reduce(
-              (sum, d) => sum + Math.max(0, strikeDamagePlus(g, d)),
-              0
-            );
-            const avatarStrike = Math.max(0, strikeDamagePlus(g, avatarDefender));
-            const otherHasLethal = otherDefenders.some(
-              (d) => Math.max(0, strikeDamagePlus(g, d)) > 0 && unitHasLethalAgainst(g, d, unit)
-            );
-            const avatarHasLethal =
-              avatarStrike > 0 && unitHasLethalAgainst(g, avatarDefender, unit);
-            const killsWithoutAvatar = otherHasLethal || otherStrike >= attackerHp;
-            const killsWithAvatar =
-              killsWithoutAvatar || avatarHasLethal || (otherStrike + avatarStrike) >= attackerHp;
-            const enemyAvatarLife = g.avatars[pid]?.life ?? 0;
-            keepTargetInFight =
-              !killsWithoutAvatar && killsWithAvatar && enemyAvatarLife > 10;
+            const defenderAvatarLife = g.avatars[defenderPid]?.life ?? avatarDefender.life ?? 0;
+            const defenderAvatarAtDeathsDoor = !!avatarDefender.deathsDoor || defenderAvatarLife <= 0;
+            if (defenderAvatarAtDeathsDoor) {
+              keepTargetInFight = false;
+            } else {
+              const attackerHp = estimateRemainingHp(unit);
+              const otherStrike = otherDefenders.reduce(
+                (sum, d) => sum + Math.max(0, strikeDamagePlus(g, d)),
+                0
+              );
+              const avatarStrike = Math.max(0, strikeDamagePlus(g, avatarDefender));
+              const otherHasLethal = otherDefenders.some(
+                (d) => Math.max(0, strikeDamagePlus(g, d)) > 0 && unitHasLethalAgainst(g, d, unit)
+              );
+              const avatarHasLethal =
+                avatarStrike > 0 && unitHasLethalAgainst(g, avatarDefender, unit);
+              const killsWithoutAvatar = otherHasLethal || otherStrike >= attackerHp;
+              const killsWithAvatar =
+                killsWithoutAvatar || avatarHasLethal || (otherStrike + avatarStrike) >= attackerHp;
+              keepTargetInFight =
+                !killsWithoutAvatar && killsWithAvatar && defenderAvatarLife > 10;
+            }
           } else if (!defenderIsCpu) {
             const withdraw = await uiConfirmForPid(defenderPid, {
               title: 'Defender Option',
@@ -83423,13 +88544,14 @@ async function resolveMoveAndAttack(
           }
           if (keepTargetInFight) {
             defenders = [liveTarget!, ...otherDefenders];
+            g.log.unshift(
+              originalTargetCombatDecisionMessage(liveTarget!.name, true, otherDefenders),
+            );
           } else {
             defenders = otherDefenders;
             targetWithdrew = true;
             g.log.unshift(
-              liveTarget!.kind === 'Avatar'
-                ? `${liveTarget!.name} stays out of the defense.`
-                : `${liveTarget!.name} withdraws from the fight.`
+              originalTargetCombatDecisionMessage(liveTarget!.name, false, otherDefenders),
             );
           }
         } else if (!targetWithdrew && targetStillHere && !defenders.some(u => u.id === targetId)) {
@@ -83634,7 +88756,13 @@ async function resolveMoveAndAttack(
       realmEaterDevourSite(g, unit, to.x, to.y);
     }
   }
-  requestGameSync?.()
+    requestGameSync?.()
+  } finally {
+    activeLocks.delete(lockKey);
+    if (activeLocks.size === 0) {
+      moveAndAttackLocks.delete(g);
+    }
+  }
 }
 
 async function shootProjectile(
@@ -83671,6 +88799,7 @@ async function shootProjectile(
     shooter.tapped = true;
     if (shooter.kind !== 'Avatar') (shooter as Token).interactedThisTurn = true;
   }
+  clearUnitStealthFromRealmInteraction(g, shooter);
 
   let x = (shooter as any).x;
   let y = (shooter as any).y;
@@ -83705,18 +88834,27 @@ async function shootProjectile(
 
     let target: Unit = targetables[0];
     if (targetables.length > 1) {
-      const choice = await uiSelectOne<number>({
-        title: `${(shooter as any).name} — Projectile`,
-        message: formatTileText(g, `Choose a unit to hit (${dir}).`),
-        options: targetables.map((u, i) => ({
-          label: formatTileText(g, `${u.name} (P${u.player}) @ (${(u as any).x + 1}, ${(u as any).y + 1})`),
-          value: i,
-        })),
-        allowCancel: true,
-        cancelLabel: 'Default target',
-      });
-      if (choice != null && choice >= 0 && choice < targetables.length) {
-        target = targetables[choice];
+      if (isCpuPlayer(g, pid)) {
+        const picked = cpuChooseBestTargetOnTile(g, pid, shooter, targetables, {
+          amount: Math.max(0, opts?.damageOverride ?? strikeDamagePlus(g, shooter)),
+        });
+        if (picked) {
+          target = picked;
+        }
+      } else {
+        const choice = await uiSelectOne<number>({
+          title: `${(shooter as any).name} — Projectile`,
+          message: formatTileText(g, `Choose a unit to hit (${dir}).`),
+          options: targetables.map((u, i) => ({
+            label: formatTileText(g, `${u.name} (P${u.player}) @ (${(u as any).x + 1}, ${(u as any).y + 1})`),
+            value: i,
+          })),
+          allowCancel: true,
+          cancelLabel: 'Default target',
+        });
+        if (choice != null && choice >= 0 && choice < targetables.length) {
+          target = targetables[choice];
+        }
       }
     }
 
@@ -83882,6 +89020,7 @@ function isSiteWater(g: Game, site: Site | null | undefined, x: number, y: numbe
   if (!worldFlooded && siteUnderDrought(g, x, y)) return false;
   if (worldFlooded) return true;
   if (site.isWater) return true;
+  if (normalizeElementList(site.elements).includes('Water')) return true;
   if (siteUnderFlood(g, x, y)) return true;
   return false;
 }
@@ -83954,9 +89093,13 @@ function processDevilsEggAtEndOfTurn(g: Game) {
     for (let x = 0; x < g.width; x++) {
       const s = cellOf(g, x, y).site;
       if (!s) continue;
-      if (s.name === "Devil's Egg" && s.controller != null) {
-        lifeLossAvatarFromSiege(g, s, 1, s.controller ?? undefined);
-        g.log.unshift(`Devil's Egg at (${x + 1}, ${y + 1}) siphons 1 life from Player ${s.controller}.`);
+      if (s.name === "Devil's Egg") {
+        const controller = (s.controller ?? (s as any)._ownerPid ?? null) as PlayerId | null;
+        if (controller == null) continue;
+        const av = g.avatars[controller];
+        if (!av) continue;
+        applyAvatarLifeLoss(g, av, 1);
+        g.log.unshift(`Devil's Egg at (${x + 1}, ${y + 1}) siphons 1 life from Player ${controller}.`);
       }
     }
   }
@@ -84105,7 +89248,7 @@ function processNadirSeedAtEndOfTurn(g: Game, pid: PlayerId) {
     if (unspent <= 0) continue;
     const av = g.avatars[pid];
     if (!av) continue;
-    applyAvatarDamage(g, av, unspent, { isDamage: true, sourceElement: 'Curse' });
+    applyAvatarLifeLoss(g, av, unspent);
     g.log.unshift(`Nadir Seed drains ${unspent} life from ${av.name}'s unspent mana.`);
   }
 }
@@ -84124,7 +89267,7 @@ function processDefilerSpireAtEndOfTurn(g: Game, pid: PlayerId) {
         if (owner !== pid) continue;
         const av = g.avatars[owner];
         if (av) {
-          applyAvatarDamage(g, av, 1, { sourceElement: 'Curse' });
+          applyAvatarLifeLoss(g, av, 1);
           g.log.unshift(`Defiler Spire bleeds Player ${owner} for 1 life.`);
         }
       }
@@ -84250,6 +89393,38 @@ function processWarpSpasmAtEndOfTurn(g: Game, pid: PlayerId): void {
   }
 }
 
+type ThunderstormDirection = 'N' | 'NE' | 'E' | 'SE' | 'S' | 'SW' | 'W' | 'NW';
+
+const THUNDERSTORM_DIRECTION_DELTAS: Record<ThunderstormDirection, readonly [number, number]> = {
+  N: [0, -1],
+  NE: [1, -1],
+  E: [1, 0],
+  SE: [1, 1],
+  S: [0, 1],
+  SW: [-1, 1],
+  W: [-1, 0],
+  NW: [-1, -1],
+};
+
+export function moveThunderstormToNextIntersection(
+  g: Game,
+  auraId: string,
+  direction: ThunderstormDirection,
+): { moved: boolean; anchor?: { x: number; y: number } } {
+  const aura = g.auras.find((entry) => entry.id === auraId && /^Thunderstorm$/i.test(entry.name ?? ''));
+  if (!aura) return { moved: false };
+  const [dx, dy] = THUNDERSTORM_DIRECTION_DELTAS[direction];
+  const anchor = { x: aura.anchor.x + dx, y: aura.anchor.y + dy };
+  const intersectionFitsRealm =
+    anchor.x >= 0 &&
+    anchor.y >= 0 &&
+    anchor.x + 1 < g.width &&
+    anchor.y + 1 < g.height;
+  if (!intersectionFitsRealm) return { moved: false };
+  aura.anchor = anchor;
+  return { moved: true, anchor };
+}
+
 function processThunderstormsAtEndOfTurn(g: Game, pid: PlayerId) {
   const storms = g.auras.filter(a => a.name === 'Thunderstorm' && a.player === pid);
   if (storms.length === 0) return;
@@ -84280,56 +89455,57 @@ function processThunderstormsAtEndOfTurn(g: Game, pid: PlayerId) {
       g.log.unshift('Thunderstorm rumbles — no unit to strike in its area.');
     }
 
-    void (async () => {
-      const dir = await uiSelectOne<string>({
+    a._stormRemaining -= 1;
+    const dissipatesAfterStrike = a._stormRemaining <= 0;
+
+    if (!dissipatesAfterStrike) void (async () => {
+      const options: Array<{ label: string; value: ThunderstormDirection | 'STAY' }> = [
+        { label: 'Stay put', value: 'STAY' },
+        { label: 'North', value: 'N' },
+        { label: 'North-East', value: 'NE' },
+        { label: 'East', value: 'E' },
+        { label: 'South-East', value: 'SE' },
+        { label: 'South', value: 'S' },
+        { label: 'South-West', value: 'SW' },
+        { label: 'West', value: 'W' },
+        { label: 'North-West', value: 'NW' },
+      ];
+      const dir = isCpuPlayer(g, pid)
+        ? options[Math.max(0, pickRandomIndex(g, options.length, {
+            context: 'Thunderstorm movement',
+            labels: options.map((option) => option.label),
+            controllerPid: pid,
+          }))]?.value ?? 'STAY'
+        : await uiSelectOneForPid<ThunderstormDirection | 'STAY'>(pid, {
         title: 'Thunderstorm',
-        message: 'Move the Thunderstorm 1 step?',
-        options: [
-          { label: 'Stay put', value: 'STAY' },
-          { label: 'North', value: 'N' },
-          { label: 'North-East', value: 'NE' },
-          { label: 'East', value: 'E' },
-          { label: 'South-East', value: 'SE' },
-          { label: 'South', value: 'S' },
-          { label: 'South-West', value: 'SW' },
-          { label: 'West', value: 'W' },
-          { label: 'North-West', value: 'NW' },
-        ],
+        message: 'Move Thunderstorm to the next site intersection?',
+        options,
         allowCancel: true,
         cancelLabel: 'Cancel',
       });
 
+      const live = getLatestGameState?.() ?? g;
+      const liveAura = live.auras.find((entry) => entry.id === a.id && /^Thunderstorm$/i.test(entry.name ?? ''));
+      if (!liveAura) return;
+
       if (dir == null || dir === 'STAY') {
-        g.log.unshift('Thunderstorm crackles in place.');
+        live.log.unshift('Thunderstorm crackles in place.');
         requestGameSync?.();
         return;
       }
 
-      const dirMap: Record<string, [number, number]> = {
-        'N':  [ 0,-1], 'NE': [ 1,-1], 'E':  [ 1, 0], 'SE': [ 1, 1],
-        'S':  [ 0, 1], 'SW': [-1, 1], 'W':  [-1, 0], 'NW': [-1,-1],
-      };
-      const delta = dirMap[dir];
-      if (!delta) {
-        g.log.unshift('Thunderstorm move ignored (invalid direction).');
-        requestGameSync?.();
-        return;
-      }
-
-      const [dx, dy] = delta;
-      const to = { x: a.anchor.x + dx, y: a.anchor.y + dy };
-      const inBounds = (to.x >= 0 && to.y >= 0 && to.x + 1 < g.width && to.y + 1 < g.height);
-      if (inBounds) {
-        a.anchor = to;
-        g.log.unshift(`Thunderstorm drifts ${dir} to anchor (${to.x + 1}, ${to.y + 1}).`);
+      const result = moveThunderstormToNextIntersection(live, liveAura.id, dir);
+      if (result.moved && result.anchor) {
+        live.log.unshift(
+          `Thunderstorm drifts ${dir} to the next site intersection at (${result.anchor.x + 1}, ${result.anchor.y + 1}).`,
+        );
       } else {
-        g.log.unshift('Thunderstorm cannot move outside the realm and remains in place.');
+        live.log.unshift('Thunderstorm cannot move beyond the realm edge and remains in place.');
       }
       requestGameSync?.();
     })();
 
-    a._stormRemaining -= 1;
-    if (a._stormRemaining <= 0) {
+    if (dissipatesAfterStrike) {
       const idx = g.auras.indexOf(a);
       if (idx >= 0) {
         g.auras.splice(idx, 1);
@@ -84341,7 +89517,22 @@ function processThunderstormsAtEndOfTurn(g: Game, pid: PlayerId) {
   applyHoundsAuraForAll(g);
 }
 
-function processFallingStarAtEndOfTurn(g: Game, pid: PlayerId): void {
+function processFallingStarAtEndOfTurn(g: Game, pid: PlayerId): boolean {
+  const resolutionKey = `${pid}:${g.turnNumber}`;
+  const anyGame = g as any;
+  if (anyGame._fallingStarEndTurnResolved === resolutionKey) return false;
+  if (anyGame._fallingStarEndTurnPending === resolutionKey) return true;
+  let pendingLandings = 0;
+  let launched = false;
+  const finishLanding = () => {
+    pendingLandings -= 1;
+    if (pendingLandings > 0) return;
+    const latest = getLatestGameState?.() ?? g;
+    (latest as any)._fallingStarEndTurnResolved = resolutionKey;
+    delete (latest as any)._fallingStarEndTurnPending;
+    endTurn(latest);
+    requestGameSync?.();
+  };
   for (let i = g.auras.length - 1; i >= 0; i--) {
     const aura = g.auras[i];
     if (!/^Falling Star$/i.test(aura.name ?? '')) continue;
@@ -84356,29 +89547,35 @@ function processFallingStarAtEndOfTurn(g: Game, pid: PlayerId): void {
     g.auras.splice(i, 1);
     releaseAuraSourceCard(g, aura);
     g.log.unshift('Falling Star begins its descent.');
+    pendingLandings += 1;
+    launched = true;
+    anyGame._fallingStarEndTurnPending = resolutionKey;
 
     const anchor = { x: aura.anchor.x, y: aura.anchor.y };
     void (async () => {
-      const tiles = tilesOfAura2x2(g, anchor);
+      await Promise.resolve();
+      try {
+      let state = getLatestGameState?.() ?? g;
+      const tiles = tilesOfAura2x2(state, anchor);
       const siteTiles = tiles.filter(t => {
-        const site = cellOf(g, t.x, t.y).site;
+        const site = cellOf(state, t.x, t.y).site;
         return site && !site.rubble;
       });
       if (siteTiles.length === 0) {
-        g.log.unshift('Falling Star finds no affected sites to land upon.');
+        state.log.unshift('Falling Star finds no affected sites to land upon.');
         requestGameSync?.();
         return;
       }
 
-      const hand = g.handSpells[pid].filter(c => c.kind === 'Unit') as Extract<Card, { kind: 'Unit' }>[];
+      const hand = state.handSpells[pid].filter(c => c.kind === 'Unit') as Extract<Card, { kind: 'Unit' }>[];
       if (hand.length === 0) {
-        g.log.unshift('Falling Star falls, but you have no minions to summon.');
+        state.log.unshift('Falling Star falls, but you have no minions to summon.');
         requestGameSync?.();
         return;
       }
 
       let wants = true;
-      if (!isCpuPlayer(g, pid)) {
+      if (!isCpuPlayer(state, pid)) {
         wants = await uiConfirmForPid(pid, {
           title: 'Falling Star',
           message: 'Summon a minion from your hand onto an affected site?',
@@ -84387,41 +89584,55 @@ function processFallingStarAtEndOfTurn(g: Game, pid: PlayerId): void {
         });
       }
       if (!wants) {
-        g.log.unshift('Falling Star fades without a landing.');
+        state = getLatestGameState?.() ?? state;
+        state.log.unshift('Falling Star fades without a landing.');
         requestGameSync?.();
         return;
       }
 
       let chosen = hand[0];
-      if (hand.length > 1) {
-        if (isCpuPlayer(g, pid)) {
+      if (isCpuPlayer(state, pid)) {
+        if (hand.length > 1) {
           chosen = hand.reduce((best, cur) => {
             const bestPower = best.power ?? best.atk ?? 0;
             const curPower = cur.power ?? cur.atk ?? 0;
             return curPower > bestPower ? cur : best;
           }, hand[0]);
-        } else {
-          const idx = await uiSelectOne<number>({
-            title: 'Falling Star',
-            message: 'Choose a minion to summon.',
-            options: hand.map((card, index) => ({
-              label: `${card.name} (cost ${card.cost ?? 0})`,
-              value: index,
-            })),
-            allowCancel: true,
-            cancelLabel: 'Cancel',
-          });
-          if (idx == null || idx < 0 || idx >= hand.length) {
-            g.log.unshift('Falling Star summoning cancelled.');
-            requestGameSync?.();
-            return;
-          }
-          chosen = hand[idx];
         }
+      } else {
+        const idx = await uiSelectOneForPid<number>(pid, {
+          title: 'Falling Star',
+          message: 'Choose a minion to summon for free. Falling Star ignores its mana cost and threshold.',
+          options: hand.map((card, index) => ({
+            label: `${card.name} (cost ${card.cost ?? 0}; summoned free)`,
+            value: index,
+          })),
+          allowCancel: true,
+          cancelLabel: 'Cancel',
+        });
+        if (idx == null || idx < 0 || idx >= hand.length) {
+          state = getLatestGameState?.() ?? state;
+          state.log.unshift('Falling Star summoning cancelled.');
+          requestGameSync?.();
+          return;
+        }
+        chosen = hand[idx];
+      }
+
+      state = getLatestGameState?.() ?? state;
+      const liveChosen = state.handSpells[pid].find(card => card.id === chosen.id && card.kind === 'Unit') as Extract<Card, { kind: 'Unit' }> | undefined;
+      if (!liveChosen) {
+        state.log.unshift('Falling Star summon failed - the chosen minion is no longer in hand.');
+        requestGameSync?.();
+        return;
       }
 
       let landingOptions: Array<{ x: number; y: number }> = [];
-      if (chosen.size2x2) {
+      const liveSiteTiles = tilesOfAura2x2(state, anchor).filter(t => {
+        const site = cellOf(state, t.x, t.y).site;
+        return site && !site.rubble;
+      });
+      if (liveChosen.size2x2) {
         const required = [
           { x: anchor.x, y: anchor.y },
           { x: anchor.x + 1, y: anchor.y },
@@ -84429,34 +89640,34 @@ function processFallingStarAtEndOfTurn(g: Game, pid: PlayerId): void {
           { x: anchor.x + 1, y: anchor.y + 1 },
         ];
         const allSites = required.every(pos => {
-          const site = cellOf(g, pos.x, pos.y).site;
+          const site = cellOf(state, pos.x, pos.y).site;
           return site && !site.rubble;
         });
         const empty =
-          allowsOccupiedSize2x2Summon(chosen) ||
-          required.every(pos => unitArrayAtRegion(g, pos.x, pos.y, 'surface').length === 0);
+          allowsOccupiedSize2x2Summon(liveChosen) ||
+          required.every(pos => unitArrayAtRegion(state, pos.x, pos.y, 'surface').length === 0);
         if (allSites && empty) landingOptions = [{ x: anchor.x, y: anchor.y }];
       } else {
-        landingOptions = siteTiles.map(t => ({ x: t.x, y: t.y }));
+        landingOptions = liveSiteTiles.map(t => ({ x: t.x, y: t.y }));
       }
 
       if (landingOptions.length === 0) {
-        g.log.unshift('Falling Star cannot find a safe landing spot for that minion.');
+        state.log.unshift('Falling Star cannot find a safe landing spot for that minion.');
         requestGameSync?.();
         return;
       }
 
       let landing = landingOptions[0];
       if (landingOptions.length > 1) {
-        if (isCpuPlayer(g, pid)) {
-          const idx = pickRandomIndex(g, landingOptions.length, {
+        if (isCpuPlayer(state, pid)) {
+          const idx = pickRandomIndex(state, landingOptions.length, {
             context: 'Falling Star landing',
             controllerPid: pid,
             labels: landingOptions.map(t => `(${t.x + 1}, ${t.y + 1})`),
           });
           landing = landingOptions[Math.max(0, Math.min(landingOptions.length - 1, idx))];
         } else {
-          const idx = await uiSelectOne<number>({
+          const idx = await uiSelectOneForPid<number>(pid, {
             title: 'Falling Star',
             message: 'Choose an affected site to land on.',
             options: landingOptions.map((t, index) => ({
@@ -84467,7 +89678,8 @@ function processFallingStarAtEndOfTurn(g: Game, pid: PlayerId): void {
             cancelLabel: 'Cancel',
           });
           if (idx == null || idx < 0 || idx >= landingOptions.length) {
-            g.log.unshift('Falling Star landing cancelled.');
+            state = getLatestGameState?.() ?? state;
+            state.log.unshift('Falling Star landing cancelled.');
             requestGameSync?.();
             return;
           }
@@ -84475,46 +89687,55 @@ function processFallingStarAtEndOfTurn(g: Game, pid: PlayerId): void {
         }
       }
 
-      const handIdx = g.handSpells[pid].findIndex(c => c.id === chosen.id);
+      state = getLatestGameState?.() ?? state;
+      const handIdx = state.handSpells[pid].findIndex(c => c.id === liveChosen.id);
       if (handIdx < 0) {
-        g.log.unshift('Falling Star summon failed - card missing from hand.');
+        state.log.unshift('Falling Star summon failed - card missing from hand.');
         requestGameSync?.();
         return;
       }
-      const [removed] = g.handSpells[pid].splice(handIdx, 1) as Extract<Card, { kind: 'Unit' }>[];
-      const summoned = summonUnitCardAt(g, pid, removed, landing.x, landing.y, 'surface', {
+      const [removed] = state.handSpells[pid].splice(handIdx, 1) as Extract<Card, { kind: 'Unit' }>[];
+      const summoned = summonUnitCardAt(state, pid, removed, landing.x, landing.y, 'surface', {
         bypassPlacement: true,
         summonSource: 'hand',
       });
       if (!summoned) {
-        g.handSpells[pid].push(removed);
-        g.log.unshift('Falling Star failed to summon the chosen minion.');
+        state.handSpells[pid].push(removed);
+        state.log.unshift('Falling Star failed to summon the chosen minion.');
         requestGameSync?.();
         return;
       }
-      g.log.unshift(`${summoned.name} crashes down as the Falling Star strikes.`);
+      state.log.unshift(`${summoned.name} crashes down as the Falling Star strikes.`);
 
-      const others = unitArrayAtRegion(g, landing.x, landing.y, 'surface')
+      const others = unitArrayAtRegion(state, landing.x, landing.y, 'surface')
         .filter(u => (u as any).id !== summoned.id);
       if (others.length > 0) {
-        const dmg = strikeDamagePlus(g, summoned);
+        const dmg = strikeDamagePlus(state, summoned);
         let hits = 0;
         for (const target of others) {
           if (dmg <= 0) continue;
-          const amount = unitHasLethalAgainst(g, summoned, target)
-            ? Math.max(dmg, unitThresholdHPPlus(g, target))
+          const amount = unitHasLethalAgainst(state, summoned, target)
+            ? Math.max(dmg, unitThresholdHPPlus(state, target))
             : dmg;
-          damageUnit(g, target, amount, { isDamage: true, sourceUnit: summoned });
+          damageUnit(state, target, amount, { isDamage: true, sourceUnit: summoned });
           hits += 1;
         }
         if (hits > 0) {
-          g.log.unshift(`Falling Star impact: ${summoned.name} strikes ${hits} unit(s).`);
+          state.log.unshift(`Falling Star impact: ${summoned.name} strikes ${hits} unit(s).`);
         }
       }
-      applyHoundsAuraForAll(g);
+      applyHoundsAuraForAll(state);
       requestGameSync?.();
+      } catch (error) {
+        const latest = getLatestGameState?.() ?? g;
+        latest.log.unshift('Falling Star could not finish resolving.');
+        console.error('Falling Star resolution failed', error);
+      } finally {
+        finishLanding();
+      }
     })();
   }
+  return launched;
 }
 
 function processBetrayalReturns(g: Game, pid: PlayerId): void {
@@ -84564,8 +89785,9 @@ function processAinoAtEndOfTurn(g: Game, pid: PlayerId): void {
       }
       moveUnitTo(g, unit, ux!, destY, region, { sourcePlayer: pid, bypassAnchor: true, ignoreGnome: true });
       if (canGainStealth(unit)) {
-        (unit as Token).stealth = true;
-        g.log.unshift('Aino slips between realms and gains Stealth.');
+        if (grantUnitStealth(g, unit)) {
+          g.log.unshift('Aino slips between realms and gains Stealth.');
+        }
       } else {
         g.log.unshift('Aino crosses the realm but cannot gain Stealth.');
       }
@@ -84677,13 +89899,16 @@ function pickUpArtifacts(g: Game, pid: PlayerId, unitId: string) {
   if (count > 0) g.log.unshift(`${u.name} picks up ${count} artifact(s).`)
   if (stolen > 0) g.log.unshift(`${u.name} snatches ${stolen} carried artifact(s) worth (1) or less.`)
   if (count > 0 || stolen > 0) {
+    if (u.kind !== 'Avatar') (u as Token).interactedThisTurn = true;
+    refreshUnitArtifactPassives(g, u)
+    clearUnitStealthFromRealmInteraction(g, u);
     refreshManaForAll(g);
   }
 
   if (count === 0 && stolen === 0) {
     g.log.unshift(`${u.name} finds nothing to pick up.`);
   }
-  refreshUnitArtifactPassives(g, u)
+  if (count === 0 && stolen === 0) refreshUnitArtifactPassives(g, u)
 }
 async function dropArtifacts(g: Game, pid: PlayerId, unitId: string) {
   const u = g.board.flat().flatMap(c => c.units).find(v => v.id === unitId)
@@ -84780,6 +90005,7 @@ async function dropArtifacts(g: Game, pid: PlayerId, unitId: string) {
     ;(u as any)._dropUsedTurn = g.turnNumber;
     ;(u as any).interactedThisTurn = true;
     refreshUnitArtifactPassives(g, u)
+    clearUnitStealthFromRealmInteraction(g, u);
     refreshManaForAll(g);
   } else {
     g.log.unshift('No artifacts dropped.');
@@ -85022,7 +90248,8 @@ function CardBrowserItem({
   disableHover?: boolean
 }) {
   const hb = disableHover ? null : useHoverBindingsForCard({ src: (card as any).image, name: card.name, cardKind: card.kind, baseWidth: 216, zoom: 1.5 })
-  const canAdd = !readOnly && (!!onAdd || (addActions && addActions.length > 0));
+  const bannedRule = bannedDeckCardRule(card);
+  const canAdd = !readOnly && !bannedRule && (!!onAdd || (addActions && addActions.length > 0));
   const defaultAddLabel = card.kind === 'Avatar'
     ? 'Add to Collection'
     : `Add to ${card.kind === 'Site' ? 'Atlas' : 'Spellbook'}`;
@@ -85038,8 +90265,52 @@ function CardBrowserItem({
       onFocus={hb?.onFocus}
       onBlur={hb?.onBlur}
     >
-      <MiniCard c={card} scale={thumbScale} showNameOverlay />
-      {canAdd && (
+      <div style={{ position: 'relative' }} title={bannedRule?.reason ?? undefined}>
+        <MiniCard
+          c={card}
+          scale={thumbScale}
+          showNameOverlay
+          style={bannedRule ? { filter: 'grayscale(0.12) saturate(0.72) brightness(0.72)' } : undefined}
+        />
+        {bannedRule ? (
+          <>
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                borderRadius: 6,
+                background: 'linear-gradient(180deg, rgba(125, 12, 12, 0.16) 0%, rgba(92, 8, 8, 0.62) 100%)',
+                border: '1px solid rgba(248, 113, 113, 0.85)',
+                boxShadow: 'inset 0 0 14px rgba(127, 29, 29, 0.55)',
+                pointerEvents: 'none',
+              }}
+            />
+            <div
+              style={{
+                position: 'absolute',
+                top: 6,
+                right: 6,
+                padding: '2px 8px',
+                borderRadius: 999,
+                background: 'rgba(127, 29, 29, 0.92)',
+                color: '#fee2e2',
+                fontSize: 10,
+                fontWeight: 800,
+                letterSpacing: 0.7,
+                textTransform: 'uppercase',
+                pointerEvents: 'none',
+              }}
+            >
+              {bannedRule.label}
+            </div>
+          </>
+        ) : null}
+      </div>
+      {bannedRule ? (
+        <button className="btn" disabled title={bannedRule.reason}>
+          {bannedRule.label}
+        </button>
+      ) : canAdd ? (
         addActions && addActions.length > 0 ? (
           <div className="rowwrap" style={{ gap: 4, justifyContent: 'center' }}>
             {addActions.map((action) => (
@@ -85058,7 +90329,7 @@ function CardBrowserItem({
             {addLabel ?? defaultAddLabel}
           </button>
         )
-      )}
+      ) : null}
     </div>
   )
 }
@@ -85082,8 +90353,8 @@ function BinderPocket({
     zoom: 2.2,
     context: 'default',
   });
-  const cardImageSrcs = useMemo(() => buildAssetFallbacks((card as any)?.image), [((card as any)?.image as string | undefined)]);
-  const canAdd = Boolean(card && onAdd);
+  const bannedRule = bannedDeckCardRule(card ?? null);
+  const canAdd = Boolean(card && onAdd && !bannedRule);
   const swipeRef = useRef<{ x: number; y: number; active: boolean; swiped: boolean }>({ x: 0, y: 0, active: false, swiped: false });
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!canAdd) return;
@@ -85170,30 +90441,52 @@ function BinderPocket({
         }}
       >
         {card ? (
-          cardImageSrcs.length > 0 ? (
-            <img
-              src={cardImageSrcs[0]}
-              data-fallbacks={cardImageSrcs.slice(1).join('|')}
-              alt={card.name}
-              onError={advanceImageFallback}
-              style={{
-                width: '100%',
-                height: '100%',
-                objectFit: 'contain',
-                borderRadius: 10,
-                boxShadow: '0 6px 16px rgba(0,0,0,0.35)',
-              }}
-              draggable={false}
+          <div style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden', borderRadius: 10 }}>
+            <CardArtworkWithFallback
+              card={card}
+              image={(card as any).image}
+              alt={`${card.name} art`}
+              imageStyle={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain' }}
             />
-          ) : (
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '100%', height: '100%' }}>
-              <MiniCard c={card} scale={2.6} />
-            </div>
-          )
+          </div>
         ) : (
           <div style={{ fontSize: 12, color: '#6b7280' }}>Empty pocket</div>
         )}
       </div>
+      {bannedRule ? (
+        <>
+          <div
+            style={{
+              position: 'absolute',
+              inset: 8,
+              borderRadius: 10,
+              background: 'linear-gradient(180deg, rgba(127, 29, 29, 0.2) 0%, rgba(69, 10, 10, 0.68) 100%)',
+              border: '1px solid rgba(248, 113, 113, 0.9)',
+              boxShadow: 'inset 0 0 16px rgba(127, 29, 29, 0.45)',
+              pointerEvents: 'none',
+            }}
+          />
+          <div
+            style={{
+              position: 'absolute',
+              top: 12,
+              right: 12,
+              padding: '3px 9px',
+              borderRadius: 999,
+              background: 'rgba(127, 29, 29, 0.94)',
+              color: '#fee2e2',
+              fontSize: 10,
+              fontWeight: 800,
+              letterSpacing: 0.8,
+              textTransform: 'uppercase',
+              pointerEvents: 'none',
+            }}
+            title={bannedRule.reason}
+          >
+            {bannedRule.label}
+          </div>
+        </>
+      ) : null}
     </div>
   );
 }
@@ -85202,6 +90495,8 @@ function DeckBuilder({
   initial,
   initialName,
   initialShowcase,
+  playerShelf,
+  onPlayerShelfChange,
   prefillListText,
   onPrefillListConsumed,
   onSave,
@@ -85210,16 +90505,19 @@ function DeckBuilder({
   initial?: Decks;
   initialName?: string;
   initialShowcase?: DeckShowcase | null;
+  playerShelf: PlayerShelfEntry[];
+  onPlayerShelfChange: (next: PlayerShelfEntry[]) => void;
   prefillListText?: string | null;
   onPrefillListConsumed?: () => void;
   onSave: (d: Decks, meta?: { name?: string; showcase?: DeckShowcase | null }) => void;
   cardPool: Card[];
 }) {
-  const [atlas, setAtlas] = useState<Card[]>(() => initial?.atlas ?? [])
-  const [spells, setSpells] = useState<Card[]>(() => initial?.spellbook ?? [])
-  const [collection, setCollection] = useState<Card[]>(() => initial?.collection ?? [])
+  const initialDeckState = useMemo(() => sanitizeDeckForConstruction(initial), [initial])
+  const [atlas, setAtlas] = useState<Card[]>(() => initialDeckState.deck.atlas ?? [])
+  const [spells, setSpells] = useState<Card[]>(() => initialDeckState.deck.spellbook ?? [])
+  const [collection, setCollection] = useState<Card[]>(() => initialDeckState.deck.collection ?? [])
   const [avatarCard, setAvatarCard] = useState<Extract<Card, { kind: 'Avatar' }> | null>(
-    () => (initial?.avatar ? newCardInstance(initial.avatar) : null)
+    () => (initialDeckState.deck.avatar ? newCardInstance(initialDeckState.deck.avatar) : null)
   )
   const [tab, setTab] = useState<'shelves' | 'build'>('shelves')
   const [listText, setListText] = useState('')
@@ -85241,29 +90539,20 @@ function DeckBuilder({
   const [showcasePickerOpen, setShowcasePickerOpen] = useState(false)
   const [showcaseOptions, setShowcaseOptions] = useState<Card[]>([])
   const [currentShowcase, setCurrentShowcase] = useState<DeckShowcase | null>(
-    () => initialShowcase ?? (initial?.avatar ? { name: initial.avatar.name, image: initial.avatar.image } : null)
+    () => initialShowcase ?? (initialDeckState.deck.avatar ? { name: initialDeckState.deck.avatar.name, image: initialDeckState.deck.avatar.image } : null)
   )
   const [showcaseSource, setShowcaseSource] = useState<'avatar' | 'custom' | null>(
-    () => (initialShowcase ? 'custom' : (initial?.avatar ? 'avatar' : null))
+    () => (initialShowcase ? 'custom' : (initialDeckState.deck.avatar ? 'avatar' : null))
   )
   const showcaseResolver = useRef<((value: DeckShowcase | null) => void) | null>(null)
-  const [playerShelf, setPlayerShelf] = useState<PlayerShelfEntry[]>(() => {
-    if (typeof window === 'undefined' || !window.localStorage) return [];
-    try {
-      const raw = window.localStorage.getItem(PLAYER_SHELF_KEY);
-      const parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  })
 
   useEffect(() => {
-    if (typeof window === 'undefined' || !window.localStorage) return;
-    try {
-      window.localStorage.setItem(PLAYER_SHELF_KEY, JSON.stringify(playerShelf));
-    } catch {}
-  }, [playerShelf]);
+    if (initialDeckState.blocked.length === 0) return;
+    void uiAlert({
+      title: 'Banned cards removed',
+      message: `Removed banned card${initialDeckState.blocked.length === 1 ? '' : 's'} from this deck: ${initialDeckState.blocked.join(', ')}.`,
+    });
+  }, [initialDeckState]);
 
   useEffect(() => {
     if (showcaseSource === 'custom') return;
@@ -85277,6 +90566,7 @@ function DeckBuilder({
   }, [avatarCard, showcaseSource]);
 
   const addCardTo = (p: Card, count = 1, target?: 'spellbook' | 'collection' | 'atlas' | 'avatar') => {
+    if (bannedDeckCardRule(p)) return;
     const copies = Array.from({ length: count }, () => newCardInstance(p))
     if (p.kind === 'Avatar') {
       if (target === 'collection') {
@@ -85338,7 +90628,8 @@ function DeckBuilder({
     name?: string,
     showcase?: DeckShowcase | null
   ) => {
-    const cloned = cloneDeck(deck);
+    const sanitized = sanitizeDeckForConstruction(deck);
+    const cloned = cloneDeck(sanitized.deck);
     let resolvedAvatar = cloned.avatar ?? null;
     if (!resolvedAvatar && Array.isArray(cloned.collection)) {
       const idx = cloned.collection.findIndex(c => c.kind === 'Avatar');
@@ -85358,21 +90649,40 @@ function DeckBuilder({
     } else {
       setShowcaseSource('avatar');
     }
+    if (sanitized.blocked.length > 0) {
+      void uiAlert({
+        title: 'Banned cards removed',
+        message: `Removed banned card${sanitized.blocked.length === 1 ? '' : 's'} from "${name ?? 'this deck'}": ${sanitized.blocked.join(', ')}.`,
+      });
+    }
   };
 
-  const importList = () => {
+  const importList = async () => {
     const lines = listText.split('\n').map(s => s.trim()).filter(Boolean)
     const additions: { p: Card, n: number }[] = []
+    const blockedNames = new Set<string>()
     for (const line of lines) {
       let n = 1, name = line
       const m1 = line.match(/x\s*(\d+)$/i); if (m1) { n = Math.max(1, parseInt(m1[1], 10)); name = line.replace(m1[0], '').trim() }
       const m2 = line.match(/^(\d+)\s+(.+)$/); if (m2) { n = Math.max(1, parseInt(m2[1], 10)); name = m2[2].trim() }
-      const found = findByName(name); if (found) additions.push({ p: found, n })
+      const found = findByName(name);
+      if (!found) continue;
+      if (bannedDeckCardRule(found)) {
+        blockedNames.add(found.name);
+        continue;
+      }
+      additions.push({ p: found, n })
     }
     for (const { p, n } of additions) {
       addCardTo(p, n);
     }
     setListText('')
+    if (blockedNames.size > 0) {
+      await uiAlert({
+        title: 'Banned cards skipped',
+        message: `Skipped banned card${blockedNames.size === 1 ? '' : 's'}: ${Array.from(blockedNames).join(', ')}.`,
+      });
+    }
   }
   const addCopiesToTarget = async (
     card: Card,
@@ -85380,6 +90690,14 @@ function DeckBuilder({
     target?: 'atlas' | 'spellbook' | 'collection' | 'avatar'
   ) => {
     if (!Number.isFinite(count) || count <= 0) return;
+    const bannedRule = bannedDeckCardRule(card);
+    if (bannedRule) {
+      await uiAlert({
+        title: bannedRule.label,
+        message: bannedRule.reason,
+      });
+      return;
+    }
     if (card.kind === 'Avatar') {
       if (target === 'collection') {
         addCardTo(card, count, 'collection');
@@ -85453,7 +90771,9 @@ function DeckBuilder({
     const nextAtlas: Card[] = [];
     const nextSpells: Card[] = [];
     const nextCollection: Card[] = [];
+    let nextAvatar: Extract<Card, { kind: 'Avatar' }> | null = null;
     const missing: string[] = [];
+    const blocked = new Set<string>();
 
     const pushCopies = (card: Card, count: number, zone?: 'atlas' | 'spellbook' | 'collection') => {
       let resolvedZone = zone;
@@ -85462,9 +90782,6 @@ function DeckBuilder({
       }
       if (resolvedZone === 'atlas' && card.kind !== 'Site') resolvedZone = card.kind === 'Avatar' ? 'collection' : 'spellbook';
       if (resolvedZone === 'spellbook' && card.kind === 'Site') resolvedZone = 'atlas';
-      if (resolvedZone === 'collection' && card.kind !== 'Avatar' && card.kind === 'Site') {
-        resolvedZone = 'atlas';
-      }
       const list = resolvedZone === 'atlas' ? nextAtlas : resolvedZone === 'collection' ? nextCollection : nextSpells;
       for (let i = 0; i < count; i++) list.push(newCardInstance(card));
     };
@@ -85475,6 +90792,10 @@ function DeckBuilder({
         missing.push(name);
         return;
       }
+      if (bannedDeckCardRule(card)) {
+        blocked.add(card.name);
+        return;
+      }
       pushCopies(card, count, zone);
     };
 
@@ -85483,11 +90804,24 @@ function DeckBuilder({
     }
 
     if (avatarName) {
-      const alreadyIncluded = entries.some((entry) => normalizeDeckName(entry.name) === normalizeDeckName(avatarName));
-      if (!alreadyIncluded) addByName(avatarName, 1, 'collection');
+      const avatar = deckCardIndex.get(normalizeDeckName(avatarName));
+      if (!avatar) {
+        missing.push(avatarName);
+      } else if (avatar.kind === 'Avatar') {
+        nextAvatar = newCardInstance(avatar) as Extract<Card, { kind: 'Avatar' }>;
+      }
     }
 
-    return { deck: { atlas: nextAtlas, spellbook: nextSpells, collection: nextCollection }, missing };
+    return {
+      deck: {
+        atlas: nextAtlas,
+        spellbook: nextSpells,
+        collection: nextCollection,
+        avatar: nextAvatar,
+      },
+      missing,
+      blocked: Array.from(blocked),
+    };
   };
 
   const formatCuriosaListLines = (entries: CuriosaDeckEntry[]) =>
@@ -85501,7 +90835,9 @@ function DeckBuilder({
     setImportingUrl(true);
     const proxyBase =
       (import.meta as any).env?.VITE_CURIOSA_PROXY?.trim?.() ||
-      (import.meta.env.DEV ? '/curiosa-trpc' : '');
+      (import.meta.env.DEV
+        ? '/curiosa-trpc'
+        : resolveServerSaveApiBase(resolveDefaultMpWsUrl()) ?? '');
     try {
       const deckId = parseCuriosaDeckId(url);
       if (!deckId) {
@@ -85546,7 +90882,7 @@ function DeckBuilder({
         }
         throw err;
       }
-      const { deck, missing } = buildDeckFromCuriosa(parsed.entries, parsed.avatarName ?? undefined);
+      const { deck, missing, blocked } = buildDeckFromCuriosa(parsed.entries, parsed.avatarName ?? undefined);
 
       if (deck.atlas.length + deck.spellbook.length + (deck.collection?.length ?? 0) === 0) {
         throw new CuriosaImportError('parse_failed', 'Curiosa returned a deck with no recognizable cards.');
@@ -85555,19 +90891,34 @@ function DeckBuilder({
       setAtlas(deck.atlas);
       setSpells(deck.spellbook);
       setCollection(deck.collection ?? []);
+      setAvatarCard(deck.avatar ?? null);
+      setCurrentName(parsed.deckName ?? null);
+      if (deck.avatar) {
+        setCurrentShowcase({ name: deck.avatar.name, image: deck.avatar.image });
+        setShowcaseSource('avatar');
+      }
       setTab('build');
       setImportUrl('');
 
-      const total = deck.atlas.length + deck.spellbook.length + (deck.collection?.length ?? 0);
-      if (missing.length > 0) {
+      const collectionCount = deck.collection?.length ?? 0;
+      const importSummary =
+        `${deck.atlas.length} Atlas, ${deck.spellbook.length} Spellbook` +
+        `${collectionCount > 0 ? `, ${collectionCount} Collection` : ''}` +
+        `${deck.avatar ? `, Avatar: ${deck.avatar.name}` : ''}`;
+      if (blocked.length > 0) {
+        await uiAlert({
+          title: 'Import completed with banned cards skipped',
+          message: `Imported ${importSummary}. Skipped banned card${blocked.length === 1 ? '' : 's'}: ${blocked.join(', ')}${missing.length > 0 ? `. Missing: ${missing.slice(0, 12).join(', ')}${missing.length > 12 ? '…' : ''}` : ''}`,
+        });
+      } else if (missing.length > 0) {
         await uiAlert({
           title: 'Import completed with missing cards',
-          message: `Imported ${total} card(s). Missing: ${missing.slice(0, 12).join(', ')}${missing.length > 12 ? '…' : ''}`,
+          message: `Imported ${importSummary}. Missing: ${missing.slice(0, 12).join(', ')}${missing.length > 12 ? '…' : ''}`,
         });
       } else {
         await uiAlert({
           title: 'Import complete',
-          message: `Imported ${total} card(s).`,
+          message: `Imported ${parsed.deckName ? `"${parsed.deckName}" — ` : ''}${importSummary}.`,
         });
       }
     } catch (err: any) {
@@ -85578,8 +90929,7 @@ function DeckBuilder({
             : err.code === 'not_found'
               ? 'Deck not found or is private on Curiosa.'
               : err.code === 'fetch_failed'
-                ? 'Unable to reach Curiosa. This can be a network or CORS issue.'
-                + (proxyBase ? ' If you are using a proxy, ensure it is running and reachable.' : ' If this persists, configure VITE_CURIOSA_PROXY or run the dev proxy.')
+                ? 'Curiosa could not be reached. The service may be temporarily unavailable; please try again.'
                 : err.code === 'parse_failed'
                   ? err.message
                   : 'Unable to import this deck URL.';
@@ -85649,13 +90999,21 @@ function DeckBuilder({
       cancelLabel: 'Cancel',
     });
     if (!ok) return;
-    setPlayerShelf((prev) => prev.filter((d) => d.id !== entry.id));
+    onPlayerShelfChange(playerShelf.filter((deck) => deck.id !== entry.id));
   };
 
   const saveToPlayerShelf = async () => {
     const total = atlas.length + spells.length + collection.length;
     if (total === 0) {
       await uiAlert({ title: 'Nothing to save', message: 'Add cards before saving a deck.' });
+      return;
+    }
+    const bannedIssues = deckBannedCardIssues(decks);
+    if (bannedIssues.length > 0) {
+      await uiAlert({
+        title: 'Deck contains banned cards',
+        message: bannedIssues.join('\n'),
+      });
       return;
     }
     const nameInput = await uiPrompt({
@@ -85683,8 +91041,8 @@ function DeckBuilder({
         cancelLabel: 'Cancel',
       });
       if (!overwrite) return;
-      setPlayerShelf((prev) =>
-        prev.map((entry) =>
+      onPlayerShelfChange(
+        playerShelf.map((entry) =>
           entry.id === existing.id
             ? {
                 ...entry,
@@ -85703,7 +91061,7 @@ function DeckBuilder({
       }
       return;
     }
-    setPlayerShelf((prev) => [
+    onPlayerShelfChange([
       {
         id: uid(),
         name,
@@ -85711,7 +91069,7 @@ function DeckBuilder({
         savedAt: Date.now(),
         showcase,
       },
-      ...prev,
+      ...playerShelf,
     ]);
     setCurrentName(name);
     if (showcase) {
@@ -85721,15 +91079,21 @@ function DeckBuilder({
   };
   const binderFiltered: Card[] = useMemo(() => {
     const q = binderQuery.trim().toLowerCase();
+    const selectedElems = KNOWN_ELEMS.filter((elem) => binderElems[elem]);
     return cardPool
       .filter(c => binderKinds[c.kind])
-      .filter(c => (c.kind === 'Site' || c.kind === 'Avatar') ? true : binderElems[(c as any).element as Elem] ?? true)
+      .filter((c) => {
+        if (selectedElems.length === KNOWN_ELEMS.length) return true;
+        if (selectedElems.length === 0) return false;
+        const identity = cardIdentityElements(c);
+        return identity.some((elem) => selectedElems.includes(elem));
+      })
       .filter(c => {
         if (!q) return true;
         const text = (c as any).text ?? '';
         const setName = (c as any).setName ?? '';
         const setCode = (c as any).setCode ?? '';
-        const bucket = `${c.name} ${text} ${(c as any).element ?? ''} ${c.kind} ${setName} ${setCode}`;
+        const bucket = `${c.name} ${text} ${cardIdentityElements(c).join(' ')} ${c.kind} ${setName} ${setCode}`;
         return bucket.toLowerCase().includes(q);
       })
       .sort((a, b) => a.name.localeCompare(b.name));
@@ -85754,11 +91118,21 @@ function loadPreconByName(label: PreconName) {
   setCurrentShowcase(null);
   setShowcaseSource(null);
   let added = 0, missed: string[] = [];
+  const blocked = new Set<string>();
 
   for (const raw of list) {
     const { name, n } = parseLine(raw);
     const found = findByName(name);
-    if (found) { addCardTo(found, n); added += n; } else { missed.push(name); }
+    if (!found) {
+      missed.push(name);
+      continue;
+    }
+    if (bannedDeckCardRule(found)) {
+      blocked.add(found.name);
+      continue;
+    }
+    addCardTo(found, n);
+    added += n;
   }
 
   setTab('build');
@@ -85771,6 +91145,12 @@ function loadPreconByName(label: PreconName) {
     setAvatarCard(inst);
     setCurrentShowcase({ name: inst.name, image: inst.image });
     setShowcaseSource('avatar');
+  }
+  if (blocked.size > 0) {
+    void uiAlert({
+      title: 'Banned cards removed',
+      message: `Skipped banned card${blocked.size === 1 ? '' : 's'} from the ${label} precon: ${Array.from(blocked).join(', ')}.`,
+    });
   }
   // eslint-disable-next-line no-console
   console.log(`[Precon ${label}] added ${added}. Missing: ${missed.join(", ") || "none"}`);
@@ -85831,7 +91211,15 @@ function loadPreconByName(label: PreconName) {
 
   const suggestions = useMemo(() => deckStats ? suggestFromStats(deckStats) : [], [deckStats]);
 
-  const confirmSave = () => {
+  const confirmSave = async () => {
+    const bannedIssues = deckBannedCardIssues(decks);
+    if (bannedIssues.length > 0) {
+      await uiAlert({
+        title: 'Deck contains banned cards',
+        message: bannedIssues.join('\n'),
+      });
+      return;
+    }
     const warnings = constructedDeckWarnings(decks);
     if (warnings.length > 0) {
       const proceed = window.confirm(
@@ -86303,6 +91691,9 @@ function loadPreconByName(label: PreconName) {
                       fontSize: 11,
                       background: binderKinds[k] ? '#1f2937' : '#0f1724',
                       border: binderKinds[k] ? '1px solid #7dd3fc' : '1px solid #283241',
+                      color: binderKinds[k] ? '#f8fafc' : '#dbeafe',
+                      fontWeight: 700,
+                      textShadow: '0 1px 1px rgba(0,0,0,0.4)',
                     }}
                   >
                     {k}
@@ -86324,6 +91715,9 @@ function loadPreconByName(label: PreconName) {
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: 6,
+                      color: binderElems[e] ? '#f8fafc' : '#dbeafe',
+                      fontWeight: 700,
+                      textShadow: '0 1px 1px rgba(0,0,0,0.4)',
                     }}
                   >
                     <ElemIconImg e={e} size={12} /> {e}
@@ -86407,14 +91801,24 @@ function loadPreconByName(label: PreconName) {
           <div className="panel" style={{ padding: 12 }}>
             <div className="title">Import from URL</div>
             <div style={{ fontSize: 12, color: '#9fb0c2', marginBottom: 6 }}>
-              Paste a deck URL (e.g. curiosa.io) to import its list.
+              Paste a public Curiosa deck URL. Its main deck fills Atlas and Spellbook,
+              its Avatar is selected, and sideboard cards go to Collection.
             </div>
             <div className="rowwrap" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
               <input
                 value={importUrl}
                 onChange={(e) => setImportUrl(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !importingUrl && importUrl.trim()) {
+                    void importDeckFromUrl();
+                  }
+                }}
                 placeholder="https://curiosa.io/decks/..."
-                style={{ padding: '10px 12px', background: '#0c1117', border: '1px solid #283241', borderRadius: 8, color: '#e5eefc', minWidth: 320 }}
+                inputMode="url"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                style={{ padding: '10px 12px', background: '#0c1117', border: '1px solid #283241', borderRadius: 8, color: '#e5eefc', flex: '1 1 320px', minWidth: 0 }}
               />
               <button className="btn" onClick={importDeckFromUrl} disabled={importingUrl || !importUrl.trim()}>
                 {importingUrl ? 'Importing…' : 'Import from URL'}
@@ -86615,7 +92019,6 @@ function MiniCard({
   style?: React.CSSProperties;
 }) {
   const W = 64 * scale, H = 86 * scale
-  const imageSrcs = useMemo(() => buildAssetFallbacks((c as any).image), [((c as any).image as string | undefined)]);
   const hb = enableHover
     ? useHoverBindingsForCard({ src: (c as any).image, name: c.name, cardKind: c.kind, baseWidth: 216, zoom: 1.9 })
     : null;
@@ -86647,38 +92050,13 @@ function MiniCard({
         textShadow: '0 1px 2px rgba(0,0,0,0.6)',
         textAlign: 'center',
         pointerEvents: 'none',
+        zIndex: 2,
       }}
     >
       {c.name}
     </div>
   ) : null;
 
-  if (imageSrcs.length > 0) {
-    return (
-      <div
-        {...hoverProps}
-        style={{
-          width: W,
-          height: H,
-          borderRadius: 6,
-          border: '1px solid #283241',
-          position: 'relative',
-          overflow: 'hidden',
-          background: '#0e1318',
-          ...(style ?? {}),
-        }}
-      >
-        <img
-          src={imageSrcs[0]}
-          data-fallbacks={imageSrcs.slice(1).join('|')}
-          alt={`${c.name} art`}
-          onError={advanceImageFallback}
-          style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }}
-        />
-        {overlayName}
-      </div>
-    )
-  }
   return (
     <div
       {...hoverProps}
@@ -86688,21 +92066,20 @@ function MiniCard({
         borderRadius: 6,
         background: '#0e1318',
         border: '1px solid #283241',
-        display: 'grid',
-        gridTemplateRows: '18px 1fr 14px',
-        padding: 6,
+        position: 'relative',
+        isolation: 'isolate',
+        zIndex: 0,
+        overflow: 'hidden',
         ...(style ?? {}),
       }}
     >
-      <div style={{ fontSize: 10*scale, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{c.name}</div>
-      <div style={{ fontSize: 10*scale, lineHeight: 1.2, color: '#9fb0c2', textAlign: 'center', alignSelf: 'center' }}>
-        {c.kind === 'Unit' ? `ATK ${(c as any).atk ?? (c as any).power ?? 0} / DEF ${(c as any).def ?? (c as any).power ?? 0}` :
-         c.kind === 'Spell' ? c.text ?? 'Spell' :
-         c.kind === 'ArtifactCard' ? 'Artifact' :
-         c.kind === 'AuraCard' ? 'Aura' :
-         c.kind === 'Avatar' ? (c.text ?? 'Avatar') : 'Site'}
-      </div>
-      <div style={{ fontSize: 9*scale, opacity: 0.7, justifySelf: 'end' }}>{c.kind}</div>
+      <CardArtworkWithFallback
+        card={c}
+        image={(c as any).image}
+        alt={`${c.name} art`}
+        imageStyle={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }}
+      />
+      {overlayName}
     </div>
   )
 }
@@ -86857,7 +92234,7 @@ function HandOverlayCard({
     }
     const wasDrag = drag.started
     const validDrop = drag.validDrop
-    const moved = Math.hypot(drag.dx, drag.dy) >= MOTION.drag.thresholdPx
+    const moved = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) >= MOTION.drag.thresholdPx
     resetDrag()
     setIsHovered(false)
     setTilt({ x: 0, y: 0 })
@@ -87023,12 +92400,28 @@ function HandOverlayCard({
         ref={hostRef}
         className={className}
         style={hostStyle}
+        role="button"
+        tabIndex={0}
+        aria-label={`${card.name}${canPlay ? ', play card' : ', unavailable'}`}
+        aria-disabled={!canPlay}
+        data-tutorial-target={highlight ? 'hand-card' : undefined}
         onPointerEnter={handlePointerEnter}
         onPointerMove={handlePointerMove}
         onPointerLeave={handlePointerLeave}
         onPointerCancel={handlePointerCancel}
         onPointerDown={handlePointerDown}
         onPointerUp={handlePointerUp}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' && event.key !== ' ') return
+          event.preventDefault()
+          if (!canPlay) {
+            playSfx('target_invalid')
+            triggerReject()
+            return
+          }
+          playSfx('ui_click')
+          onPlay(card)
+        }}
       >
         <button
           className="btn"
@@ -87067,10 +92460,13 @@ type PersistentHandCardProps = {
   canPlay: boolean
   highlight: boolean
   reducedMotion: boolean
+  displayScale?: number
+  allowHorizontalPan?: boolean
   playSfx: (kind: UiSfxKind) => void
   onPlay: (card: Card) => void
   onInspect: (card: Card) => void
-  isBoardDropPoint: (x: number, y: number) => boolean
+  isValidBoardDrop: (card: Card, x: number, y: number) => boolean
+  onBoardDragEnd: () => void
   onDropToBoard: (card: Card, point: { x: number; y: number }) => Promise<boolean> | boolean
 }
 
@@ -87079,10 +92475,13 @@ function PersistentHandCard({
   canPlay,
   highlight,
   reducedMotion,
+  displayScale = 1.28,
+  allowHorizontalPan = false,
   playSfx,
   onPlay,
   onInspect,
-  isBoardDropPoint,
+  isValidBoardDrop,
+  onBoardDragEnd,
   onDropToBoard,
 }: PersistentHandCardProps) {
   const hoverPreviewsBlocked = React.useContext(HoverPreviewBlockContext)
@@ -87184,15 +92583,22 @@ function PersistentHandCard({
     updateTilt(e.clientX, e.clientY)
   }
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!drag.active || drag.pointerId !== e.pointerId) {
-      if (!drag.active) updateTilt(e.clientX, e.clientY)
+  const updateDragPointer = useCallback((
+    pointerId: number,
+    clientX: number,
+    clientY: number,
+    preventDefault?: () => void,
+  ) => {
+    if (!drag.active || drag.pointerId !== pointerId) {
+      if (!drag.active) updateTilt(clientX, clientY)
       return
     }
-    const dx = e.clientX - drag.startX
-    const dy = e.clientY - drag.startY
-    const started = false
-    const validDrop = false
+    const dx = clientX - drag.startX
+    const dy = clientY - drag.startY
+    const movedEnough = Math.hypot(dx, dy) >= MOTION.drag.thresholdPx
+    const boardDragDirection = !allowHorizontalPan || Math.abs(dy) > Math.abs(dx) * 1.12
+    const started = drag.started || (movedEnough && boardDragDirection)
+    const validDrop = started && canPlay && isValidBoardDrop(card, clientX, clientY)
     setDrag((prev) => ({
       ...prev,
       dx,
@@ -87200,25 +92606,20 @@ function PersistentHandCard({
       started,
       validDrop,
     }))
-    updateTilt(e.clientX, e.clientY)
-    if (started) e.preventDefault()
-  }
+    updateTilt(clientX, clientY)
+    if (started) preventDefault?.()
+  }, [allowHorizontalPan, canPlay, card, drag, isValidBoardDrop, updateTilt])
 
-  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (drag.pointerId !== e.pointerId) return
-    try {
-      hostRef.current?.releasePointerCapture(e.pointerId)
-    } catch {
-      // ignore
-    }
-    const wasDrag = drag.started
-    const point = { x: e.clientX, y: e.clientY }
-    const validDrop = canPlay && isBoardDropPoint(point.x, point.y)
-    const moved = Math.hypot(drag.dx, drag.dy) >= MOTION.drag.thresholdPx
+  const finishDragPointer = useCallback((pointerId: number, clientX: number, clientY: number) => {
+    if (drag.pointerId !== pointerId) return
+    const moved = Math.hypot(clientX - drag.startX, clientY - drag.startY) >= MOTION.drag.thresholdPx
+    const wasDrag = drag.started || (!allowHorizontalPan && moved)
+    const point = { x: clientX, y: clientY }
+    const validDrop = wasDrag && canPlay && isValidBoardDrop(card, point.x, point.y)
     resetDrag()
+    onBoardDragEnd()
     setIsHovered(false)
     setTilt({ x: 0, y: 0 })
-    if (moved) return
 
     if (wasDrag) {
       if (!validDrop) {
@@ -87238,9 +92639,57 @@ function PersistentHandCard({
       return
     }
 
+    if (moved) return
+
     playSfx('ui_click')
     onPlay(card)
+  }, [allowHorizontalPan, canPlay, card, drag, isValidBoardDrop, onBoardDragEnd, onDropToBoard, onPlay, playSfx, resetDrag, triggerReject])
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    updateDragPointer(e.pointerId, e.clientX, e.clientY, () => e.preventDefault())
   }
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (drag.pointerId !== e.pointerId) return
+    try {
+      hostRef.current?.releasePointerCapture(e.pointerId)
+    } catch {
+      // The global pointer-up fallback below still completes the drag.
+    }
+    finishDragPointer(e.pointerId, e.clientX, e.clientY)
+  }
+
+  useEffect(() => {
+    if (!drag.active) return
+    const eventTargetsCard = (event: PointerEvent) => {
+      const host = hostRef.current
+      const target = event.target
+      return !!host && target instanceof Node && host.contains(target)
+    }
+    const handleWindowPointerMove = (event: PointerEvent) => {
+      if (eventTargetsCard(event)) return
+      updateDragPointer(event.pointerId, event.clientX, event.clientY, () => event.preventDefault())
+    }
+    const handleWindowPointerUp = (event: PointerEvent) => {
+      if (eventTargetsCard(event)) return
+      finishDragPointer(event.pointerId, event.clientX, event.clientY)
+    }
+    const handleWindowPointerCancel = (event: PointerEvent) => {
+      if (eventTargetsCard(event) || event.pointerId !== drag.pointerId) return
+      resetDrag()
+      onBoardDragEnd()
+      setIsHovered(false)
+      setTilt({ x: 0, y: 0 })
+    }
+    window.addEventListener('pointermove', handleWindowPointerMove, { passive: false })
+    window.addEventListener('pointerup', handleWindowPointerUp)
+    window.addEventListener('pointercancel', handleWindowPointerCancel)
+    return () => {
+      window.removeEventListener('pointermove', handleWindowPointerMove)
+      window.removeEventListener('pointerup', handleWindowPointerUp)
+      window.removeEventListener('pointercancel', handleWindowPointerCancel)
+    }
+  }, [drag.active, drag.pointerId, finishDragPointer, onBoardDragEnd, resetDrag, updateDragPointer])
 
   const handlePointerEnter = (e: React.PointerEvent<HTMLDivElement>) => {
     setIsHovered(true)
@@ -87256,6 +92705,7 @@ function PersistentHandCard({
   const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
     if (drag.pointerId !== e.pointerId) return
     resetDrag()
+    onBoardDragEnd()
     setIsHovered(false)
     setTilt({ x: 0, y: 0 })
   }
@@ -87285,7 +92735,7 @@ function PersistentHandCard({
     position: 'relative',
     opacity: drag.started ? 0.22 : 1,
     transition: `opacity ${MOTION.duration.fast}s ${MOTION.easing.ui}`,
-    touchAction: 'none',
+    touchAction: allowHorizontalPan ? 'pan-x' : 'none',
     pointerEvents: 'auto',
   }
 
@@ -87320,7 +92770,7 @@ function PersistentHandCard({
               ['--so-card-scale' as any]: 1.06,
             }}
           >
-            <MiniCard c={card} scale={1.28 * HAND_CARD_SIZE_MULTIPLIER} />
+            <MiniCard c={card} scale={Math.max(1.08, displayScale) * HAND_CARD_SIZE_MULTIPLIER} />
           </div>
         </div>,
         document.body
@@ -87389,12 +92839,28 @@ function PersistentHandCard({
         ref={hostRef}
         className={className}
         style={hostStyle}
+        role="button"
+        tabIndex={0}
+        aria-label={`${card.name}${canPlay ? ', play card' : ', unavailable'}`}
+        aria-disabled={!canPlay}
+        data-tutorial-target={highlight ? 'hand-card' : undefined}
         onPointerEnter={handlePointerEnter}
         onPointerMove={handlePointerMove}
         onPointerLeave={handlePointerLeave}
         onPointerCancel={handlePointerCancel}
         onPointerDown={handlePointerDown}
         onPointerUp={handlePointerUp}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' && event.key !== ' ') return
+          event.preventDefault()
+          if (!canPlay) {
+            playSfx('target_invalid')
+            triggerReject()
+            return
+          }
+          playSfx('ui_click')
+          onPlay(card)
+        }}
       >
         <button
           className="btn"
@@ -87419,7 +92885,7 @@ function PersistentHandCard({
           i
         </button>
         <div className="so-hand-card-surface" style={surfaceStyle}>
-          <MiniCard c={card} scale={1.28 * HAND_CARD_SIZE_MULTIPLIER} />
+          <MiniCard c={card} scale={displayScale * HAND_CARD_SIZE_MULTIPLIER} />
         </div>
       </div>
       {actingCard}
@@ -87440,9 +92906,11 @@ type PersistentHandBarProps = {
   onPlayCard: (card: Card) => void
   onPlayUnitHandCard: (entry: PersistentUnitHandCardRef) => void
   onInspectCard: (card: Card) => void
-  isBoardDropPoint: (x: number, y: number) => boolean
+  isValidBoardDrop: (card: Card, x: number, y: number) => boolean
+  onBoardDragEnd: () => void
   onDropToBoard: (card: Card, point: { x: number; y: number }) => Promise<boolean> | boolean
   avatarVitals: Array<{ pid: PlayerId; label: string; life: number; power: number; mana: number; active: boolean }>
+  facingPlayerTwo?: boolean
 }
 
 type PersistentUnitHandCardRef = {
@@ -87534,9 +93002,11 @@ function PersistentHandBar({
   onPlayCard,
   onPlayUnitHandCard,
   onInspectCard,
-  isBoardDropPoint,
+  isValidBoardDrop,
+  onBoardDragEnd,
   onDropToBoard,
   avatarVitals,
+  facingPlayerTwo = false,
 }: PersistentHandBarProps) {
   const stopHandScroll = (event: React.WheelEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -87547,7 +93017,12 @@ function PersistentHandBar({
 
   return (
     <div
-      className={['so-persistent-hand', boardTargetingActive ? 'is-targeting-board' : ''].filter(Boolean).join(' ')}
+      className={[
+        'so-persistent-hand',
+        boardTargetingActive ? 'is-targeting-board' : '',
+        facingPlayerTwo ? 'is-player-two-seat' : '',
+      ].filter(Boolean).join(' ')}
+      data-active-hand-player={facingPlayerTwo ? '2' : '1'}
       data-reduced-motion={reducedMotion ? 'true' : 'false'}
       onWheel={stopHandScroll}
     >
@@ -87576,7 +93051,12 @@ function PersistentHandBar({
             {unitHands.map((group) => {
               const compact = group.cards.length > 5;
               const overlapPx = compact ? 24 : 0;
-              const sourceLabel = group.source === 'morgana' ? 'Secret Hand' : 'Bound Hand';
+              const sourceLabel =
+                group.source === 'morgana'
+                  ? 'Secret Hand'
+                  : group.source === 'algor'
+                    ? 'Stored Spells'
+                    : 'Bound Hand';
               return (
                 <div className="so-unit-hand-group" key={group.key}>
                   <div className="so-unit-hand-title">{`${group.unitName} • ${sourceLabel}`}</div>
@@ -87628,7 +93108,8 @@ function PersistentHandBar({
                 playSfx={playSfx}
                 onPlay={onPlayCard}
                 onInspect={onInspectCard}
-                isBoardDropPoint={isBoardDropPoint}
+                isValidBoardDrop={isValidBoardDrop}
+                onBoardDragEnd={onBoardDragEnd}
                 onDropToBoard={onDropToBoard}
               />
             </div>
@@ -87654,7 +93135,6 @@ function handCardPadding(big: boolean, selected: boolean) {
 function HandCardFace({ card, big = false, selected = false, onClick, concealed = false, backImage }: { card: Card; big?: boolean; selected?: boolean; onClick?: () => void; concealed?: boolean; backImage?: string }) {
   const { width, height } = handCardDimensions(big)
   const paddingValue = handCardPadding(big, selected)
-  const imageSrcs = useMemo(() => buildAssetFallbacks((card as any).image), [((card as any).image as string | undefined)]);
   const hiddenBackSrcs = useMemo(
     () => buildAssetFallbacks(backImage ?? '/assets/Sorcery_Spellbook.png'),
     [backImage],
@@ -87706,55 +93186,14 @@ function HandCardFace({ card, big = false, selected = false, onClick, concealed 
     )
   }
 
-  if (imageSrcs.length > 0) {
-    return (
-      <div style={baseStyle} onClick={onClick}>
-        <img
-          src={imageSrcs[0]}
-          data-fallbacks={imageSrcs.slice(1).join('|')}
-          alt={`${card.name} art`}
-          onError={advanceImageFallback}
-          style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }}
-        />
-      </div>
-    )
-  }
-
-  const titleSize = (big ? 16 : 9) * HAND_CARD_SCALE
-  const bodySize = (big ? 13 : 9.5) * HAND_CARD_SCALE
-  const fineSize = (big ? 12 : 8) * HAND_CARD_SCALE
-  const elem = (card as any).element as Elem | undefined
-
   return (
-    <div
-      style={{ ...baseStyle, display: 'grid', gridTemplateRows: `${18 * HAND_CARD_SCALE}px 1fr ${16 * HAND_CARD_SCALE}px` }}
-      onClick={onClick}
-    >
-      <div style={{ fontSize: titleSize, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-        {card.name} {elem ? elemIcon(elem) : ''}
-      </div>
-      <div
-        style={{
-          fontSize: bodySize,
-          alignSelf: 'center',
-          justifySelf: 'center',
-          textAlign: 'center',
-          lineHeight: 1.25,
-          wordBreak: 'break-word',
-          color: '#cde2ff',
-          opacity: 0.9,
-        }}
-      >
-        {card.kind === 'Site' ? (
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-            {(card as any).elements?.map((e: Elem, i: number) => (
-              <ElemIconImg key={i} e={e} size={12 * HAND_CARD_SCALE * 1.1} />
-            ))}
-            <span>Site</span>
-          </div>
-        ) : (card as any).text}
-      </div>
-      <div style={{ fontSize: fineSize, opacity: 0.7, justifySelf: 'end' }}>{card.kind}</div>
+    <div style={baseStyle} onClick={onClick}>
+      <CardArtworkWithFallback
+        card={card}
+        image={(card as any).image}
+        alt={`${card.name} art`}
+        imageStyle={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }}
+      />
     </div>
   )
 }

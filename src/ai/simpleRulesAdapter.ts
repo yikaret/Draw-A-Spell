@@ -163,14 +163,19 @@ function legalSitePlays(state: GameState, me: PlayerID): Action[] {
   if (!siteCardId) return [];
 
   const candidates: Location[] = [];
+  const mustPlayOpeningSite = state.turnFlags?.[me]?.mustPlayOpeningSite === true;
   const hasSiteAtAvatar = meView.sites.some(s => locEq(s.location, avatar.location));
-  if (!hasSiteAtAvatar) {
+  if (mustPlayOpeningSite) {
+    if (!hasSiteAtAvatar) candidates.push({ ...avatar.location });
+  } else if (!hasSiteAtAvatar) {
     candidates.push({ ...avatar.location });
   }
 
-  for (const loc of neighbors(state, avatar.location)) {
-    if (isTileEmpty(state, loc)) {
-      candidates.push(loc);
+  if (!mustPlayOpeningSite) {
+    for (const loc of neighbors(state, avatar.location)) {
+      if (isTileEmpty(state, loc)) {
+        candidates.push(loc);
+      }
     }
   }
 
@@ -427,6 +432,15 @@ function placeSite(next: GameState, player: PlayerID, siteCardId: string, locati
     thresholds: { ...thresholds },
   };
   p.sites.push(newSite);
+  if (
+    next.turnFlags?.[player]?.mustPlayOpeningSite &&
+    locEq(location, p.avatar.location)
+  ) {
+    next.turnFlags[player] = {
+      ...next.turnFlags[player],
+      mustPlayOpeningSite: false,
+    };
+  }
   const manaNow = (p.manaAvailable ?? 0) + 1;
   p.manaAvailable = manaNow;
   if (thresholds) {
@@ -491,7 +505,10 @@ function passToNextPhaseOrPlayer(next: GameState) {
     next.phase = 'start';
     if (!next.turnFlags) next.turnFlags = {};
     // clear drewThisTurn for the new active player
-    next.turnFlags[next.activePlayer] = { drewThisTurn: false };
+    next.turnFlags[next.activePlayer] = {
+      ...(next.turnFlags[next.activePlayer] ?? {}),
+      drewThisTurn: false,
+    };
     pushLog(next, `Turn passed to ${next.activePlayer}`);
   }
 }

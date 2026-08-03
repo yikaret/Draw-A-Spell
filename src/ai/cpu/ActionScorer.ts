@@ -66,7 +66,10 @@ export class ActionScorer {
     switch (action.type) {
       case 'Draw': {
         if (state.phase !== 'start') bonus -= 0.4;
-        if (directives?.mustPlayOpeningSite && state.turn <= 2 && (meView.sites?.length ?? 0) === 0) {
+        const openingSiteRequired =
+          state.turnFlags?.[this.me]?.mustPlayOpeningSite ??
+          (state.turn <= 2 && (meView.sites?.length ?? 0) === 0);
+        if (directives?.mustPlayOpeningSite && openingSiteRequired) {
           if ((meView.hand.atlas?.length ?? 0) > 0) bonus -= 0.6;
         }
         break;

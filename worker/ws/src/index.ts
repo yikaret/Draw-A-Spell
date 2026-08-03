@@ -39,6 +39,10 @@ const SERVER_SAVE_ID_NOUNS = [
 const SERVER_SAVE_RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const PLAYER_ID_PATTERN = /^[A-Z0-9-]{8,40}$/;
 const RECOVERY_KEY_PATTERN = /^[A-Z2-9]{4}(?:-[A-Z2-9]{4}){3}$/;
+const MAX_SAVED_DECKS = 100;
+const MAX_SHELF_JSON_BYTES = 10 * 1024 * 1024;
+const CURIOSA_ORIGIN = 'https://curiosa.io';
+const CURIOSA_DECK_ID_PATTERN = /^[A-Za-z0-9_-]{8,80}$/;
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), { status, headers: JSON_HEADERS });
@@ -55,6 +59,53 @@ function normalizePlayerId(input: unknown): string {
 
 function normalizeRecoveryKey(input: unknown): string {
   return String(input ?? '').trim().toUpperCase();
+}
+
+function unwrapCuriosaTrpcData(raw: any): any {
+  return raw?.result?.data?.json ?? raw?.result?.data ?? raw?.json ?? raw;
+}
+
+async function fetchCuriosaProcedure(deckId: string, procedure: string): Promise<any> {
+  const input = encodeURIComponent(JSON.stringify({ json: { id: deckId, tracking: false } }));
+  const response = await fetch(`${CURIOSA_ORIGIN}/api/trpc/${procedure}?input=${input}`, {
+    headers: {
+      accept: 'application/json',
+      origin: CURIOSA_ORIGIN,
+      referer: `${CURIOSA_ORIGIN}/decks/${deckId}`,
+      'user-agent': 'DrawASpell-Deck-Importer/1.0',
+    },
+  });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) {
+    const upstreamMessage =
+      payload?.error?.json?.message ??
+      payload?.error?.message ??
+      `Curiosa request failed (${response.status})`;
+    const error = new Error(String(upstreamMessage)) as Error & { status?: number };
+    error.status = response.status;
+    throw error;
+  }
+  return unwrapCuriosaTrpcData(payload);
+}
+
+async function importCuriosaDeck(deckId: string): Promise<Record<string, unknown>> {
+  const [deck, decklist, avatar, sideboard, maybeboard] = await Promise.all([
+    fetchCuriosaProcedure(deckId, 'deck.getById'),
+    fetchCuriosaProcedure(deckId, 'deck.getDecklistById'),
+    fetchCuriosaProcedure(deckId, 'deck.getAvatarById'),
+    fetchCuriosaProcedure(deckId, 'deck.getSideboardById'),
+    fetchCuriosaProcedure(deckId, 'deck.getMaybeboardById'),
+  ]);
+  return {
+    ok: true,
+    source: 'curiosa.io',
+    sourceUrl: `${CURIOSA_ORIGIN}/decks/${deckId}`,
+    deck,
+    decklist: Array.isArray(decklist) ? decklist : [],
+    avatar: avatar ?? null,
+    sideboard: Array.isArray(sideboard) ? sideboard : [],
+    maybeboard: Array.isArray(maybeboard) ? maybeboard : [],
+  };
 }
 
 function secureRandomInt(maxExclusive: number): number {
@@ -117,6 +168,33 @@ export default {
       return new Response('ok', { status: 200 });
     }
 
+    if (url.pathname === '/curiosa' || url.pathname.startsWith('/curiosa/')) {
+      if (request.method === 'OPTIONS') {
+        return new Response(null, { status: 204, headers: JSON_HEADERS });
+      }
+      const match = url.pathname.match(/^\/curiosa\/decks\/([^/]+)$/);
+      if (request.method !== 'GET' || !match) {
+        return jsonResponse({ ok: false, error: 'not_found' }, 404);
+      }
+      const deckId = decodeURIComponent(match[1] ?? '').trim();
+      if (!CURIOSA_DECK_ID_PATTERN.test(deckId)) {
+        return jsonResponse({ ok: false, error: 'invalid_deck_id' }, 400);
+      }
+      try {
+        return jsonResponse(await importCuriosaDeck(deckId));
+      } catch (error) {
+        const status = Number((error as any)?.status);
+        if (status === 404) {
+          return jsonResponse({ ok: false, error: 'deck_not_found' }, 404);
+        }
+        return jsonResponse({
+          ok: false,
+          error: 'curiosa_unavailable',
+          message: error instanceof Error ? error.message : String(error),
+        }, 502);
+      }
+    }
+
     if (url.pathname === '/id' || url.pathname.startsWith('/id/')) {
       const id = env.IDENTITY.idFromName('global');
       const stub = env.IDENTITY.get(id);
@@ -159,6 +237,11 @@ export class IdentityDO {
         player_id TEXT PRIMARY KEY,
         recovery_hash TEXT NOT NULL,
         created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS player_deck_shelves (
+        player_id TEXT PRIMARY KEY,
+        shelf_json TEXT NOT NULL,
         updated_at INTEGER NOT NULL
       );
     `);
@@ -217,6 +300,28 @@ export class IdentityDO {
     const recoveryHash = await hashRecoveryKey(recoveryKey);
     if (identity.recoveryHash !== recoveryHash) return null;
     return identity;
+  }
+
+  private readDeckShelf(playerId: string) {
+    this.ensureSchema();
+    const rows = this.sql.exec(
+      `SELECT shelf_json AS shelfJson, updated_at AS updatedAt
+       FROM player_deck_shelves
+       WHERE player_id = ?
+       LIMIT 1`,
+      playerId,
+    ).toArray() as Array<{ shelfJson: string; updatedAt: number }>;
+    const row = rows[0];
+    if (!row) return null;
+    try {
+      const shelf = JSON.parse(row.shelfJson);
+      return {
+        shelf: Array.isArray(shelf) ? shelf : [],
+        updatedAt: toInt(row.updatedAt, 0),
+      };
+    } catch {
+      return { shelf: [], updatedAt: toInt(row.updatedAt, 0) };
+    }
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -297,6 +402,78 @@ export class IdentityDO {
         recoveryKey: nextRecoveryKey,
         createdAt: toInt(verified.createdAt, rotatedAt),
         rotatedAt,
+      });
+    }
+
+    if (url.pathname === '/id/decks/load') {
+      const body = await this.readJson(request);
+      const playerId = normalizePlayerId(body.playerId);
+      const recoveryKey = normalizeRecoveryKey(body.recoveryKey);
+      if (!PLAYER_ID_PATTERN.test(playerId) || !RECOVERY_KEY_PATTERN.test(recoveryKey)) {
+        return jsonResponse({ ok: false, error: 'invalid_format' }, 400);
+      }
+      const verified = await this.verifyIdentity(playerId, recoveryKey);
+      if (!verified) {
+        return jsonResponse({ ok: false, error: 'invalid_credentials' }, 401);
+      }
+      const saved = this.readDeckShelf(playerId);
+      return jsonResponse({
+        ok: true,
+        backend: 'cloudflare-do',
+        playerId,
+        shelf: saved?.shelf ?? [],
+        hasSave: !!saved,
+        updatedAt: saved?.updatedAt ?? null,
+      });
+    }
+
+    if (url.pathname === '/id/decks/save') {
+      const body = await this.readJson(request);
+      const playerId = normalizePlayerId(body.playerId);
+      const recoveryKey = normalizeRecoveryKey(body.recoveryKey);
+      if (!PLAYER_ID_PATTERN.test(playerId) || !RECOVERY_KEY_PATTERN.test(recoveryKey)) {
+        return jsonResponse({ ok: false, error: 'invalid_format' }, 400);
+      }
+      const verified = await this.verifyIdentity(playerId, recoveryKey);
+      if (!verified) {
+        return jsonResponse({ ok: false, error: 'invalid_credentials' }, 401);
+      }
+      if (!Array.isArray(body.shelf)) {
+        return jsonResponse({ ok: false, error: 'invalid_shelf' }, 400);
+      }
+      if (body.shelf.length > MAX_SAVED_DECKS) {
+        return jsonResponse({ ok: false, error: 'too_many_decks' }, 413);
+      }
+      const shelfJson = JSON.stringify(body.shelf);
+      const shelfBytes = new TextEncoder().encode(shelfJson).byteLength;
+      if (shelfBytes > MAX_SHELF_JSON_BYTES) {
+        return jsonResponse({ ok: false, error: 'shelf_too_large' }, 413);
+      }
+      const updatedAt = Date.now();
+      this.ensureSchema();
+      this.sql.exec(
+        `INSERT INTO player_deck_shelves (player_id, shelf_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(player_id) DO UPDATE SET
+           shelf_json = excluded.shelf_json,
+           updated_at = excluded.updated_at`,
+        playerId,
+        shelfJson,
+        updatedAt,
+      );
+      this.sql.exec(
+        `UPDATE player_identities
+         SET updated_at = ?
+         WHERE player_id = ?`,
+        updatedAt,
+        playerId,
+      );
+      return jsonResponse({
+        ok: true,
+        backend: 'cloudflare-do',
+        playerId,
+        deckCount: body.shelf.length,
+        updatedAt,
       });
     }
 

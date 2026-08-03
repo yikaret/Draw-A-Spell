@@ -65,6 +65,7 @@ const AVATAR_NAMES = [
   'Deathspeaker',
   'Dragonlord',
   'Druid',
+  'Lavamancer',
   'Elementalist',
   'Enchantress',
   'Magician',

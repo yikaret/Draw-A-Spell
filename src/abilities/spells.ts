@@ -19,7 +19,7 @@ export type SpellAbility = {
   code: string; // e.g., 'LIGHTNING_BOLT'
   targeting: SpellTargeting;
   canCast?(ctx: AbilityCtx, card: unknown): boolean;
-  resolve(ctx: AbilityCtx, params: SpellParams): void | boolean;
+  resolve(ctx: AbilityCtx, params: SpellParams): void | boolean | Promise<void | boolean>;
 };
 
 // ---------------- Registry ----------------
@@ -60,7 +60,35 @@ export type SpellHostHelpers = {
     allowCancel?: boolean;
     cancelLabel?: string;
   }) => Promise<number | null>;
+  selectOneForPid?: (pid: AbilityCtx['pid'], opts: {
+    title: string;
+    message?: string;
+    options: Array<{ label: string; value: number }>;
+    allowCancel?: boolean;
+    cancelLabel?: string;
+  }) => Promise<number | null>;
+  selectMany?: (opts: {
+    title: string;
+    message?: string;
+    options: Array<{ label: string; value: number }>;
+    initialSelected?: number[];
+    allowEmpty?: boolean;
+    confirmLabel?: string;
+    cancelLabel?: string;
+  }) => Promise<number[] | null>;
+  promptText?: (opts: {
+    title: string;
+    message?: string;
+    defaultValue?: string;
+    placeholder?: string;
+    confirmLabel?: string;
+    cancelLabel?: string;
+    allowEmpty?: boolean;
+  }) => Promise<string | null>;
   requestGameSync?: () => void;
+  getCarriedArtifacts?: (g: any, unit: any) => any[];
+  isSiteWater?: (g: any, site: any, x: number, y: number) => boolean;
+  healAvatarLife?: (g: any, pid: AbilityCtx['pid'], amount: number) => number;
 
   // Optional engine helpers (already present in your file)
   unitArrayAtRegion?: (g: any, x: number, y: number, region: any) => any[];
@@ -105,6 +133,9 @@ export type SpellHostHelpers = {
     }
   ) => void;
 
+  grantUnitStealth?: (g: any, unit: any) => boolean;
+  clearUnitStealth?: (g: any, unit: any, opts?: { permanent?: boolean; preserveGrant?: boolean }) => boolean;
+
   // Optional: let spells refresh artifact passives after forced drops
   refreshUnitArtifactPassives?: (g: any, unit: any) => void;
   resolveAdventureTargetSite?: (g: any, pid: any, x: number, y: number, materialize?: boolean) => any;
@@ -135,12 +166,12 @@ export function getCurrentRandomCtx(): AbilityCtx | null {
  * Execute a spell. App handles cost + cemetery/log/threshold afterward.
  * We rely on `card.spellCode` (computed in App.tsx).
  */
-export function runSpell(
+export async function runSpell(
   g: AbilityCtx['state'],
   pid: AbilityCtx['pid'],
   card: { name: string; spellCode?: string },
   params: SpellParams
-): boolean {
+): Promise<boolean> {
   let code = card.spellCode;
   if (!code && card.name) {
     code = card.name
@@ -179,7 +210,7 @@ export function runSpell(
   (g as any)._forceMoveSourcePid = pid;
   let success = true;
   try {
-    const result = ability.resolve(ctx, params);
+    const result = await ability.resolve(ctx, params);
     if (result === false) success = false;
   } finally {
     CURRENT_RANDOM_CTX = null;

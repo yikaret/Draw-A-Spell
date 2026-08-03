@@ -32,6 +32,16 @@ export default defineConfig(({ mode }) => {
       host: true,
       port: 5173,
       strictPort: true,
+      proxy: {
+        '/curiosa-trpc': {
+          target: 'https://curiosa.io',
+          changeOrigin: true,
+          rewrite: (requestPath) => requestPath.replace(/^\/curiosa-trpc/, ''),
+          headers: {
+            Origin: 'https://curiosa.io',
+          },
+        },
+      },
       hmr: {
         protocol: 'ws',
         port: 5173,

@@ -106,6 +106,7 @@ export interface GameOver {
 
 export interface TurnFlags {
   drewThisTurn?: boolean;     // prevents multiple draws in the same start phase
+  mustPlayOpeningSite?: boolean; // opening domain is not established until the Avatar's start tile has a site
 }
 
 export interface PlayerView {

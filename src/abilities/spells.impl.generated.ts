@@ -11,6 +11,7 @@
 
 import type { AbilityCtx } from './avatars';
 import { registerSpells, getSpellHostHelpers, getCurrentRandomCtx } from './spells';
+import { applyShrinkEffect } from './shrink';
 import { releaseAuraSourceCard } from '../aura.helpers';
 
 /* -----------------------------------------------------------------------------
@@ -43,8 +44,13 @@ function _unitsAtTileInRegion(g: any, x: number, y: number, region: any) {
 function _regionAllowedForUnitAtCell(u: any, region: any, cell: any): boolean {
   if (!cell) return false;
   const site = cell.site;
+  const waterbound =
+    u?._waterbound === true ||
+    u?._srcCard?._waterbound === true ||
+    /\bwaterbound\b/i.test(String(u?.text ?? '')) ||
+    /\bwaterbound\b/i.test(String(u?._srcCard?.text ?? ''));
   if (u.kind === 'Avatar') return region === 'surface' && !!site && !site.rubble;
-  if (region === 'surface') return !!site && !site.rubble;
+  if (region === 'surface') return !!site && !site.rubble && (!waterbound || !!site.isWater);
   if (region === 'void') return !!u.voidwalk && !cell.site;
   if (region === 'underground') return !!u.burrowing && !!site && !site.isWater;
   if (region === 'underwater') return !!u.submerge && !!site && !!site.isWater;
@@ -242,7 +248,122 @@ function _isCpuPlayerLocal(g: any, pid: any): boolean {
   return false;
 }
 
-function _drawOneWithChoiceLocal(g: any, pid: any, label: string): boolean {
+async function _selectOneIndexLocal(
+  g: any,
+  pid: any,
+  title: string,
+  message: string,
+  options: string[],
+  opts?: { allowCancel?: boolean; cancelLabel?: string },
+): Promise<number | null> {
+  if (_isCpuPlayerLocal(g, pid)) return options.length > 0 ? 0 : null;
+  const helpers = getSpellHostHelpers() as any;
+  if (typeof helpers?.selectOneForPid === 'function') {
+    const choice = await helpers.selectOneForPid(pid, {
+      title,
+      message,
+      options: options.map((label, index) => ({ label, value: index })),
+      allowCancel: opts?.allowCancel ?? true,
+      cancelLabel: opts?.cancelLabel,
+    });
+    if (choice == null || choice < 0 || choice >= options.length) return null;
+    return choice;
+  }
+  if (typeof helpers?.selectOne === 'function') {
+    const choice = await helpers.selectOne({
+      title,
+      message,
+      options: options.map((label, index) => ({ label, value: index })),
+      allowCancel: opts?.allowCancel ?? true,
+      cancelLabel: opts?.cancelLabel,
+    });
+    if (choice == null || choice < 0 || choice >= options.length) return null;
+    return choice;
+  }
+  return null;
+}
+
+async function _selectManyIndicesLocal(
+  g: any,
+  pid: any,
+  title: string,
+  message: string,
+  options: string[],
+  opts?: { initialSelected?: number[]; allowEmpty?: boolean; confirmLabel?: string; cancelLabel?: string },
+): Promise<number[] | null> {
+  if (_isCpuPlayerLocal(g, pid)) {
+    const initial = opts?.initialSelected ?? [];
+    if (initial.length > 0) return initial;
+    if (options.length === 0) return opts?.allowEmpty === false ? null : [];
+    return [0];
+  }
+  const helpers = getSpellHostHelpers() as any;
+  if (typeof helpers?.selectMany === 'function') {
+    const picked = await helpers.selectMany({
+      title,
+      message,
+      options: options.map((label, index) => ({ label, value: index })),
+      initialSelected: opts?.initialSelected,
+      allowEmpty: opts?.allowEmpty,
+      confirmLabel: opts?.confirmLabel,
+      cancelLabel: opts?.cancelLabel,
+    });
+    if (!picked) return null;
+    return picked.filter((value: number) => Number.isFinite(value) && value >= 0 && value < options.length);
+  }
+  return null;
+}
+
+async function _promptTextLocal(
+  g: any,
+  pid: any,
+  title: string,
+  message: string,
+  defaultValue = '',
+  opts?: { placeholder?: string; confirmLabel?: string; cancelLabel?: string; allowEmpty?: boolean },
+): Promise<string | null> {
+  if (_isCpuPlayerLocal(g, pid)) {
+    const value = defaultValue ?? '';
+    if (opts?.allowEmpty === false && value.trim() === '') return null;
+    return value;
+  }
+  const helpers = getSpellHostHelpers() as any;
+  if (typeof helpers?.promptText === 'function') {
+    return await helpers.promptText({
+      title,
+      message,
+      defaultValue,
+      placeholder: opts?.placeholder,
+      confirmLabel: opts?.confirmLabel,
+      cancelLabel: opts?.cancelLabel,
+      allowEmpty: opts?.allowEmpty,
+    });
+  }
+  return null;
+}
+
+async function _promptIntLocal(
+  g: any,
+  pid: any,
+  title: string,
+  message: string,
+  defaultValue: number,
+  opts?: { min?: number; max?: number; allowEmpty?: boolean; confirmLabel?: string; cancelLabel?: string },
+): Promise<number | null> {
+  const raw = await _promptTextLocal(g, pid, title, message, String(defaultValue), {
+    allowEmpty: opts?.allowEmpty ?? false,
+    confirmLabel: opts?.confirmLabel,
+    cancelLabel: opts?.cancelLabel,
+  });
+  if (raw == null) return null;
+  const parsed = parseInt(raw.trim(), 10);
+  if (!Number.isFinite(parsed)) return null;
+  if (opts?.min != null && parsed < opts.min) return null;
+  if (opts?.max != null && parsed > opts.max) return null;
+  return parsed;
+}
+
+async function _drawOneWithChoiceLocal(g: any, pid: any, label: string): Promise<boolean> {
   const spellbookLeft = g.decks?.[pid]?.spellbook?.length ?? 0;
   const atlasLeft = g.decks?.[pid]?.atlas?.length ?? 0;
   if (spellbookLeft === 0 && atlasLeft === 0) return false;
@@ -256,15 +377,18 @@ function _drawOneWithChoiceLocal(g: any, pid: any, label: string): boolean {
   const options: string[] = [];
   if (spellbookLeft > 0) options.push(`1) Spellbook (${spellbookLeft} remaining)`);
   if (atlasLeft > 0) options.push(`2) Atlas (${atlasLeft} remaining)`);
-  options.push('0 = stop');
-
-  const preferred = spellbookLeft > 0 ? '1' : atlasLeft > 0 ? '2' : '0';
-  const ans = typeof window !== 'undefined'
-    ? window.prompt(`${label}\n${options.join('\n')}`, preferred)
-    : null;
-  const choice = ans != null ? parseInt(ans, 10) : 0;
-  if (choice === 1 && spellbookLeft > 0) return _drawFromSpellbook(g, pid, 1) > 0;
-  if (choice === 2 && atlasLeft > 0) return _drawFromAtlas(g, pid, 1) > 0;
+  const choice = await _selectOneIndexLocal(
+    g,
+    pid,
+    label,
+    'Choose which deck to draw from.',
+    options,
+    { allowCancel: true, cancelLabel: 'Stop' },
+  );
+  if (choice === 0 && spellbookLeft > 0) return _drawFromSpellbook(g, pid, 1) > 0;
+  if (((choice === 1 && spellbookLeft > 0 && atlasLeft > 0) || (choice === 0 && spellbookLeft === 0 && atlasLeft > 0))) {
+    return _drawFromAtlas(g, pid, 1) > 0;
+  }
   return false;
 }
 
@@ -317,25 +441,79 @@ function _randomElement<T>(arr: readonly T[], context?: string, labels?: string[
   return arr[Math.min(arr.length - 1, Math.max(0, idx))];
 }
 
-function _chooseCardinalDirection(label: string, exclude: string[] = []): 'N' | 'S' | 'E' | 'W' | null {
+async function _chooseCardinalDirection(
+  g: any,
+  pid: any,
+  label: string,
+  exclude: string[] = [],
+): Promise<'N' | 'S' | 'E' | 'W' | null> {
   const allowed: Array<'N' | 'S' | 'E' | 'W'> = (['N', 'S', 'E', 'W'] as const).filter(
     (dir) => !exclude.some((e) => e.toUpperCase() === dir)
   ) as Array<'N' | 'S' | 'E' | 'W'>;
   if (allowed.length === 0) return null;
+  const choice = await _selectOneIndexLocal(
+    g,
+    pid,
+    label,
+    'Choose a direction.',
+    allowed.map((dir) => {
+      if (dir === 'N') return 'North';
+      if (dir === 'S') return 'South';
+      if (dir === 'E') return 'East';
+      return 'West';
+    }),
+    { allowCancel: true, cancelLabel: 'Cancel' },
+  );
+  if (choice == null) return null;
+  return allowed[choice] ?? null;
+}
 
-  const promptLabel = `${label}\nOptions: ${allowed.join(', ')}`;
-  if (typeof window !== 'undefined' && typeof window.prompt === 'function') {
-    const ans = window.prompt(promptLabel, allowed[0]);
-    if (!ans) return null;
-    const dir = ans.trim().toUpperCase();
-    if (dir === 'N' || dir === 'S' || dir === 'E' || dir === 'W') {
-      if (exclude.some((e) => e.toUpperCase() === dir)) return null;
-      return dir;
+async function _chooseDirectionSetLocal(
+  g: any,
+  pid: any,
+  title: string,
+  message: string,
+  directions: string[],
+): Promise<string | null> {
+  if (directions.length === 0) return null;
+  const labels = directions.map((dir) => {
+    switch (dir) {
+      case 'N': return 'North';
+      case 'S': return 'South';
+      case 'E': return 'East';
+      case 'W': return 'West';
+      case 'NE': return 'Northeast';
+      case 'NW': return 'Northwest';
+      case 'SE': return 'Southeast';
+      case 'SW': return 'Southwest';
+      default: return dir;
     }
-    return null;
-  }
+  });
+  const picked = await _selectOneIndexLocal(g, pid, title, message, labels, {
+    allowCancel: true,
+    cancelLabel: 'Cancel',
+  });
+  if (picked == null) return null;
+  return directions[picked] ?? null;
+}
 
-  return allowed[0] ?? null;
+async function _confirmLocal(
+  g: any,
+  pid: any,
+  title: string,
+  message: string,
+  opts?: { confirmLabel?: string; cancelLabel?: string },
+): Promise<boolean> {
+  if (_isCpuPlayerLocal(g, pid)) return true;
+  const picked = await _selectOneIndexLocal(
+    g,
+    pid,
+    title,
+    message,
+    [opts?.confirmLabel ?? 'Confirm', opts?.cancelLabel ?? 'Cancel'],
+    { allowCancel: true, cancelLabel: opts?.cancelLabel ?? 'Cancel' },
+  );
+  return picked === 0;
 }
 
 
@@ -564,6 +742,32 @@ function _canGainStealth(unit: any): boolean {
   if (unit.kind === 'Avatar') return false;
   return !((unit as any)._permanentStealthLoss);
 }
+function _grantStealth(g: any, unit: any): boolean {
+  const helpers = getSpellHostHelpers() as any;
+  if (helpers?.grantUnitStealth) return !!helpers.grantUnitStealth(g, unit);
+  if (!_canGainStealth(unit)) return false;
+  const hadStealth = !!unit?.stealth;
+  unit._stealthGranted = true;
+  unit._stealthBroken = false;
+  unit.stealth = true;
+  return !hadStealth;
+}
+function _clearStealth(g: any, unit: any, opts?: { permanent?: boolean; preserveGrant?: boolean }): boolean {
+  const helpers = getSpellHostHelpers() as any;
+  if (helpers?.clearUnitStealth) return !!helpers.clearUnitStealth(g, unit, opts);
+  if (!unit || unit.kind === 'Avatar') return false;
+  const hadStealth = !!unit.stealth;
+  if (!opts?.preserveGrant) unit._stealthGranted = false;
+  unit._stealthBroken = true;
+  if (opts?.permanent) unit._permanentStealthLoss = true;
+  unit.stealth = false;
+  const infiltrate = unit._infiltrate;
+  if (infiltrate?.originalPid != null) {
+    unit.player = infiltrate.originalPid;
+    delete unit._infiltrate;
+  }
+  return hadStealth;
+}
 function insideBoard(g: any, x: number, y: number): boolean {
   const h = getSpellHostHelpers() as any;
   if (h && typeof h.inside === 'function') return h.inside(g, x, y);
@@ -697,6 +901,10 @@ function siteUnderDroughtLocal(g: any, x: number, y: number): boolean {
 }
 
 function isSiteWaterLocal(g: any, site: any, x: number, y: number): boolean {
+  const helpers = getSpellHostHelpers() as any;
+  if (typeof helpers?.isSiteWater === 'function') {
+    return !!helpers.isSiteWater(g, site, x, y);
+  }
   if (!site) return false;
   if (!site.isWater) return false;
   if (siteUnderDroughtLocal(g, x, y)) return false;
@@ -978,6 +1186,10 @@ function _countWaterBodySitesLocal(g: any, x: number, y: number): number {
 
 function _healAvatarLifeLocal(g: any, pid: any, amount: number): number {
   if (amount <= 0) return 0;
+  const helpers = getSpellHostHelpers() as any;
+  if (typeof helpers?.healAvatarLife === 'function') {
+    return Math.max(0, Number(helpers.healAvatarLife(g, pid, amount)) || 0);
+  }
   const avatar = g.avatars?.[pid];
   if (!avatar) return 0;
   if (avatar.deathsDoor) return 0;
@@ -1029,7 +1241,7 @@ export function installGeneratedSpells(): void {
     {
       code: 'BROWSE',
       targeting: 'none',
-      resolve(ctx: AbilityCtx) {
+      async resolve(ctx: AbilityCtx) {
         const h = getSpellHostHelpers();
         if (!h) { pushLog(ctx.state, 'Browse could not resolve: helpers not provided.'); return; }
         h.castBrowse(ctx.state as any, ctx.pid as any, 5, 1);
@@ -1060,7 +1272,7 @@ export function installGeneratedSpells(): void {
     {
       code: 'CALL_TO_WAR',
       targeting: 'none',
-      resolve(ctx: AbilityCtx) {
+      async resolve(ctx: AbilityCtx) {
         const g: any = ctx.state;
         const pid: any = ctx.pid;
         const deck: any[] = g.decks?.[pid]?.spellbook;
@@ -1084,19 +1296,19 @@ export function installGeneratedSpells(): void {
 
         let choice = matches[0];
         if (matches.length > 1) {
-          const menu = matches
-            .map((entry, i) => `${i + 1}) ${entry.card.name}`)
-            .join('\n');
-          const ans = window.prompt(
-            `Call to War — choose an Exceptional Mortal:\n${menu}\n0 = cancel`,
-            '1'
+          const idx = await _selectOneIndexLocal(
+            g,
+            pid,
+            'Call to War',
+            'Choose an Exceptional Mortal to reveal and put into your hand.',
+            matches.map((entry) => `${entry.card.name}`),
+            { allowCancel: true, cancelLabel: 'Cancel' },
           );
-          const idx = ans ? parseInt(ans, 10) : 0;
-          if (!Number.isFinite(idx) || idx <= 0 || idx > matches.length) {
+          if (idx == null) {
             pushLog(g, 'Call to War search cancelled.');
             return;
           }
-          choice = matches[idx - 1];
+          choice = matches[idx];
         }
 
         const [picked] = deck.splice(choice.index, 1);
@@ -1110,7 +1322,7 @@ export function installGeneratedSpells(): void {
     {
       code: 'COMMON_SENSE',
       targeting: 'none',
-      resolve(ctx: AbilityCtx) {
+      async resolve(ctx: AbilityCtx) {
         const g: any = ctx.state;
         const pid: any = ctx.pid;
         const deck: any[] = g.decks?.[pid]?.spellbook;
@@ -1129,19 +1341,19 @@ export function installGeneratedSpells(): void {
 
         let choice = matches[0];
         if (matches.length > 1) {
-          const menu = matches
-            .map((entry, i) => `${i + 1}) ${entry.card.name}`)
-            .join('\n');
-          const ans = window.prompt(
-            `Common Sense — choose an Ordinary card:\n${menu}\n0 = cancel`,
-            '1'
+          const idx = await _selectOneIndexLocal(
+            g,
+            pid,
+            'Common Sense',
+            'Choose an Ordinary card to reveal and put into your hand.',
+            matches.map((entry) => `${entry.card.name}`),
+            { allowCancel: true, cancelLabel: 'Cancel' },
           );
-          const idx = ans ? parseInt(ans, 10) : 0;
-          if (!Number.isFinite(idx) || idx <= 0 || idx > matches.length) {
+          if (idx == null) {
             pushLog(g, 'Common Sense search cancelled.');
             return;
           }
-          choice = matches[idx - 1];
+          choice = matches[idx];
         }
 
         const [picked] = deck.splice(choice.index, 1);
@@ -1157,7 +1369,7 @@ export function installGeneratedSpells(): void {
     {
       code: 'ASSORTED_ANIMALS',
       targeting: 'none',
-      resolve(ctx: AbilityCtx) {
+      async resolve(ctx: AbilityCtx) {
         const g: any = ctx.state;
         const pid: any = ctx.pid;
         const deck: any[] | undefined = g.decks?.[pid]?.spellbook;
@@ -1183,24 +1395,19 @@ export function installGeneratedSpells(): void {
         const maxX = Math.max(0, manaAvailable);
         let x = 0;
 
-        if (typeof window !== 'undefined' && typeof window.prompt === 'function') {
-          const ans = window.prompt(
-            `Assorted Animals — choose X (0–${maxX}):`,
-            String(Math.min(3, maxX))
-          );
-          if (ans == null) {
-            pushLog(g, 'Assorted Animals cancelled.');
-            return;
-          }
-          const parsed = parseInt(ans, 10);
-          if (!Number.isFinite(parsed) || parsed < 0 || parsed > maxX) {
-            pushLog(g, 'Assorted Animals cancelled (invalid X).');
-            return;
-          }
-          x = parsed;
-        } else {
-          x = maxX;
+        const pickedX = await _promptIntLocal(
+          g,
+          pid,
+          'Assorted Animals',
+          `Choose X (0-${maxX}).`,
+          Math.min(3, maxX),
+          { min: 0, max: maxX, allowEmpty: false, confirmLabel: 'Choose', cancelLabel: 'Cancel' },
+        );
+        if (pickedX == null) {
+          pushLog(g, 'Assorted Animals cancelled.');
+          return;
         }
+        x = pickedX;
 
         if (x > 0) {
           g.mana[pid] = manaAvailable - x;
@@ -1230,11 +1437,6 @@ export function installGeneratedSpells(): void {
         };
 
         while (remaining > 0 && pool.length > 0) {
-          if (typeof window === 'undefined' || typeof window.prompt !== 'function') {
-            if (!selectAuto()) break;
-            continue;
-          }
-
           const options = pool.filter((entry) => {
             const cost = typeof entry.card.cost === 'number' ? entry.card.cost : 0;
             if (cost > remaining) return false;
@@ -1247,39 +1449,19 @@ export function installGeneratedSpells(): void {
           });
 
           if (options.length === 0) break;
-
-          if (typeof window === 'undefined' || typeof window.prompt !== 'function') {
-            const choice = options.reduce<{ card: any; index: number } | null>((best, cur) => {
-              const curCost = typeof cur.card.cost === 'number' ? cur.card.cost : 0;
-              if (!best) return cur;
-              const bestCost = typeof best.card.cost === 'number' ? best.card.cost : 0;
-              return curCost > bestCost ? cur : best;
-            }, null);
-            if (!choice) break;
-            picks.push(choice);
-            remaining -= typeof choice.card.cost === 'number' ? choice.card.cost : 0;
-            pool = pool.filter((entry) => entry.card.name !== choice.card.name);
-            continue;
-          }
-
-          const menu = options
-            .map(
-              (entry, i) =>
-                `${i + 1}) ${entry.card.name} — Cost ${typeof entry.card.cost === 'number' ? entry.card.cost : 0}`
-            )
-            .join('\n');
-          const sel = window.prompt(
-            `Assorted Animals — remaining mana ${remaining}.\n${menu}\n0 = finish`,
-            '1'
+          const pickIndex = await _selectOneIndexLocal(
+            g,
+            pid,
+            'Assorted Animals',
+            `Remaining mana: ${remaining}. Choose a Beast to recruit.`,
+            options.map(
+              (entry) =>
+                `${entry.card.name} — Cost ${typeof entry.card.cost === 'number' ? entry.card.cost : 0}`
+            ),
+            { allowCancel: true, cancelLabel: 'Finish' },
           );
-          if (sel == null) break;
-          const pickIndex = parseInt(sel, 10);
-          if (!Number.isFinite(pickIndex) || pickIndex < 0 || pickIndex > options.length) {
-            pushLog(g, 'Assorted Animals selection cancelled.');
-            break;
-          }
-          if (pickIndex === 0) break;
-          const choice = options[pickIndex - 1];
+          if (pickIndex == null) break;
+          const choice = options[pickIndex];
           const cost = typeof choice.card.cost === 'number' ? choice.card.cost : 0;
           if (cost > remaining) {
             pushLog(g, `${choice.card.name} exceeds the remaining X. Choose again.`);
@@ -1601,9 +1783,10 @@ export function installGeneratedSpells(): void {
     {
       code: 'BURY',
       targeting: 'click-tile',
-      resolve(ctx: AbilityCtx, params) {
+      async resolve(ctx: AbilityCtx, params) {
         if (params.kind !== 'click') return;
         const g: any = ctx.state;
+        const pid: any = (ctx as any).pid;
         const tx = params.x;
         const ty = params.y;
         const region = g.viewRegion ?? 'surface';
@@ -1624,18 +1807,21 @@ export function installGeneratedSpells(): void {
 
         let choice = options[0];
         if (options.length > 1) {
-          const menu = options
-            .map((opt, i) =>
-              `${i + 1}) ${opt.kind === 'unit' ? opt.ref.name : `${opt.ref.name} (artifact)`}`
-            )
-            .join('\n');
-          const ans = window.prompt(`Bury — choose a target to burrow:\n${menu}\n0 = cancel`, '1');
-          const idx = ans ? parseInt(ans, 10) : 0;
-          if (!Number.isFinite(idx) || idx <= 0 || idx > options.length) {
+          const idx = await _selectOneIndexLocal(
+            g,
+            pid,
+            'Bury',
+            'Choose a target to burrow.',
+            options.map((opt) =>
+              opt.kind === 'unit' ? opt.ref.name : `${opt.ref.name} (artifact)`
+            ),
+            { allowCancel: true, cancelLabel: 'Cancel' },
+          );
+          if (idx == null) {
             pushLog(g, 'Bury cancelled.');
             return;
           }
-          choice = options[idx - 1];
+          choice = options[idx];
         }
 
         if (choice.kind === 'unit') {
@@ -1719,7 +1905,7 @@ registerSpells([
   {
     code: 'APPRENTICE_WIZARD',
     targeting: 'none',
-    resolve(ctx) {
+    async resolve(ctx) {
       const g: any = ctx.state;
     const pid: any = ctx.pid;
       const av = g.avatars?.[pid]; if (!av) return;
@@ -1765,7 +1951,7 @@ registerSpells([
   {
   code: 'FIREBALL',
   targeting: 'click-tile',
-  resolve(ctx, params) {
+  async resolve(ctx, params) {
     if (params.kind !== 'click') return;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
@@ -1801,7 +1987,7 @@ registerSpells([
   code: 'BLINK',
   // Click a friendly unit; then choose a nearby legal destination; draw 1 spell after moving.
   targeting: 'click-unit',
-  resolve(ctx, params) {
+  async resolve(ctx, params) {
     if (params.kind !== 'click') return;
     const g: any = ctx.state as any;
     const pid: any = ctx.pid as any;
@@ -1858,12 +2044,12 @@ registerSpells([
   {
     code: 'BALL_LIGHTNING',
     targeting: 'none',
-    resolve(ctx) {
+    async resolve(ctx) {
       const g: any = ctx.state;
       const pid: any = ctx.pid;
       const caster = findCaster(g, pid);
       if (!caster) { pushLog(g, 'Ball Lightning fizzles — no caster found.'); return; }
-      const dir = _chooseCardinalDirection('Ball Lightning — choose initial direction (N,S,E,W):');
+      const dir = await _chooseCardinalDirection(g, pid, 'Ball Lightning — choose initial direction (N,S,E,W):');
       if (!dir) { pushLog(g, 'Ball Lightning dissipates without a direction.'); return; }
       const rotate: Record<string, 'N' | 'S' | 'E' | 'W'> = { N: 'E', E: 'S', S: 'W', W: 'N' };
       const deltas: Record<'N' | 'S' | 'E' | 'W', [number, number]> = {
@@ -1895,7 +2081,7 @@ registerSpells([
   {
     code: 'FEAST_FOR_CROWS',
     targeting: 'none',
-    resolve(ctx) {
+    async resolve(ctx) {
       const g: any = ctx.state;
       const pid: any = ctx.pid;
       const opponent = _opponentPid(g, pid);
@@ -1928,9 +2114,14 @@ registerSpells([
       );
 
       const suggested = options[0] ?? '';
-      const ans = typeof window !== 'undefined' && typeof window.prompt === 'function'
-        ? window.prompt('Feast for Crows — name a spell:', suggested)
-        : suggested;
+      const ans = await _promptTextLocal(
+        g,
+        pid,
+        'Feast for Crows',
+        'Name a spell to banish from the opponent hand, spellbook, and cemetery.',
+        suggested,
+        { allowEmpty: false, confirmLabel: 'Name Spell', cancelLabel: 'Cancel' },
+      );
       if (!ans) { pushLog(g, 'Feast for Crows cancelled.'); return; }
       const targetName = ans.trim().toLowerCase();
       if (!targetName) { pushLog(g, 'Feast for Crows cancelled.'); return; }
@@ -1965,7 +2156,7 @@ registerSpells([
   {
     code: 'KING_S_COUNCIL',
     targeting: 'none',
-    resolve(ctx) {
+    async resolve(ctx) {
       const g: any = ctx.state;
       const pid: any = ctx.pid;
       let count = 0;
@@ -2082,15 +2273,15 @@ registerSpells([
   {
     code: 'BURNING_HANDS',
     targeting: 'none',
-    resolve(ctx) {
+    async resolve(ctx) {
       const g: any = ctx.state;
       const pid: any = ctx.pid;
       const caster = findCaster(g, pid);
       if (!caster) { pushLog(g, 'Burning Hands fizzles — no caster found.'); return; }
       if (!_isMortalUnit(caster)) { pushLog(g, 'Burning Hands requires an allied Mortal to cast.'); return; }
-      const dirA = _chooseCardinalDirection('Burning Hands — choose first direction (N,S,E,W):');
+      const dirA = await _chooseCardinalDirection(g, pid, 'Burning Hands — choose first direction (N,S,E,W):');
       if (!dirA) { pushLog(g, 'Burning Hands cancelled (no first direction).'); return; }
-      const dirB = _chooseCardinalDirection('Burning Hands — choose second (different) direction:', [dirA]);
+      const dirB = await _chooseCardinalDirection(g, pid, 'Burning Hands — choose second (different) direction:', [dirA]);
       if (!dirB) { pushLog(g, 'Burning Hands cancelled (no second direction).'); return; }
       const deltas: Record<'N' | 'S' | 'E' | 'W', [number, number]> = { N: [0, -1], S: [0, 1], E: [1, 0], W: [-1, 0] };
       const region = (caster as any).region ?? g.viewRegion ?? 'surface';
@@ -2115,7 +2306,7 @@ registerSpells([
   {
     code: 'FIREBREATHING',
     targeting: 'none',
-    resolve(ctx) {
+    async resolve(ctx) {
       const g: any = ctx.state;
       const pid: any = ctx.pid;
       const caster = findCaster(g, pid);
@@ -2124,7 +2315,7 @@ registerSpells([
         pushLog(g, 'Firebreathing requires a Beast or Dragon to cast.');
         return;
       }
-      const dir = _chooseCardinalDirection('Firebreathing — choose a direction (N,S,E,W):');
+      const dir = await _chooseCardinalDirection(g, pid, 'Firebreathing — choose a direction (N,S,E,W):');
       if (!dir) { pushLog(g, 'Firebreathing cancelled.'); return; }
       const deltas: Record<'N' | 'S' | 'E' | 'W', [number, number]> = { N: [0, -1], S: [0, 1], E: [1, 0], W: [-1, 0] };
       const [dx, dy] = deltas[dir];
@@ -2177,7 +2368,7 @@ registerSpells([
   {
     code: 'KNIGHTHOOD',
     targeting: 'none',
-    resolve(ctx) {
+    async resolve(ctx) {
       const g: any = ctx.state;
       const pid: any = ctx.pid;
       const mortals: any[] = [];
@@ -2203,11 +2394,20 @@ registerSpells([
         });
       if (knightCards.length === 0) { pushLog(g, 'Knighthood finds no Knight/Sir/Dame in hand.'); return; }
       let choice = knightCards[0];
-      if (knightCards.length > 1 && typeof window !== 'undefined' && typeof window.prompt === 'function') {
-        const menu = knightCards.map((entry, i) => `${i + 1}) ${entry.card.name}`).join('\n');
-        const ans = window.prompt(`Knighthood — choose a Knight/Sir/Dame to summon at ${host.name}:\n${menu}`, '1');
-        const idx = ans ? parseInt(ans, 10) : 1;
-        if (Number.isFinite(idx) && idx > 0 && idx <= knightCards.length) choice = knightCards[idx - 1];
+      if (knightCards.length > 1) {
+        const idx = await _selectOneIndexLocal(
+          g,
+          pid,
+          'Knighthood',
+          `Choose a Knight, Sir, or Dame to summon at ${host.name}.`,
+          knightCards.map((entry) => `${entry.card.name}`),
+          { allowCancel: true, cancelLabel: 'Cancel' },
+        );
+        if (idx == null) {
+          pushLog(g, 'Knighthood cancelled.');
+          return;
+        }
+        choice = knightCards[idx];
       }
       const [card] = hand.splice(choice.index, 1);
       const token = _tokenFromCard(card, pid, (host as any).x, (host as any).y, (host as any).region ?? 'surface');
@@ -2221,12 +2421,12 @@ registerSpells([
   {
     code: 'LAVA_FLOW',
     targeting: 'none',
-    resolve(ctx) {
+    async resolve(ctx) {
       const g: any = ctx.state;
       const pid: any = ctx.pid;
       const caster = findCaster(g, pid);
       if (!caster) { pushLog(g, 'Lava Flow fizzles — no caster found.'); return; }
-      const dir = _chooseCardinalDirection('Lava Flow — choose a direction (N,S,E,W):');
+      const dir = await _chooseCardinalDirection(g, pid, 'Lava Flow — choose a direction (N,S,E,W):');
       if (!dir) { pushLog(g, 'Lava Flow cancelled.'); return; }
       const deltas: Record<'N' | 'S' | 'E' | 'W', [number, number]> = { N: [0, -1], S: [0, 1], E: [1, 0], W: [-1, 0] };
       const [dx, dy] = deltas[dir];
@@ -2249,7 +2449,7 @@ registerSpells([
   {
     code: 'SHAPESHIFT',
     targeting: 'click-unit',
-    resolve(ctx, params) {
+    async resolve(ctx, params) {
       if (params.kind !== 'click') return;
       const g: any = ctx.state;
       const pid: any = ctx.pid;
@@ -2262,12 +2462,17 @@ registerSpells([
       const top = deck.splice(0, Math.min(5, deck.length));
       const minions = top.filter((c) => c && c.kind === 'Unit');
       let choice: any | null = minions[0] ?? null;
-      if (minions.length > 1 && typeof window !== 'undefined' && typeof window.prompt === 'function') {
-        const menu = minions.map((c, i) => `${i + 1}) ${c.name}`).join('\n');
-        const ans = window.prompt(`Shapeshift — choose a new form:\n${menu}\n0 = cancel`, '1');
-        const idx = ans ? parseInt(ans, 10) : 0;
-        if (!Number.isFinite(idx) || idx <= 0 || idx > minions.length) choice = null;
-        else choice = minions[idx - 1];
+      if (minions.length > 1) {
+        const idx = await _selectOneIndexLocal(
+          g,
+          pid,
+          'Shapeshift',
+          'Choose a new form from the revealed minions.',
+          minions.map((c) => `${c.name}`),
+          { allowCancel: true, cancelLabel: 'Cancel' },
+        );
+        if (idx == null) choice = null;
+        else choice = minions[idx];
       }
       const rest = top.filter((c) => c !== choice);
       _shuffleInPlace(rest, 'Shapeshift');
@@ -2304,12 +2509,12 @@ registerSpells([
   {
     code: 'SNOWBALL',
     targeting: 'none',
-    resolve(ctx) {
+    async resolve(ctx) {
       const g: any = ctx.state;
       const pid: any = ctx.pid;
       const caster = findCaster(g, pid);
       if (!caster) { pushLog(g, 'Snowball fizzles — no caster found.'); return; }
-      const dir = _chooseCardinalDirection('Snowball — choose a direction (N,S,E,W):');
+      const dir = await _chooseCardinalDirection(g, pid, 'Snowball — choose a direction (N,S,E,W):');
       if (!dir) { pushLog(g, 'Snowball cancelled.'); return; }
       const deltas: Record<'N' | 'S' | 'E' | 'W', [number, number]> = { N: [0, -1], S: [0, 1], E: [1, 0], W: [-1, 0] };
       let x = (caster as any).x;
@@ -2339,7 +2544,7 @@ registerSpells([
   {
     code: 'STONE_RAIN',
     targeting: 'click-tile',
-    resolve(ctx, params) {
+    async resolve(ctx, params) {
       if (params.kind !== 'click') return;
       const g: any = ctx.state;
       const pid: any = ctx.pid;
@@ -2407,20 +2612,19 @@ registerSpells([
   {
     code: 'WHIRLWIND',
     targeting: 'click-tile',
-    resolve(ctx, params) {
+    async resolve(ctx, params) {
       if (params.kind !== 'click') return;
       const g: any = ctx.state;
       const pid: any = ctx.pid;
-      const dir = ((): 'CW' | 'CCW' | null => {
-        if (typeof window !== 'undefined' && typeof window.prompt === 'function') {
-          const ans = window.prompt('Whirlwind — direction? (CW/CCW)', 'CW');
-          if (!ans) return null;
-          const v = ans.trim().toUpperCase();
-          if (v === 'CW' || v === 'CCW') return v;
-          return null;
-        }
-        return 'CW';
-      })();
+      const dirIdx = await _selectOneIndexLocal(
+        g,
+        pid,
+        'Whirlwind',
+        'Choose the rotation direction.',
+        ['Clockwise', 'Counter-clockwise'],
+        { allowCancel: true, cancelLabel: 'Cancel' },
+      );
+      const dir = dirIdx == null ? null : (dirIdx === 0 ? 'CW' : 'CCW');
       if (!dir) { pushLog(g, 'Whirlwind cancelled.'); return; }
       const x = params.x;
       const y = params.y;
@@ -2686,7 +2890,7 @@ registerSpells([
 {
   code: 'SLEEP',
   targeting: 'click-unit',
-  resolve(ctx, params) {
+  async resolve(ctx, params) {
     if (params.kind !== 'click') return;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
@@ -2701,14 +2905,19 @@ registerSpells([
 
     let target = tileUnits[0];
     if (tileUnits.length > 1) {
-      const menu = tileUnits.map((u, i) => `${i + 1}) ${u.name} (P${u.player})`).join('\n');
-      const ans = window.prompt(`Sleep — choose a minion:\n${menu}\n0 = cancel`, '1');
-      const idx = ans ? parseInt(ans, 10) : 0;
-      if (!Number.isFinite(idx) || idx <= 0 || idx > tileUnits.length) {
+      const idx = await _selectOneIndexLocal(
+        g,
+        pid,
+        'Sleep',
+        'Choose a minion to put to sleep.',
+        tileUnits.map((u: any) => `${u.name} (P${u.player})`),
+        { allowCancel: true, cancelLabel: 'Cancel' },
+      );
+      if (idx == null) {
         pushLog(g, 'Sleep cancelled.');
         return;
       }
-      target = tileUnits[idx - 1];
+      target = tileUnits[idx];
     }
 
     const dist = _chebyshev(caster.x ?? caster.location?.x ?? 0, caster.y ?? caster.location?.y ?? 0, target.x, target.y);
@@ -2725,15 +2934,14 @@ registerSpells([
 {
   code: 'CONE_OF_FLAME',
   targeting: 'none',
-  resolve(ctx) {
+  async resolve(ctx) {
     const g: any = ctx.state;
     const pid: any = ctx.pid;
     const caster = findCaster(g, pid);
     if (!caster) { pushLog(g, 'Cone of Flame fizzles — no caster found.'); return; }
 
-    const dirAns = window.prompt('Cone of Flame — choose a direction (N, S, E, W):', 'N');
-    if (!dirAns) { pushLog(g, 'Cone of Flame dissipates without a direction.'); return; }
-    const dir = dirAns.trim().toUpperCase();
+    const dir = await _chooseCardinalDirection(g, pid, 'Cone of Flame — choose a direction (N, S, E, W):');
+    if (!dir) { pushLog(g, 'Cone of Flame dissipates without a direction.'); return; }
     const deltas: Record<string, [number, number]> = { N: [0, -1], S: [0, 1], E: [1, 0], W: [-1, 0] };
     const delta = deltas[dir];
     if (!delta) { pushLog(g, 'Cone of Flame requires direction N, S, E, or W.'); return; }
@@ -2809,7 +3017,7 @@ registerSpells([
     if (!_canGainStealth(target)) {
       pushLog(g, `${target.name} cannot gain Stealth (suppressed).`);
     } else {
-      target.stealth = true;
+      _grantStealth(g, target);
     }
     target.tapped = true;
     if (target.kind !== 'Avatar') target.interactedThisTurn = true;
@@ -2893,7 +3101,7 @@ registerSpells([
 {
   code: 'RAISE_DEAD',
   targeting: 'none',
-  resolve(ctx) {
+  async resolve(ctx) {
     const g: any = ctx.state;
     const pid: any = ctx.pid;
     const cemetery: any[] = g.cemetery?.[pid] ?? [];
@@ -2946,7 +3154,7 @@ registerSpells([
 {
   code: 'TELEKINESIS',
   targeting: 'click-tile',
-  resolve(ctx, params) {
+  async resolve(ctx, params) {
     if (params.kind !== 'click') return;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
@@ -2967,11 +3175,16 @@ registerSpells([
 
     let artifact = candidates[0];
     if (candidates.length > 1) {
-      const menu = candidates.map((a: any, i: number) => `${i + 1}) ${a.name}`).join('\n');
-      const ans = window.prompt(`Telekinesis: choose an artifact to snatch:\n${menu}\n0 = cancel`, '1');
-      const k = ans ? parseInt(ans, 10) : 0;
-      if (!Number.isFinite(k) || k <= 0 || k > candidates.length) { pushLog(g, 'Telekinesis cancelled.'); return; }
-      artifact = candidates[k - 1];
+      const idx = await _selectOneIndexLocal(
+        g,
+        pid,
+        'Telekinesis',
+        'Choose an artifact to snatch.',
+        candidates.map((a: any) => `${a.name}`),
+        { allowCancel: true, cancelLabel: 'Cancel' },
+      );
+      if (idx == null) { pushLog(g, 'Telekinesis cancelled.'); return; }
+      artifact = candidates[idx];
     }
 
     const token = caster as any;
@@ -2990,7 +3203,7 @@ registerSpells([
 {
   code: 'FIREBOLTS',
   targeting: 'none',
-  resolve(ctx) {
+  async resolve(ctx) {
     const g: any = ctx.state;
     const pid: any = ctx.pid;
     const caster = findCaster(g, pid);
@@ -3119,10 +3332,8 @@ registerSpells([
       }
     }
 
-    const dirRaw = window.prompt('Firebolts direction (N, S, E, W)?', 'N');
-    if (!dirRaw) { pushLog(g, 'Firebolts cancelled.'); if (requestSync) requestSync(); return; }
-    const dir = dirRaw.trim().toUpperCase();
-    if (!['N', 'S', 'E', 'W'].includes(dir)) { pushLog(g, 'Firebolts: invalid direction.'); if (requestSync) requestSync(); return; }
+    const dir = await _chooseCardinalDirection(g, pid, 'Firebolts direction (N, S, E, W)?');
+    if (!dir) { pushLog(g, 'Firebolts cancelled.'); if (requestSync) requestSync(); return; }
     const delta = dir === 'N' ? [0, -1] : dir === 'S' ? [0, 1] : dir === 'E' ? [1, 0] : [-1, 0];
     void (async () => {
       try {
@@ -3224,7 +3435,7 @@ registerSpells([
 {
   code: 'SCORCHED_EARTH',
   targeting: 'none',
-  resolve(ctx) {
+  async resolve(ctx) {
     const g: any = ctx.state;
     const pid: any = ctx.pid;
     const width = g.width ?? 0;
@@ -3246,44 +3457,25 @@ registerSpells([
     }
 
     let selected = candidates;
-    const canPrompt =
-      typeof window !== 'undefined' &&
-      window != null &&
-      typeof window.prompt === 'function';
-
-    if (canPrompt) {
-      const menu = candidates
-        .map((entry, i) => `${i + 1}) ${entry.name} @ (${entry.x + 1}, ${entry.y + 1})`)
-        .join('\n');
-      const raw = window.prompt(
-        `Scorched Earth — choose sites to destroy (comma separated).\n${menu}\nBlank = all, 0 = cancel`,
-        ''
-      );
-      if (raw === null) {
-        pushLog(g, 'Scorched Earth cancelled.');
+    const picked = await _selectManyIndicesLocal(
+      g,
+      pid,
+      'Scorched Earth',
+      'Choose which of your controlled sites to destroy. Leave empty to destroy all.',
+      candidates.map((entry) => `${entry.name} @ (${entry.x + 1}, ${entry.y + 1})`),
+      { allowEmpty: true, confirmLabel: 'Destroy', cancelLabel: 'Cancel' },
+    );
+    if (picked == null) {
+      pushLog(g, 'Scorched Earth cancelled.');
+      return;
+    }
+    if (picked.length > 0) {
+      selected = picked
+        .map((index) => candidates[index])
+        .filter((entry): entry is { x: number; y: number; name: string } => !!entry);
+      if (selected.length === 0) {
+        pushLog(g, 'Scorched Earth: no valid sites selected.');
         return;
-      }
-      const trimmed = raw.trim();
-      if (trimmed === '0') {
-        pushLog(g, 'Scorched Earth cancelled.');
-        return;
-      }
-      if (trimmed.length > 0) {
-        const picks = trimmed
-          .split(',')
-          .map(s => parseInt(s.trim(), 10))
-          .filter(n => Number.isFinite(n));
-        const chosen: Array<{ x: number; y: number; name: string }> = [];
-        for (const index of picks) {
-          if (index <= 0 || index > candidates.length) continue;
-          const entry = candidates[index - 1];
-          if (!chosen.includes(entry)) chosen.push(entry);
-        }
-        if (chosen.length === 0) {
-          pushLog(g, 'Scorched Earth: no valid sites selected.');
-          return;
-        }
-        selected = chosen;
       }
     }
 
@@ -3330,7 +3522,7 @@ registerSpells([
 {
   code: 'GRAPPLE_SHOT',
   targeting: 'click-unit',
-  resolve(ctx, params) {
+  async resolve(ctx, params) {
     if (params.kind !== 'click') return;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
@@ -3340,10 +3532,8 @@ registerSpells([
     const ally = list[0];
     const caster = findCaster(g, pid);
     if (!caster) { pushLog(g, 'Grapple Shot fizzles — no caster found.'); return; }
-    const dirRaw = window.prompt('Grapple Shot direction (N, S, E, W)?', 'N');
-    if (!dirRaw) { pushLog(g, 'Grapple Shot cancelled.'); return; }
-    const dir = dirRaw.trim().toUpperCase();
-    if (!['N', 'S', 'E', 'W'].includes(dir)) { pushLog(g, 'Grapple Shot: invalid direction.'); return; }
+    const dir = await _chooseCardinalDirection(g, pid, 'Grapple Shot — choose a direction (N, S, E, W):');
+    if (!dir) { pushLog(g, 'Grapple Shot cancelled.'); return; }
 
     const delta = dir === 'N' ? [0, -1] : dir === 'S' ? [0, 1] : dir === 'E' ? [1, 0] : [-1, 0];
 
@@ -3376,8 +3566,13 @@ registerSpells([
       const casterSwing = lethalAmountLocal(g, caster, stillThere, caster.atk ?? caster.power ?? 0);
       damage(g, stillThere, casterSwing);
       pushLog(g, `${caster.name} strikes ${stillThere.name} for ${casterSwing >= 999 ? 'lethal damage' : casterSwing}.`);
-      const promptText = `Grapple Shot: Should ${ally.name} strike ${stillThere.name}?`;
-      const shouldStrike = typeof window !== 'undefined' ? window.confirm(promptText) : false;
+      const shouldStrike = await _confirmLocal(
+        g,
+        pid,
+        'Grapple Shot',
+        `${ally.name} may also strike ${stillThere.name}.`,
+        { confirmLabel: 'Strike', cancelLabel: 'Hold' },
+      );
       if (!shouldStrike) {
         pushLog(g, `${ally.name} holds position without striking ${stillThere.name}.`);
         return;
@@ -3475,7 +3670,7 @@ registerSpells([
     if (!ally) { pushLog(g, 'Fade: target a friendly minion.'); return; }
     const granted = _canGainStealth(ally);
     if (granted) {
-      ally.stealth = true;
+      _grantStealth(g, ally);
       pushLog(g, `${ally.name} fades into the shadows.`);
     } else {
       pushLog(g, `${ally.name} cannot gain Stealth (suppressed).`);
@@ -3492,7 +3687,7 @@ registerSpells([
 {
   code: 'FLANKING_MANEUVER',
   targeting: 'click-tile',
-  resolve(ctx, params) {
+  async resolve(ctx, params) {
     if (params.kind !== 'click') return;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
@@ -3545,40 +3740,25 @@ registerSpells([
       return;
     }
 
-    const selectOne = typeof helpers?.selectOne === 'function' ? helpers.selectOne : null;
-    if (selectOne) {
-      void (async () => {
-        const choice = await selectOne({
-          title: 'Flanking Maneuver',
-          message: 'Choose a destination to reposition your allies.',
-          options: candidates.map((p, i) => ({
-            label: `(${p.x + 1}, ${p.y + 1})`,
-            value: i,
-          })),
-          allowCancel: true,
-          cancelLabel: 'Cancel',
-        });
-        if (choice == null) {
-          pushLog(g, 'Flanking Maneuver cancelled.');
-          if (requestSync) requestSync();
-          return;
-        }
-        const dest = candidates[choice];
-        if (!dest) {
-          pushLog(g, 'Flanking Maneuver cancelled.');
-          if (requestSync) requestSync();
-          return;
-        }
-        moveAlliesTo(dest);
-      })();
+    const idx = await _selectOneIndexLocal(
+      g,
+      pid,
+      'Flanking Maneuver',
+      'Choose a destination to reposition your allies.',
+      candidates.map((p) => `(${p.x + 1}, ${p.y + 1})`),
+      { allowCancel: true, cancelLabel: 'Cancel' },
+    );
+    if (idx == null) {
+      pushLog(g, 'Flanking Maneuver cancelled.');
+      if (requestSync) requestSync();
       return;
     }
-
-    const menu = candidates.map((p, i) => `${i + 1}) (${p.x + 1},${p.y + 1})`).join('\n');
-    const ans = window.prompt(`Flanking Maneuver — choose destination:\n${menu}\n0 = cancel`, '1');
-    const idx = ans ? parseInt(ans, 10) : 0;
-    if (!Number.isFinite(idx) || idx <= 0 || idx > candidates.length) { pushLog(g, 'Flanking Maneuver cancelled.'); return; }
-    const dest = candidates[idx - 1];
+    const dest = candidates[idx];
+    if (!dest) {
+      pushLog(g, 'Flanking Maneuver cancelled.');
+      if (requestSync) requestSync();
+      return;
+    }
     moveAlliesTo(dest);
   },
 },
@@ -3666,7 +3846,7 @@ registerSpells([
 {
   code: 'UNLIKELY_ALLIANCE',
   targeting: 'none',
-  resolve(ctx) {
+  async resolve(ctx) {
     const g: any = ctx.state;
     const pid: any = ctx.pid;
     const rarities = new Set<string>();
@@ -3685,7 +3865,7 @@ registerSpells([
     let drawn = 0;
     const total = rarities.size;
     for (let i = 0; i < total; i++) {
-      const ok = _drawOneWithChoiceLocal(
+      const ok = await _drawOneWithChoiceLocal(
         g,
         pid,
         `Unlikely Alliance — choose a deck to draw from (${total - i} draw(s) remaining).`
@@ -3776,20 +3956,26 @@ registerSpells([
 {
   code: 'CHAOS_TWISTER',
   targeting: 'click-unit',
-  resolve(ctx, params) {
+  async resolve(ctx, params) {
     if (params.kind !== 'click') return;
     const g: any = ctx.state;
+    const pid: any = ctx.pid;
     const region = g.viewRegion;
     const cell = cellOfBoard(g, params.x, params.y);
     const choices = cell?.units?.filter((u: any) => u.region === region && u.kind !== 'Avatar') || [];
     if (!choices.length) { pushLog(g, 'Chaos Twister: target a non-Avatar minion.'); return; }
     let target = choices[0];
     if (choices.length > 1) {
-      const menu = choices.map((u: any, i: number) => `${i + 1}) ${u.name} (P${u.player})`).join('\n');
-      const ans = window.prompt(`Chaos Twister — choose a minion:\n${menu}\n0 = cancel`, '1');
-      const idx = ans ? parseInt(ans, 10) : 0;
-      if (!Number.isFinite(idx) || idx <= 0 || idx > choices.length) { pushLog(g, 'Chaos Twister cancelled.'); return; }
-      target = choices[idx - 1];
+      const idx = await _selectOneIndexLocal(
+        g,
+        pid,
+        'Chaos Twister',
+        'Choose a minion.',
+        choices.map((u: any) => `${u.name} (P${u.player})`),
+        { allowCancel: true, cancelLabel: 'Cancel' },
+      );
+      if (idx == null) { pushLog(g, 'Chaos Twister cancelled.'); return; }
+      target = choices[idx];
     }
     const legal: Array<{ x: number; y: number }> = [];
     for (let y = 0; y < g.height; y++) for (let x = 0; x < g.width; x++) {
@@ -3815,7 +4001,7 @@ registerSpells([
 {
   code: 'RECALL',
   targeting: 'none',
-  resolve(ctx) {
+  async resolve(ctx) {
     const g: any = ctx.state;
     const pid: any = ctx.pid;
     const caster = findCaster(g, pid);
@@ -3830,17 +4016,21 @@ registerSpells([
       }
     }
     if (!allies.length) { pushLog(g, 'Recall: you control no allied minions.'); return; }
-    const menu = allies.map((entry, i) => `${i + 1}) ${entry.label}`).join('\n');
-    const ans = window.prompt(`Recall — choose minions (comma separated).\n${menu}\nBlank = all, 0 = cancel`, '');
-    if (ans === null) { pushLog(g, 'Recall cancelled.'); return; }
-    const trimmed = ans.trim();
-    if (trimmed === '0') { pushLog(g, 'Recall cancelled.'); return; }
-    let selected = allies.map(a => a.unit);
-    if (trimmed !== '') {
-      const picks = [...new Set(trimmed.split(/[,\s]+/).map(v => parseInt(v, 10)).filter(n => Number.isFinite(n) && n > 0 && n <= allies.length))];
-      if (!picks.length) { pushLog(g, 'Recall: no valid selections.'); return; }
-      selected = picks.map(i => allies[i - 1].unit);
-    }
+    const picks = await _selectManyIndicesLocal(
+      g,
+      pid,
+      'Recall',
+      'Choose allied minions to recall. All are selected by default.',
+      allies.map((entry) => entry.label),
+      {
+        initialSelected: allies.map((_, index) => index),
+        allowEmpty: false,
+        confirmLabel: 'Recall',
+        cancelLabel: 'Cancel',
+      },
+    );
+    if (picks == null || picks.length === 0) { pushLog(g, 'Recall cancelled.'); return; }
+    const selected = picks.map((index) => allies[index]?.unit).filter(Boolean);
     for (const unit of selected) {
       _moveUnitTo(g, unit, caster.x, caster.y, caster.region ?? 'surface');
       pushLog(g, `${unit.name} recalls to (${caster.x + 1}, ${caster.y + 1}).`);
@@ -3851,7 +4041,7 @@ registerSpells([
 {
   code: 'TELEPORT',
   targeting: 'click-tile',
-  resolve(ctx, params) {
+  async resolve(ctx, params) {
     if (params.kind !== 'click') return;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
@@ -3899,11 +4089,16 @@ registerSpells([
       if (preset) ally = preset;
     }
     else if (allies.length > 1) {
-      const menu = allies.map((u: any, i: number) => `${i + 1}) ${u.name} @ (${u.x + 1}, ${u.y + 1}) [${u.region}]`).join('\n');
-      const ans = window.prompt(`Teleport — choose an ally to move:\n${menu}\n0 = cancel`, '1');
-      const idx = ans ? parseInt(ans, 10) : 0;
-      if (!Number.isFinite(idx) || idx <= 0 || idx > allies.length) { pushLog(g, 'Teleport cancelled.'); return; }
-      ally = allies[idx - 1];
+      const idx = await _selectOneIndexLocal(
+        g,
+        pid,
+        'Teleport',
+        'Choose an ally to move.',
+        allies.map((u: any) => `${u.name} @ (${u.x + 1}, ${u.y + 1}) [${u.region}]`),
+        { allowCancel: true, cancelLabel: 'Cancel' },
+      );
+      if (idx == null) { pushLog(g, 'Teleport cancelled.'); return; }
+      ally = allies[idx];
     }
     performTeleport(ally);
   },
@@ -3912,11 +4107,11 @@ registerSpells([
 {
   code: 'WINDBLAST',
   targeting: 'none',
-  resolve(ctx) {
+  async resolve(ctx) {
     const g: any = ctx.state;
-    const dirRaw = window.prompt('Windblast direction (N, S, E, W)?', 'N');
-    if (!dirRaw) { pushLog(g, 'Windblast cancelled.'); return; }
-    const dir = dirRaw.trim().toUpperCase();
+    const pid: any = ctx.pid;
+    const dir = await _chooseCardinalDirection(g, pid, 'Windblast — choose a direction (N, S, E, W):');
+    if (!dir) { pushLog(g, 'Windblast cancelled.'); return; }
     const map: Record<string, [number, number]> = { N: [0, -1], S: [0, 1], E: [1, 0], W: [-1, 0] };
     const delta = map[dir];
     if (!delta) { pushLog(g, 'Windblast: invalid direction.'); return; }
@@ -3943,7 +4138,7 @@ registerSpells([
 {
   code: 'BACKSTAB',
   targeting: 'click-tile',
-  resolve(ctx, params) {
+  async resolve(ctx, params) {
     if (params.kind !== 'click') return;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
@@ -3952,11 +4147,16 @@ registerSpells([
     if (!enemies.length) { pushLog(g, 'Backstab: choose a tile with a tapped enemy minion.'); return; }
     let target = enemies[0];
     if (enemies.length > 1) {
-      const menu = enemies.map((u: any, i: number) => `${i + 1}) ${u.name} (P${u.player})`).join('\n');
-      const ans = window.prompt(`Backstab — pick the victim:\n${menu}\n0 = cancel`, '1');
-      const idx = ans ? parseInt(ans, 10) : 0;
-      if (!Number.isFinite(idx) || idx <= 0 || idx > enemies.length) { pushLog(g, 'Backstab cancelled.'); return; }
-      target = enemies[idx - 1];
+      const idx = await _selectOneIndexLocal(
+        g,
+        pid,
+        'Backstab',
+        'Choose the victim.',
+        enemies.map((u: any) => `${u.name} (P${u.player})`),
+        { allowCancel: true, cancelLabel: 'Cancel' },
+      );
+      if (idx == null) { pushLog(g, 'Backstab cancelled.'); return; }
+      target = enemies[idx];
     }
     const allies: Array<any> = [];
     for (let y = 0; y < g.height; y++) for (let x = 0; x < g.width; x++) {
@@ -3968,11 +4168,16 @@ registerSpells([
     if (!allies.length) { pushLog(g, 'Backstab: no adjacent allied minion.'); return; }
     let attacker = allies[0];
     if (allies.length > 1) {
-      const menu = allies.map((u: any, i: number) => `${i + 1}) ${u.name} @ (${u.x + 1}, ${u.y + 1})`).join('\n');
-      const ans = window.prompt(`Backstab — choose the attacker:\n${menu}\n0 = cancel`, '1');
-      const idx = ans ? parseInt(ans, 10) : 0;
-      if (!Number.isFinite(idx) || idx <= 0 || idx > allies.length) { pushLog(g, 'Backstab cancelled.'); return; }
-      attacker = allies[idx - 1];
+      const idx = await _selectOneIndexLocal(
+        g,
+        pid,
+        'Backstab',
+        'Choose the attacker.',
+        allies.map((u: any) => `${u.name} @ (${u.x + 1}, ${u.y + 1})`),
+        { allowCancel: true, cancelLabel: 'Cancel' },
+      );
+      if (idx == null) { pushLog(g, 'Backstab cancelled.'); return; }
+      attacker = allies[idx];
     }
     if (_chebyshev(attacker.x, attacker.y, params.x, params.y) > 0) {
       const destCell = cellOfBoard(g, params.x, params.y);
@@ -3992,7 +4197,7 @@ registerSpells([
 {
   code: 'FIRE_HARPOONS',
   targeting: 'click-unit',
-  resolve(ctx, params) {
+  async resolve(ctx, params) {
     if (params.kind !== 'click') return;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
@@ -4004,11 +4209,16 @@ registerSpells([
     if (!targets.length) { pushLog(g, 'Fire Harpoons: target a minion.'); return false; }
     let target = targets[0];
     if (targets.length > 1) {
-      const menu = targets.map((u: any, i: number) => `${i + 1}) ${u.name} (P${u.player})`).join('\n');
-      const ans = window.prompt(`Fire Harpoons — choose a minion:\n${menu}\n0 = cancel`, '1');
-      const idx = ans ? parseInt(ans, 10) : 0;
-      if (!Number.isFinite(idx) || idx <= 0 || idx > targets.length) { pushLog(g, 'Fire Harpoons cancelled.'); return false; }
-      target = targets[idx - 1];
+      const idx = await _selectOneIndexLocal(
+        g,
+        pid,
+        'Fire Harpoons',
+        'Choose a minion.',
+        targets.map((u: any) => `${u.name} (P${u.player})`),
+        { allowCancel: true, cancelLabel: 'Cancel' },
+      );
+      if (idx == null) { pushLog(g, 'Fire Harpoons cancelled.'); return false; }
+      target = targets[idx];
     }
     const d = _chebyshev(caster.x, caster.y, target.x, target.y);
     if (d !== 1) { pushLog(g, 'Fire Harpoons: target must be adjacent to the caster.'); return false; }
@@ -4026,9 +4236,10 @@ registerSpells([
 {
   code: 'DROWN',
   targeting: 'click-tile',
-  resolve(ctx, params) {
+  async resolve(ctx, params) {
     if (params.kind !== 'click') return;
     const g: any = ctx.state;
+    const pid: any = ctx.pid;
     const cell = cellOfBoard(g, params.x, params.y);
     const site = siteAtSpellTarget(g, ctx.pid, params.x, params.y, false);
     if (!site || !site.isWater) { pushLog(g, 'Drown requires a water site.'); return false; }
@@ -4049,10 +4260,16 @@ registerSpells([
       options.push(`${idxCount}) Artifact — ${a.name}`);
       lookup.push({ kind: 'artifact', ref: a });
     }
-    const ans = window.prompt(`Drown — choose a target:\n${options.join('\n')}\n0 = cancel`, '1');
-    const idx = ans ? parseInt(ans, 10) : 0;
-    if (!Number.isFinite(idx) || idx <= 0 || idx > lookup.length) { pushLog(g, 'Drown cancelled.'); return false; }
-    choice = lookup[idx - 1];
+    const idx = await _selectOneIndexLocal(
+      g,
+      pid,
+      'Drown',
+      'Choose a target.',
+      options,
+      { allowCancel: true, cancelLabel: 'Cancel' },
+    );
+    if (idx == null) { pushLog(g, 'Drown cancelled.'); return false; }
+    choice = lookup[idx];
     if (choice.kind === 'unit') {
       const unit = choice.ref;
       if (forceSubmergeUnitLocal(g, unit, params.x, params.y, cell, `${unit.name} cannot survive underwater and drowns.`)) {
@@ -4072,7 +4289,7 @@ registerSpells([
 {
   code: 'ICE_LANCE',
   targeting: 'none',
-  resolve(ctx) {
+  async resolve(ctx) {
     const g: any = ctx.state;
     const pid: any = ctx.pid;
     const caster = findCaster(g, pid);
@@ -4128,19 +4345,13 @@ registerSpells([
     const pendingDir = (g as any)._pendingIceLanceDir as 'N' | 'S' | 'E' | 'W' | undefined;
     if (pendingDir) {
       delete (g as any)._pendingIceLanceDir;
-      void (async () => {
-        await resolveInDirection(pendingDir);
-      })();
+      await resolveInDirection(pendingDir);
       return;
     }
 
-    const dirRaw = typeof window !== 'undefined' && typeof window.prompt === 'function'
-      ? window.prompt('Ice Lance direction (N, S, E, W)?', 'N')
-      : 'N';
-    if (!dirRaw) { pushLog(g, 'Ice Lance cancelled.'); if (requestSync) requestSync(); return; }
-    const dirUp = dirRaw.trim().toUpperCase() as 'N' | 'S' | 'E' | 'W';
-    if (!map[dirUp]) { pushLog(g, 'Ice Lance: invalid direction.'); if (requestSync) requestSync(); return; }
-    void resolveInDirection(dirUp);
+    const dir = await _chooseCardinalDirection(g, pid, 'Ice Lance — choose a direction (N, S, E, W):');
+    if (!dir) { pushLog(g, 'Ice Lance cancelled.'); if (requestSync) requestSync(); return; }
+    await resolveInDirection(dir);
   },
 },
 
@@ -4285,7 +4496,7 @@ registerSpells([
 {
   code: 'LEAP_ATTACK',
   targeting: 'none',
-  resolve(ctx) {
+  async resolve(ctx) {
     const g: any = ctx.state;
     const pid: any = ctx.pid;
     const region = g.viewRegion;
@@ -4298,15 +4509,25 @@ registerSpells([
     if (!allies.length) { pushLog(g, 'Leap Attack: you have no allied minions to leap.'); return; }
     let ally = allies[0];
     if (allies.length > 1) {
-      const menu = allies.map((u: any, i: number) => `${i + 1}) ${u.name} @ (${u.x + 1}, ${u.y + 1})`).join('\n');
-      const ans = window.prompt(`Leap Attack — choose a leaping ally:\n${menu}\n0 = cancel`, '1');
-      const idx = ans ? parseInt(ans, 10) : 0;
-      if (!Number.isFinite(idx) || idx <= 0 || idx > allies.length) { pushLog(g, 'Leap Attack cancelled.'); return; }
-      ally = allies[idx - 1];
+      const idx = await _selectOneIndexLocal(
+        g,
+        pid,
+        'Leap Attack',
+        'Choose a leaping ally.',
+        allies.map((u: any) => `${u.name} @ (${u.x + 1}, ${u.y + 1})`),
+        { allowCancel: true, cancelLabel: 'Cancel' },
+      );
+      if (idx == null) { pushLog(g, 'Leap Attack cancelled.'); return; }
+      ally = allies[idx];
     }
-    const dirRaw = window.prompt('Leap direction (N, S, E, W, NE, NW, SE, SW)?', 'N');
-    if (!dirRaw) { pushLog(g, 'Leap Attack cancelled.'); return; }
-    const dir = dirRaw.trim().toUpperCase();
+    const dir = await _chooseDirectionSetLocal(
+      g,
+      pid,
+      'Leap Attack',
+      'Choose a leap direction.',
+      ['N', 'S', 'E', 'W', 'NE', 'NW', 'SE', 'SW'],
+    );
+    if (!dir) { pushLog(g, 'Leap Attack cancelled.'); return; }
     const map: Record<string, [number, number]> = {
       N: [0, -1], S: [0, 1], E: [1, 0], W: [-1, 0],
       NE: [1, -1], NW: [-1, -1], SE: [1, 1], SW: [-1, 1],
@@ -4333,7 +4554,7 @@ registerSpells([
 {
   code: 'RIPTIDE',
   targeting: 'click-tile',
-  resolve(ctx, params) {
+  async resolve(ctx, params) {
     if (params.kind !== 'click') return;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
@@ -4351,40 +4572,16 @@ registerSpells([
     if (!candidates.length) { pushLog(g, 'Riptide finds no aboveground units adjacent to the site.'); return; }
     let target = candidates[0];
     if (candidates.length > 1) {
-      const helpers = getSpellHostHelpers();
-      const selectOne = typeof helpers?.selectOne === 'function' ? helpers.selectOne : null;
-      if (selectOne) {
-        void (async () => {
-          const choice = await selectOne({
-            title: 'Riptide',
-            message: 'Choose a unit to drag into the whirlpool.',
-            options: candidates.map((u: any, i: number) => ({
-              label: `${u.name} (P${u.player}) @ (${u.x + 1}, ${u.y + 1})`,
-              value: i,
-            })),
-            allowCancel: true,
-            cancelLabel: 'Cancel',
-          });
-          if (choice == null || choice < 0 || choice >= candidates.length) {
-            pushLog(g, 'Riptide cancelled.');
-            if (typeof helpers?.requestGameSync === 'function') helpers.requestGameSync();
-            return;
-          }
-          const picked = candidates[choice];
-          _moveUnitTo(g, picked, params.x, params.y, 'surface');
-          pushLog(g, `Riptide pulls ${picked.name} into (${params.x + 1}, ${params.y + 1}).`);
-          const drawn = _drawFromSpellbook(g, pid, 1);
-          if (drawn > 0) pushLog(g, 'Riptide — drew 1 card.');
-          if (typeof helpers?.requestGameSync === 'function') helpers.requestGameSync();
-        })();
-        return;
-      } else {
-        const menu = candidates.map((u: any, i: number) => `${i + 1}) ${u.name} (P${u.player}) @ (${u.x + 1}, ${u.y + 1})`).join('\n');
-        const ans = window.prompt(`Riptide — choose a unit to drag:\n${menu}\n0 = cancel`, '1');
-        const idx = ans ? parseInt(ans, 10) : 0;
-        if (!Number.isFinite(idx) || idx <= 0 || idx > candidates.length) { pushLog(g, 'Riptide cancelled.'); return; }
-        target = candidates[idx - 1];
-      }
+      const idx = await _selectOneIndexLocal(
+        g,
+        pid,
+        'Riptide',
+        'Choose a unit to drag into the whirlpool.',
+        candidates.map((u: any) => `${u.name} (P${u.player}) @ (${u.x + 1}, ${u.y + 1})`),
+        { allowCancel: true, cancelLabel: 'Cancel' },
+      );
+      if (idx == null) { pushLog(g, 'Riptide cancelled.'); return; }
+      target = candidates[idx];
     }
     _moveUnitTo(g, target, params.x, params.y, 'surface');
     pushLog(g, `Riptide pulls ${target.name} into (${params.x + 1}, ${params.y + 1}).`);
@@ -4396,20 +4593,31 @@ registerSpells([
 {
   code: 'REPLICATION',
   targeting: 'none',
-  resolve(ctx) {
+  async resolve(ctx) {
     const g: any = ctx.state;
     const pid: any = ctx.pid;
     const caster = findCaster(g, pid);
-    if (!caster) { pushLog(g, 'Replication fizzles — no caster found.'); return; }
-    const carried = (g.artifacts || []).filter((a: any) => a.carriedBy === caster.id);
-    if (!carried.length) { pushLog(g, 'Replication: caster carries no artifacts.'); return; }
+    if (!caster) { pushLog(g, 'Replication fizzles — no caster found.'); return false; }
+    const helpers = getSpellHostHelpers() as any;
+    const carried = typeof helpers?.getCarriedArtifacts === 'function'
+      ? helpers.getCarriedArtifacts(g, caster)
+      : (g.artifacts || []).filter((a: any) => a.carriedBy === caster.id);
+    if (!carried.length) {
+      pushLog(g, 'Replication: the chosen caster carries no artifacts. No mana was spent.');
+      return false;
+    }
     let source = carried[0];
     if (carried.length > 1) {
-      const menu = carried.map((a: any, i: number) => `${i + 1}) ${a.name}`).join('\n');
-      const ans = window.prompt(`Replication — choose an artifact to copy:\n${menu}\n0 = cancel`, '1');
-      const idx = ans ? parseInt(ans, 10) : 0;
-      if (!Number.isFinite(idx) || idx <= 0 || idx > carried.length) { pushLog(g, 'Replication cancelled.'); return; }
-      source = carried[idx - 1];
+      const idx = await _selectOneIndexLocal(
+        g,
+        pid,
+        'Replication',
+        'Choose an artifact to copy.',
+        carried.map((a: any) => a.name),
+        { allowCancel: true, cancelLabel: 'Cancel' },
+      );
+      if (idx == null) { pushLog(g, 'Replication cancelled. No mana was spent.'); return false; }
+      source = carried[idx];
     }
     const clone = _cloneDeep(source);
     clone.id = _rngId();
@@ -4422,6 +4630,8 @@ registerSpells([
     (caster.carrying ??= []).push(clone.id);
     if (!cell.artifacts.some((a: any) => a.id === clone.id)) cell.artifacts.push(clone);
     pushLog(g, `Replication conjures another ${clone.name}.`);
+    if (typeof helpers?.requestGameSync === 'function') helpers.requestGameSync();
+    return true;
   },
 },
 
@@ -4555,14 +4765,21 @@ registerSpells([
 {
   code: 'PACT_WITH_THE_DEVIL',
   targeting: 'none',
-  resolve(ctx) {
+  async resolve(ctx) {
     const g: any = ctx.state;
     const pid: any = ctx.pid;
     const caster = findCaster(g, pid);
     if (!caster) { pushLog(g, 'Pact with the Devil fizzles — no caster found.'); return; }
-    const choice = window.prompt('Pact with the Devil — enter 1 to sacrifice the caster, 2 to lose half your life (rounded up).', '2');
-    if (choice === null) { pushLog(g, 'Pact with the Devil cancelled.'); return; }
-    if (choice.trim() === '1') {
+    const choice = await _selectOneIndexLocal(
+      g,
+      pid,
+      'Pact with the Devil',
+      'Choose how to pay the pact.',
+      ['Sacrifice the caster', 'Lose half your life (rounded up)'],
+      { allowCancel: true, cancelLabel: 'Cancel' },
+    );
+    if (choice == null) { pushLog(g, 'Pact with the Devil cancelled.'); return; }
+    if (choice === 0) {
       const prev = (caster as any)._banishOnDeath;
       (caster as any)._banishOnDeath = true;
       const lethal = unitThresholdHPPlus(g, caster) + 999;
@@ -4572,7 +4789,7 @@ registerSpells([
         else (caster as any)._banishOnDeath = prev;
       }
       pushLog(g, `${caster.name} is sacrificed to dark powers.`);
-    } else if (choice.trim() === '2') {
+    } else if (choice === 1) {
       const av = g.avatars?.[pid];
       if (!av) { pushLog(g, 'Pact with the Devil: avatar not found.'); return; }
       const loss = Math.ceil(Math.max(0, av.life ?? 0) / 2);
@@ -4655,7 +4872,7 @@ registerSpells([
 {
   code: 'DUEL',
   targeting: 'click-tile',
-  resolve(ctx, params) {
+  async resolve(ctx, params) {
     if (params.kind !== 'click') return;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
@@ -4665,11 +4882,16 @@ registerSpells([
     if (!allies.length) { pushLog(g, 'Duel: choose a tile with an allied minion.'); return; }
     let ally = allies[0];
     if (allies.length > 1) {
-      const menu = allies.map((u: any, i: number) => `${i + 1}) ${u.name}`).join('\n');
-      const ans = window.prompt(`Duel — choose your champion:\n${menu}\n0 = cancel`, '1');
-      const idx = ans ? parseInt(ans, 10) : 0;
-      if (!Number.isFinite(idx) || idx <= 0 || idx > allies.length) { pushLog(g, 'Duel cancelled.'); return; }
-      ally = allies[idx - 1];
+      const idx = await _selectOneIndexLocal(
+        g,
+        pid,
+        'Duel',
+        'Choose your champion.',
+        allies.map((u: any) => u.name),
+        { allowCancel: true, cancelLabel: 'Cancel' },
+      );
+      if (idx == null) { pushLog(g, 'Duel cancelled.'); return; }
+      ally = allies[idx];
     }
     const foes: any[] = [];
     for (let y = ally.y - 1; y <= ally.y + 1; y++) for (let x = ally.x - 1; x <= ally.x + 1; x++) {
@@ -4679,11 +4901,16 @@ registerSpells([
     if (!foes.length) { pushLog(g, 'Duel: no adjacent enemies.'); return; }
     let enemy = foes[0];
     if (foes.length > 1) {
-      const menu = foes.map((u: any, i: number) => `${i + 1}) ${u.name}`).join('\n');
-      const ans = window.prompt(`Duel — choose the opponent:\n${menu}\n0 = cancel`, '1');
-      const idx = ans ? parseInt(ans, 10) : 0;
-      if (!Number.isFinite(idx) || idx <= 0 || idx > foes.length) { pushLog(g, 'Duel cancelled.'); return; }
-      enemy = foes[idx - 1];
+      const idx = await _selectOneIndexLocal(
+        g,
+        pid,
+        'Duel',
+        'Choose the opponent.',
+        foes.map((u: any) => u.name),
+        { allowCancel: true, cancelLabel: 'Cancel' },
+      );
+      if (idx == null) { pushLog(g, 'Duel cancelled.'); return; }
+      enemy = foes[idx];
     }
     const allyDamage = lethalAmountLocal(g, ally, enemy, ally.atk ?? ally.power ?? 0);
     const enemyDamage = lethalAmountLocal(g, enemy, ally, enemy.atk ?? enemy.power ?? 0);
@@ -4717,7 +4944,7 @@ registerSpells([
       for (const unit of cell.units || []) {
         if (unit.player === pid && unit.kind !== 'Avatar') {
           if (_canGainStealth(unit)) {
-            unit.stealth = true;
+            _grantStealth(g, unit);
             count++;
           }
         }
@@ -4731,7 +4958,7 @@ registerSpells([
 {
   code: 'RESCUE',
   targeting: 'none',
-  resolve(ctx) {
+  async resolve(ctx) {
     const g: any = ctx.state;
     const pid: any = ctx.pid;
     const cemetery = g.cemetery?.[pid] || [];
@@ -4739,11 +4966,16 @@ registerSpells([
     if (!units.length) { pushLog(g, 'Rescue: no minions in your cemetery.'); return; }
     let pick = units[0];
     if (units.length > 1) {
-      const menu = units.map((c: any, i: number) => `${i + 1}) ${c.name}`).join('\n');
-      const ans = window.prompt(`Rescue — choose a minion to return:\n${menu}\n0 = cancel`, '1');
-      const idx = ans ? parseInt(ans, 10) : 0;
-      if (!Number.isFinite(idx) || idx <= 0 || idx > units.length) { pushLog(g, 'Rescue cancelled.'); return; }
-      pick = units[idx - 1];
+      const idx = await _selectOneIndexLocal(
+        g,
+        pid,
+        'Rescue',
+        'Choose a minion to return to your hand.',
+        units.map((c: any) => c.name),
+        { allowCancel: true, cancelLabel: 'Cancel' },
+      );
+      if (idx == null) { pushLog(g, 'Rescue cancelled.'); return; }
+      pick = units[idx];
     }
     const index = cemetery.findIndex((c: any) => c.id === pick.id);
     if (index >= 0) cemetery.splice(index, 1);
@@ -4769,7 +5001,7 @@ registerSpells([
     unit.player = pid;
     unit.tapped = true;
     if (_canGainStealth(unit)) {
-      unit.stealth = true;
+      _grantStealth(g, unit);
     } else {
       pushLog(g, `${unit.name} cannot gain Stealth (suppressed).`);
     }
@@ -4791,15 +5023,7 @@ registerSpells([
     if (!target) { pushLog(g, 'Shrink: target a minion.'); return; }
     if (_chebyshev(caster.x, caster.y, target.x, target.y) > 1) { pushLog(g, 'Shrink: target must be nearby.'); return; }
 
-    const effect = (target as any)._shrinkEffect ?? {};
-    if (effect.originalPower === undefined) effect.originalPower = typeof target.power === 'number' ? target.power : null;
-    if (effect.originalAtk === undefined) effect.originalAtk = typeof target.atk === 'number' ? target.atk : null;
-    effect.ownerPid = pid;
-    effect.restoreTurn = (g.turnNumber ?? 0) + 2;
-    (target as any)._shrinkEffect = effect;
-
-    target.power = 0;
-    if (typeof target.atk === 'number') target.atk = 0;
+    applyShrinkEffect(target, pid, g.turnNumber ?? 0);
 
     pushLog(g, `${target.name} is shrunk down until your next turn.`);
   },
@@ -4808,7 +5032,7 @@ registerSpells([
 {
   code: 'LED_ASTRAY',
   targeting: 'click-tile',
-  resolve(ctx, params) {
+  async resolve(ctx, params) {
     if (params.kind !== 'click') return;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
@@ -4816,7 +5040,7 @@ registerSpells([
     const cell = cellOfBoard(g, params.x, params.y);
     const enemies = cell.units?.filter((u: any) => u.player !== pid && u.region === region && u.kind !== 'Avatar') || [];
     if (!enemies.length) { pushLog(g, 'Led Astray: choose enemies at a location.'); return; }
-    const dirRaw = window.prompt('Led Astray — direction (N,S,E,W)?', 'N');
+    const dirRaw = await _chooseCardinalDirection(g, pid, 'Led Astray — choose a direction (N, S, E, W):');
     if (!dirRaw) { pushLog(g, 'Led Astray cancelled.'); return; }
     const map: Record<string, [number, number]> = { N: [0, -1], S: [0, 1], E: [1, 0], W: [-1, 0] };
     const delta = map[dirRaw.trim().toUpperCase()];
@@ -4851,7 +5075,7 @@ registerSpells([
     unit.power = 1;
     unit.atk = 1;
     unit.def = 1;
-    unit.stealth = false;
+    _clearStealth(g, unit);
     unit.airborne = false;
     unit.subTypes = ['Soldier', 'Mortal'];
     unit.image = '/assets/Foot_Soldier.png';
@@ -4862,7 +5086,7 @@ registerSpells([
 {
   code: 'CAST_INTO_EXILE',
   targeting: 'click-tile',
-  resolve(ctx, params) {
+  async resolve(ctx, params) {
     if (params.kind !== 'click') return;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
@@ -4873,11 +5097,16 @@ registerSpells([
     if (!units.length) { pushLog(g, 'Cast into Exile: no minions present.'); return; }
     let target = units[0];
     if (units.length > 1) {
-      const menu = units.map((u: any, i: number) => `${i + 1}) ${u.name} (P${u.player})`).join('\n');
-      const ans = window.prompt(`Cast into Exile — choose a minion:\n${menu}\n0 = cancel`, '1');
-      const idx = ans ? parseInt(ans, 10) : 0;
-      if (!Number.isFinite(idx) || idx <= 0 || idx > units.length) { pushLog(g, 'Cast into Exile cancelled.'); return; }
-      target = units[idx - 1];
+      const idx = await _selectOneIndexLocal(
+        g,
+        pid,
+        'Cast into Exile',
+        'Choose a minion.',
+        units.map((u: any) => `${u.name} (P${u.player})`),
+        { allowCancel: true, cancelLabel: 'Cancel' },
+      );
+      if (idx == null) { pushLog(g, 'Cast into Exile cancelled.'); return; }
+      target = units[idx];
     }
     for (const artId of target.carrying ?? []) {
       const art = (g.artifacts || []).find((a: any) => a.id === artId);
@@ -5037,7 +5266,7 @@ registerSpells([
 {
   code: 'SHATTER_STRIKE',
   targeting: 'click-tile',
-  resolve(ctx, params) {
+  async resolve(ctx, params) {
     if (params.kind !== 'click') return;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
@@ -5047,11 +5276,16 @@ registerSpells([
     if (!enemies.length) { pushLog(g, 'Shatter Strike: no enemies here.'); return; }
     let enemy = enemies[0];
     if (enemies.length > 1) {
-      const menu = enemies.map((u: any, i: number) => `${i + 1}) ${u.name}`).join('\n');
-      const ans = window.prompt(`Shatter Strike — pick an enemy:\n${menu}\n0 = cancel`, '1');
-      const idx = ans ? parseInt(ans, 10) : 0;
-      if (!Number.isFinite(idx) || idx <= 0 || idx > enemies.length) { pushLog(g, 'Shatter Strike cancelled.'); return; }
-      enemy = enemies[idx - 1];
+      const idx = await _selectOneIndexLocal(
+        g,
+        pid,
+        'Shatter Strike',
+        'Choose an enemy.',
+        enemies.map((u: any) => u.name),
+        { allowCancel: true, cancelLabel: 'Cancel' },
+      );
+      if (idx == null) { pushLog(g, 'Shatter Strike cancelled.'); return; }
+      enemy = enemies[idx];
     }
     const adjAllies: any[] = [];
     for (let y = enemy.y - 1; y <= enemy.y + 1; y++) for (let x = enemy.x - 1; x <= enemy.x + 1; x++) {
@@ -5061,11 +5295,16 @@ registerSpells([
     if (!adjAllies.length) { pushLog(g, 'Shatter Strike: no adjacent allies.'); return; }
     let attacker = adjAllies[0];
     if (adjAllies.length > 1) {
-      const menu = adjAllies.map((u: any, i: number) => `${i + 1}) ${u.name}`).join('\n');
-      const ans = window.prompt(`Shatter Strike — choose the attacker:\n${menu}\n0 = cancel`, '1');
-      const idx = ans ? parseInt(ans, 10) : 0;
-      if (!Number.isFinite(idx) || idx <= 0 || idx > adjAllies.length) { pushLog(g, 'Shatter Strike cancelled.'); return; }
-      attacker = adjAllies[idx - 1];
+      const idx = await _selectOneIndexLocal(
+        g,
+        pid,
+        'Shatter Strike',
+        'Choose the attacker.',
+        adjAllies.map((u: any) => u.name),
+        { allowCancel: true, cancelLabel: 'Cancel' },
+      );
+      if (idx == null) { pushLog(g, 'Shatter Strike cancelled.'); return; }
+      attacker = adjAllies[idx];
     }
     if ((enemy.carrying ?? []).length > 0) {
       const artId = enemy.carrying!.shift();
@@ -5092,19 +5331,25 @@ registerSpells([
 {
   code: 'ARCANE_BARRAGE',
   targeting: 'none',
-  resolve(ctx) {
+  async resolve(ctx) {
     const g: any = ctx.state;
     const pid: any = ctx.pid;
     const caster = findCaster(g, pid);
     if (!caster) { pushLog(g, 'Arcane Barrage fizzles — no caster found.'); return; }
-    const dirRaw = window.prompt('Arcane Barrage direction (N, S, E, W)?', 'N');
+    const dirRaw = await _chooseCardinalDirection(g, pid, 'Arcane Barrage — choose a direction (N, S, E, W):');
     if (!dirRaw) { pushLog(g, 'Arcane Barrage cancelled.'); return; }
     const map: Record<string, [number, number]> = { N: [0, -1], S: [0, 1], E: [1, 0], W: [-1, 0] };
     const delta = map[dirRaw.trim().toUpperCase()];
     if (!delta) { pushLog(g, 'Arcane Barrage: invalid direction.'); return; }
-    const shotsRaw = window.prompt('Arcane Barrage — number of projectiles?', '3');
-    const shots = shotsRaw ? Math.max(1, Math.min(10, parseInt(shotsRaw, 10) || 0)) : 0;
-    if (shots <= 0) { pushLog(g, 'Arcane Barrage cancelled.'); return; }
+    const shots = await _promptIntLocal(
+      g,
+      pid,
+      'Arcane Barrage',
+      'How many projectiles do you want to fire? (1-10)',
+      3,
+      { min: 1, max: 10, allowEmpty: false, confirmLabel: 'Fire', cancelLabel: 'Cancel' },
+    );
+    if (shots == null || shots <= 0) { pushLog(g, 'Arcane Barrage cancelled.'); return; }
     for (let i = 0; i < shots; i++) {
       let x = caster.x;
       let y = caster.y;
@@ -5126,12 +5371,12 @@ registerSpells([
 {
   code: 'MAGIC_MISSILES',
   targeting: 'none',
-  resolve(ctx) {
+  async resolve(ctx) {
     const g: any = ctx.state;
     const pid: any = ctx.pid;
     const caster = findCaster(g, pid);
     if (!caster) { pushLog(g, 'Magic Missiles fizzles — no caster found.'); return; }
-    const dirRaw = window.prompt('Magic Missiles direction (N, S, E, W)?', 'N');
+    const dirRaw = await _chooseCardinalDirection(g, pid, 'Magic Missiles — choose a direction (N, S, E, W):');
     if (!dirRaw) { pushLog(g, 'Magic Missiles cancelled.'); return; }
     const map: Record<string, [number, number]> = { N: [0, -1], S: [0, 1], E: [1, 0], W: [-1, 0] };
     const delta = map[dirRaw.trim().toUpperCase()];
@@ -5278,38 +5523,42 @@ registerSpells([
     const processed = new Set<string>();
     const entries: string[] = [];
     let totalHealed = 0;
+    const candidates: any[] = [];
+    if (g.avatars?.[pid]) candidates.push(g.avatars[pid]);
 
     for (let y = 0; y < g.height; y++) {
       for (let x = 0; x < g.width; x++) {
         const cell = cellOfBoard(g, x, y);
-        for (const unit of cell.units || []) {
-          if (unit.player !== pid) continue;
-          const unitId = (unit as any).id ?? `AVATAR-${unit.player}`;
-          if (processed.has(unitId)) continue;
-          processed.add(unitId);
+        candidates.push(...(cell.units || []));
+      }
+    }
 
-          const ux = unit.x;
-          const uy = unit.y;
-          const region = (unit.region ?? 'surface') as string;
-          if (!Number.isFinite(ux) || !Number.isFinite(uy)) continue;
-          if (region !== 'surface' && region !== 'underwater') continue;
+    for (const unit of candidates) {
+      if (unit.player !== pid) continue;
+      const unitId = (unit as any).id ?? `AVATAR-${unit.player}`;
+      if (processed.has(unitId)) continue;
+      processed.add(unitId);
 
-          const amount = _countWaterBodySitesLocal(g, ux, uy);
-          if (amount <= 0) continue;
+      const ux = unit.x;
+      const uy = unit.y;
+      const region = (unit.region ?? 'surface') as string;
+      if (!Number.isFinite(ux) || !Number.isFinite(uy)) continue;
+      if (region !== 'surface' && region !== 'underwater') continue;
 
-          if (unit.kind === 'Avatar') {
-            const healed = _healAvatarLifeLocal(g, unit.player, amount);
-            if (healed > 0) {
-              totalHealed += healed;
-              entries.push(`${unit.name} (+${healed})`);
-            }
-          } else {
-            const healed = _healTokenDamageLocal(unit, amount);
-            if (healed > 0) {
-              totalHealed += healed;
-              entries.push(`${unit.name} (+${healed})`);
-            }
-          }
+      const amount = _countWaterBodySitesLocal(g, ux, uy);
+      if (amount <= 0) continue;
+
+      if (unit.kind === 'Avatar') {
+        const healed = _healAvatarLifeLocal(g, unit.player, amount);
+        if (healed > 0) {
+          totalHealed += healed;
+          entries.push(`${unit.name} (+${healed})`);
+        }
+      } else {
+        const healed = _healTokenDamageLocal(unit, amount);
+        if (healed > 0) {
+          totalHealed += healed;
+          entries.push(`${unit.name} (+${healed})`);
         }
       }
     }

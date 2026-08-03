@@ -49,60 +49,81 @@ export function parseCuriosaDeckId(input: string): string {
 }
 
 type FetchOpts = { proxyBase?: string; debug?: boolean }
+type HttpError = Error & { status?: number }
+
+async function fetchJson(url: string, debug = false): Promise<any> {
+  if (debug) console.log('[CuriosaImport] fetch', url)
+  const res = await fetch(url, { credentials: 'omit' })
+  if (!res.ok) {
+    const error = new Error(`HTTP ${res.status}`) as HttpError
+    error.status = res.status
+    throw error
+  }
+
+  const text = await res.text()
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw new Error('Non-JSON response')
+  }
+}
+
+function unwrapTrpcData(raw: any): any {
+  return raw?.result?.data?.json ?? raw?.result?.data ?? raw?.json ?? raw
+}
+
+async function fetchCuriosaTrpcBundle(root: string, deckId: string, debug = false): Promise<any> {
+  const input = encodeURIComponent(JSON.stringify({ json: { id: deckId, tracking: false } }))
+  const fetchProcedure = async (procedure: string) =>
+    unwrapTrpcData(await fetchJson(`${root}/api/trpc/${procedure}?input=${input}`, debug))
+
+  const [deck, decklist, avatar, sideboard, maybeboard] = await Promise.all([
+    fetchProcedure('deck.getById'),
+    fetchProcedure('deck.getDecklistById'),
+    fetchProcedure('deck.getAvatarById'),
+    fetchProcedure('deck.getSideboardById'),
+    fetchProcedure('deck.getMaybeboardById'),
+  ])
+
+  return { deck, decklist, avatar, sideboard, maybeboard }
+}
 
 export async function fetchCuriosaDeckJson(deckId: string, opts: FetchOpts = {}): Promise<any> {
   const base = (opts.proxyBase ?? '').replace(/\/$/, '')
   const root = base || 'https://curiosa.io'
 
-  // A handful of best-guess endpoints. Curiosa may change these; users can configure a proxy.
-  const trpcInputs = [
-    // Common tRPC "json" input shape used by many apps.
-    encodeURIComponent(JSON.stringify({ json: { id: deckId } })),
-    encodeURIComponent(JSON.stringify({ id: deckId })),
-  ]
-
-  const candidates: string[] = [
-    `${root}/api/decks/${deckId}`,
-    `${root}/api/decks/${deckId}.json`,
-    // tRPC guesses (will typically require a proxy to avoid CORS in dev)
-    `${root}/api/trpc/deck.get?input=${trpcInputs[0]}`,
-    `${root}/api/trpc/deck.get?input=${trpcInputs[1]}`,
-    `${root}/api/trpc/decks.get?input=${trpcInputs[0]}`,
-    `${root}/api/trpc/decks.byId?input=${trpcInputs[0]}`,
-  ]
-
   let lastErr: any = null
-  for (const url of candidates) {
+
+  // Production uses DrawASpell's normalized worker endpoint. During development,
+  // /curiosa-trpc points directly at Curiosa and therefore starts at /api/trpc.
+  if (base && !base.endsWith('/curiosa-trpc')) {
     try {
-      if (opts.debug) console.log('[CuriosaImport] fetch', url)
-      const res = await fetch(url, { credentials: 'omit' })
-      if (!res.ok) {
-        lastErr = new Error(`HTTP ${res.status}`)
-        continue
+      return await fetchJson(`${root}/curiosa/decks/${encodeURIComponent(deckId)}`, !!opts.debug)
+    } catch (err) {
+      if ((err as HttpError)?.status === 404) {
+        throw new CuriosaImportError('not_found', 'Deck not found or is private on Curiosa.')
       }
+      lastErr = err
+    }
+  }
 
-      const ct = res.headers.get('content-type') || ''
-      if (ct.includes('application/json')) {
-        return await res.json()
-      }
+  try {
+    return await fetchCuriosaTrpcBundle(root, deckId, !!opts.debug)
+  } catch (err) {
+    lastErr = err
+  }
 
-      // Some endpoints may return JSON without proper content-type.
-      const txt = await res.text()
-      try {
-        return JSON.parse(txt)
-      } catch {
-        lastErr = new Error('Non-JSON response')
-        continue
-      }
+  for (const url of [`${root}/api/decks/${deckId}`, `${root}/api/decks/${deckId}.json`]) {
+    try {
+      return await fetchJson(url, !!opts.debug)
     } catch (err) {
       lastErr = err
-      continue
     }
   }
 
   const hint = base
     ? `Curiosa import failed via proxy "${base}".`
-    : `Curiosa import failed. If you see CORS errors, configure a dev proxy (see README / Vite proxy).`
+    : 'Curiosa import failed. A same-origin or configured Curiosa proxy is required.'
   throw new CuriosaImportError('fetch_failed', `${hint}${lastErr ? ` (${String(lastErr)})` : ''}`)
 }
 
@@ -133,13 +154,33 @@ function pickCount(obj: any): number | null {
 
 function inferCategoryFromContext(path: string): NonNullable<CuriosaDeckEntry['category']> {
   const p = path.toLowerCase()
+  if (p.includes('sideboard') || p.includes('maybeboard') || p.includes('collection')) return 'Collection'
   if (p.includes('site') || p.includes('atlas')) return 'Site'
-  if (p.includes('collection')) return 'Collection'
   if (p.includes('aura')) return 'Aura'
   if (p.includes('artifact')) return 'Artifact'
   if (p.includes('minion')) return 'Minion'
   if (p.includes('magic') || p.includes('spell')) return 'Magic'
   return 'Magic'
+}
+
+function inferCategoryFromNode(
+  node: Record<string, any>,
+  path: string,
+): NonNullable<CuriosaDeckEntry['category']> | null {
+  const pathCategory = inferCategoryFromContext(path)
+  if (pathCategory === 'Collection') return 'Collection'
+
+  const card = isObj(node.card) ? node.card : node
+  // Curiosa's category is usually "Spell"; type carries the actual gameplay
+  // classification such as Minion, Artifact, Aura, Magic, or Site.
+  const raw = String(card.type ?? card.category ?? node.type ?? node.category ?? '').trim().toLowerCase()
+  if (raw === 'avatar') return null
+  if (raw === 'site') return 'Site'
+  if (raw === 'aura') return 'Aura'
+  if (raw === 'artifact') return 'Artifact'
+  if (raw === 'minion' || raw === 'unit') return 'Minion'
+  if (raw === 'magic' || raw === 'spell') return 'Magic'
+  return pathCategory
 }
 
 function inferZoneFromCategory(cat: CuriosaDeckEntry['category']): CuriosaDeckEntry['zone'] | undefined {
@@ -191,8 +232,8 @@ export function extractCuriosaCategoryLists(
     const name = pickName(node)
     const count = pickCount(node)
     if (name && count != null) {
-      const cat = inferCategoryFromContext(path)
-      add(cat, name, count)
+      const cat = inferCategoryFromNode(node, path)
+      if (cat) add(cat, name, count)
     }
 
     for (const [k, v] of Object.entries(node)) {
@@ -233,10 +274,19 @@ function findAvatarName(raw: any): string | null {
       return null
     }
 
-    for (const key of ['avatarName', 'avatar', 'avatar_name', 'commander']) {
+    for (const key of ['avatarName', 'avatar', 'avatar_name', 'commander', 'avatars']) {
       const v = (node as any)[key]
       if (typeof v === 'string') return v
       if (isObj(v) && typeof v.name === 'string') return v.name
+      if (isObj(v) && isObj(v.card) && typeof v.card.name === 'string') return v.card.name
+      if (Array.isArray(v)) {
+        const first = v.find((entry) => isObj(entry) && (
+          typeof entry.name === 'string' ||
+          (isObj(entry.card) && typeof entry.card.name === 'string')
+        ))
+        if (isObj(first) && typeof first.name === 'string') return first.name
+        if (isObj(first) && isObj(first.card) && typeof first.card.name === 'string') return first.card.name
+      }
     }
 
     for (const [k, v] of Object.entries(node)) {
@@ -254,10 +304,20 @@ function findAvatarName(raw: any): string | null {
   return walk(raw)
 }
 
+function findDeckName(raw: any): string | null {
+  const candidates = [
+    raw?.deck?.name,
+    raw?.name,
+    unwrapTrpcData(raw)?.name,
+  ]
+  const found = candidates.find((value) => typeof value === 'string' && value.trim())
+  return typeof found === 'string' ? found.trim() : null
+}
+
 export function parseCuriosaDeckResponse(
   raw: any,
   deckId?: string
-): { entries: CuriosaDeckEntry[]; avatarName: string | null } {
+): { entries: CuriosaDeckEntry[]; avatarName: string | null; deckName: string | null } {
   // Try extracting categories; it's the most robust approach across unknown shapes.
   const lists = extractCuriosaCategoryLists(raw)
   const entries = [
@@ -275,5 +335,6 @@ export function parseCuriosaDeckResponse(
   }
 
   const avatarName = findAvatarName(raw)
-  return { entries, avatarName }
+  const deckName = findDeckName(raw)
+  return { entries, avatarName, deckName }
 }

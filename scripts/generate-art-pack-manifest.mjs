@@ -23,31 +23,42 @@ async function walk(dir) {
   return files;
 }
 
-const filesOnDisk = (await walk(imagesDir)).sort((a, b) => a.localeCompare(b));
-const files = [];
-let totalBytes = 0;
-const hash = createHash('sha1');
+export async function generateArtPackManifest({
+  sourceImagesDir = imagesDir,
+  outputManifestPath = manifestPath,
+  assetRoot = '/assets/Images',
+} = {}) {
+  const filesOnDisk = (await walk(sourceImagesDir)).sort((a, b) => a.localeCompare(b));
+  const files = [];
+  let totalBytes = 0;
+  const hash = createHash('sha1');
 
-for (const fullPath of filesOnDisk) {
-  const info = await stat(fullPath);
-  const relFromPublic = path.relative(path.join(rootDir, 'public'), fullPath).split(path.sep).join('/');
-  const assetPath = `/${relFromPublic}`;
-  const size = Number(info.size) || 0;
-  totalBytes += size;
-  files.push({ path: assetPath, size });
-  hash.update(`${assetPath}:${size}\n`);
+  for (const fullPath of filesOnDisk) {
+    const info = await stat(fullPath);
+    const relativePath = path.relative(sourceImagesDir, fullPath).split(path.sep).join('/');
+    const assetPath = `${assetRoot.replace(/\/$/, '')}/${relativePath}`;
+    const size = Number(info.size) || 0;
+    totalBytes += size;
+    files.push({ path: assetPath, size });
+    hash.update(`${assetPath}:${size}\n`);
+  }
+
+  const manifest = {
+    version: hash.digest('hex'),
+    generatedAt: new Date().toISOString(),
+    root: assetRoot,
+    fileCount: files.length,
+    totalBytes,
+    files,
+  };
+
+  await mkdir(path.dirname(outputManifestPath), { recursive: true });
+  await writeFile(outputManifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+  console.log(`Wrote ${outputManifestPath} with ${files.length} image entries (${totalBytes} bytes).`);
+  return manifest;
 }
 
-const manifest = {
-  version: hash.digest('hex'),
-  generatedAt: new Date().toISOString(),
-  root: '/assets/Images',
-  fileCount: files.length,
-  totalBytes,
-  files,
-};
-
-await mkdir(path.dirname(manifestPath), { recursive: true });
-await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
-
-console.log(`Wrote ${manifestPath} with ${files.length} image entries (${totalBytes} bytes).`);
+const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : '';
+if (invokedPath === fileURLToPath(import.meta.url)) {
+  await generateArtPackManifest();
+}

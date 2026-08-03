@@ -1,10 +1,26 @@
 {
-  "version": "c7678d0f20fb139eaac87225dde66d89862ad559",
-  "generatedAt": "2026-07-07T08:18:19.898Z",
+  "version": "ad156b1e73d6008e614ec273917d30d5e2173279",
+  "generatedAt": "2026-08-01T19:03:19.122Z",
   "root": "/assets/Images",
-  "fileCount": 3082,
-  "totalBytes": 3305550886,
+  "fileCount": 3087,
+  "totalBytes": 3306370530,
   "files": [
+    {
+      "path": "/assets/Images/999-court_of_equity-d-s.webp",
+      "size": 162586
+    },
+    {
+      "path": "/assets/Images/999-mobbed_court-d-s.webp",
+      "size": 175136
+    },
+    {
+      "path": "/assets/Images/999-mock_court-d-s.webp",
+      "size": 138714
+    },
+    {
+      "path": "/assets/Images/999-overflowing_court-d-s.webp",
+      "size": 288578
+    },
     {
       "path": "/assets/Images/air_ele.png",
       "size": 82869
@@ -12000,6 +12016,10 @@
     {
       "path": "/assets/Images/got-zombie_horde-b-s.png",
       "size": 1977183
+    },
+    {
+      "path": "/assets/Images/lavamancer-placeholder.webp",
+      "size": 54630
     },
     {
       "path": "/assets/Images/pro-amazon_warriors-ai-f.png",

@@ -5,6 +5,9 @@ import { fileURLToPath } from 'node:url';
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sourceDir = path.join(rootDir, 'public', 'assets');
 const distAssetsDir = path.join(rootDir, 'dist', 'assets');
+const preservedAppAssets = new Set([
+  'DrawAS_Clear.png',
+]);
 
 async function listRelativeFiles(dir, prefix = '') {
   const entries = await readdir(dir, { withFileTypes: true });
@@ -53,6 +56,7 @@ let removed = 0;
 let missing = 0;
 
 for (const relativeFile of mirroredFiles) {
+  if (preservedAppAssets.has(relativeFile)) continue;
   const targetPath = path.join(distAssetsDir, relativeFile);
   try {
     await rm(targetPath);

@@ -152,8 +152,10 @@ export class BasicCPU {
 
   private shouldForceOpeningSitePlay(state: GameState): boolean {
     if (state.activePlayer !== this.me) return false;
-    if (state.turn > 2) return false;
     if (state.phase !== 'main') return false;
+    const explicitRequirement = state.turnFlags?.[this.me]?.mustPlayOpeningSite;
+    if (explicitRequirement != null) return explicitRequirement;
+    if (state.turn > 2) return false;
     const meView = state.players[this.me];
     return (meView.sites?.length ?? 0) === 0;
   }

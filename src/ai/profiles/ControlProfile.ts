@@ -16,6 +16,11 @@ export const ControlProfile: Profile = {
     useAllManaBias: 0.2,
     thresholdProgress: 0.5,
     protectAvatar: 1.0,
+    boardPowerLead: 1.1,
+    handAdvantage: 1.2,
+    positionalControl: 0.65,
+    overextensionRisk: -1.15,
+    threatConversion: 0.7,
   },
   drawPolicy: {
     earlyAtlasBiasTurns: 2,

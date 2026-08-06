@@ -848,6 +848,92 @@
   to { opacity: 1; transform: scale(1) rotate(0deg); filter: blur(0); }
 }
 
+/* In-game chat message preview ---------------------------------------- */
+
+.so-chat-menu-anchor {
+  position: relative;
+  display: inline-flex;
+  overflow: visible;
+}
+
+.so-chat-popdown {
+  appearance: none;
+  position: absolute;
+  z-index: 10020;
+  top: calc(100% + 9px);
+  left: 50%;
+  width: min(320px, calc(100vw - 24px));
+  display: grid;
+  gap: 4px;
+  padding: 11px 13px 10px;
+  border: 1px solid rgba(242, 201, 112, 0.78);
+  border-radius: 11px;
+  color: #f8eed7;
+  background:
+    radial-gradient(circle at 16% 0%, rgba(72, 159, 145, 0.24), transparent 42%),
+    linear-gradient(160deg, rgba(16, 34, 38, 0.99), rgba(8, 17, 24, 0.99));
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.66), 0 0 24px rgba(242, 201, 112, 0.18);
+  cursor: pointer;
+  text-align: left;
+  transform: translateX(-50%);
+  transform-origin: 50% 0;
+  animation: so-chat-popdown-arrive 260ms cubic-bezier(0.16, 0.84, 0.24, 1) both;
+}
+
+.so-chat-popdown::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -6px;
+  width: 10px;
+  height: 10px;
+  border-top: 1px solid rgba(242, 201, 112, 0.78);
+  border-left: 1px solid rgba(242, 201, 112, 0.78);
+  background: #102126;
+  transform: translateX(-50%) rotate(45deg);
+}
+
+.so-chat-popdown:hover,
+.so-chat-popdown:focus-visible {
+  border-color: rgba(255, 226, 158, 0.98);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.7), 0 0 30px rgba(242, 201, 112, 0.28);
+  outline: none;
+}
+
+.so-chat-popdown__eyebrow,
+.so-chat-popdown__action {
+  color: #e2c47c;
+  font: 800 9px/1.2 system-ui, sans-serif;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.so-chat-popdown strong {
+  color: #fff3d5;
+  font: 700 13px/1.2 "Cinzel", Georgia, serif;
+}
+
+.so-chat-popdown__text {
+  display: -webkit-box;
+  overflow: hidden;
+  color: #dce8e5;
+  font: 500 12px/1.38 system-ui, sans-serif;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.so-chat-popdown__action {
+  justify-self: end;
+  margin-top: 2px;
+  color: #8fdbcd;
+  letter-spacing: 0.08em;
+}
+
+@keyframes so-chat-popdown-arrive {
+  from { opacity: 0; transform: translate(-50%, -8px) scale(0.94); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+
 /* Dismissible post-game review ----------------------------------------- */
 
 .so-victory-overlay {
@@ -1966,6 +2052,225 @@
 
 .so-realm-cell:hover .so-site-art {
   filter: saturate(1.13) contrast(1.055) brightness(1.04) drop-shadow(0 11px 18px rgba(0, 0, 0, 0.4));
+}
+
+/* Arena-style physical cards ------------------------------------------- */
+
+.so-card-hover-preview {
+  perspective: 1100px;
+  transform: translateY(-50%);
+  transform-style: preserve-3d;
+  animation: so-arena-preview-reveal 170ms cubic-bezier(0.2, 0.86, 0.24, 1) both;
+}
+
+.so-card-hover-preview__surface {
+  position: relative;
+  overflow: hidden;
+  border-radius: 10px;
+  transform-style: preserve-3d;
+  backface-visibility: hidden;
+  transform:
+    translate3d(0, -4px, 30px)
+    rotateX(var(--so-hover-preview-tilt-x, 0deg))
+    rotateY(var(--so-hover-preview-tilt-y, 0deg));
+  transform-origin: 50% 54%;
+  box-shadow:
+    0 2px 0 rgba(255, 239, 199, 0.2),
+    0 4px 0 rgba(7, 10, 14, 0.9),
+    0 22px 36px rgba(0, 0, 0, 0.52);
+  transition: transform 90ms linear;
+}
+
+.so-card-hover-preview__surface::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: inherit;
+  pointer-events: none;
+  background:
+    linear-gradient(118deg, transparent 22%, rgba(255, 255, 255, 0.2) 43%, transparent 60%),
+    radial-gradient(circle at 72% 18%, rgba(208, 246, 255, 0.2), transparent 35%);
+  mix-blend-mode: screen;
+  opacity: 0.54;
+  animation: so-arena-preview-sheen 900ms ease-out both;
+}
+
+@keyframes so-arena-preview-reveal {
+  from { opacity: 0; transform: translateY(-45%) scale(0.9); }
+  to { opacity: 1; transform: translateY(-50%) scale(1); }
+}
+
+@keyframes so-arena-preview-sheen {
+  from { opacity: 0; translate: -38% 0; }
+  45% { opacity: 0.7; }
+  to { opacity: 0.24; translate: 24% 0; }
+}
+
+.board-viewport,
+.board-viewport > .grid,
+.so-realm-cell {
+  transform-style: preserve-3d;
+}
+
+.so-board-card-3d {
+  --so-board-card-tilt-x: 0deg;
+  --so-board-card-tilt-y: 0deg;
+  --so-board-card-light-x: 50%;
+  --so-board-card-light-y: 42%;
+  perspective: 760px;
+  transform-style: preserve-3d;
+  backface-visibility: hidden;
+  isolation: isolate;
+}
+
+.so-board-card-3d__surface {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: inherit;
+  transform-style: preserve-3d;
+  backface-visibility: hidden;
+  transform:
+    translate3d(0, 0, 0)
+    rotateX(var(--so-board-card-tilt-x))
+    rotateY(var(--so-board-card-tilt-y))
+    scale(1);
+  transform-origin: 50% 54%;
+  transition:
+    transform 190ms cubic-bezier(0.2, 0.84, 0.22, 1),
+    filter 180ms ease,
+    box-shadow 190ms ease;
+  will-change: transform, filter;
+}
+
+.so-board-card-3d--unit > .so-board-card-3d__surface,
+.so-board-card-3d--artifact > .so-board-card-3d__surface {
+  filter: drop-shadow(0 5px 5px rgba(0, 0, 0, 0.52));
+}
+
+.so-board-card-3d--artifact > .so-board-card-3d__surface,
+.so-board-card-3d--site > .so-board-card-3d__surface {
+  overflow: hidden;
+}
+
+.so-board-card-3d__surface::before,
+.so-board-card-3d__surface::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 80;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.so-board-card-3d__surface::before {
+  background:
+    radial-gradient(
+      circle at var(--so-board-card-light-x) var(--so-board-card-light-y),
+      rgba(255, 248, 222, 0.36) 0,
+      rgba(197, 244, 255, 0.12) 18%,
+      transparent 48%
+    ),
+    linear-gradient(118deg, transparent 20%, rgba(255, 255, 255, 0.13) 42%, transparent 61%);
+  mix-blend-mode: screen;
+  opacity: 0.08;
+  transition: opacity 170ms ease;
+}
+
+.so-board-card-3d__surface::after {
+  inset: 0;
+  border: 1px solid rgba(255, 244, 210, 0.14);
+  box-shadow:
+    inset 1px 0 rgba(255, 255, 255, 0.08),
+    inset -1px -2px rgba(0, 0, 0, 0.36),
+    0 1px 0 rgba(255, 239, 196, 0.12),
+    0 2px 0 rgba(9, 13, 17, 0.82);
+  opacity: 0.76;
+}
+
+.so-board-card-3d--site > .so-board-card-3d__surface {
+  border-radius: 2px;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.3);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .so-board-card-3d--unit:is(:hover, :focus-visible, [data-card3d-hover="true"]),
+  .so-board-card-3d--artifact:is(:hover, :focus-visible, [data-card3d-hover="true"]) {
+    z-index: 1500 !important;
+  }
+
+  .so-board-card-3d--unit:is(:hover, :focus-visible, [data-card3d-hover="true"]) > .so-board-card-3d__surface,
+  .so-board-card-3d--artifact:is(:hover, :focus-visible, [data-card3d-hover="true"]) > .so-board-card-3d__surface {
+    transform:
+      translate3d(0, -7px, 30px)
+      rotateX(var(--so-board-card-tilt-x))
+      rotateY(var(--so-board-card-tilt-y))
+      scale(1.085);
+    filter:
+      brightness(1.07)
+      saturate(1.09)
+      drop-shadow(0 18px 13px rgba(0, 0, 0, 0.58));
+  }
+
+  .so-board-card-3d--site:is(:hover, :focus-visible, [data-card3d-hover="true"]) > .so-board-card-3d__surface {
+    transform:
+      translate3d(0, -2px, 9px)
+      rotateX(var(--so-board-card-tilt-x))
+      rotateY(var(--so-board-card-tilt-y))
+      scale(1.008);
+    box-shadow: 0 8px 15px rgba(0, 0, 0, 0.42);
+  }
+
+  .so-board-card-3d:is(:hover, :focus-visible, [data-card3d-hover="true"]) > .so-board-card-3d__surface::before {
+    opacity: 0.7;
+  }
+}
+
+.so-board-card-3d--unit.is-entering > .so-board-card-3d__surface,
+.so-board-card-3d--artifact.is-entering > .so-board-card-3d__surface {
+  animation: so-arena-card-arrival 540ms cubic-bezier(0.16, 0.92, 0.28, 1) both;
+}
+
+.so-board-card-3d--site.is-entering > .so-board-card-3d__surface {
+  animation: so-arena-site-arrival 620ms cubic-bezier(0.16, 0.9, 0.22, 1) both;
+}
+
+@keyframes so-arena-card-arrival {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -32px, 74px) rotateX(-13deg) rotateY(4deg) scale(0.84);
+    filter: brightness(1.34) saturate(1.2) drop-shadow(0 28px 20px rgba(0, 0, 0, 0.24));
+  }
+  62% {
+    opacity: 1;
+    transform: translate3d(0, 2px, 4px) rotateX(2deg) rotateY(-1deg) scale(1.035);
+  }
+  82% {
+    transform: translate3d(0, -1px, 2px) rotateX(-0.8deg) rotateY(0.4deg) scale(0.992);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotateX(0) rotateY(0) scale(1);
+    filter: drop-shadow(0 5px 5px rgba(0, 0, 0, 0.52));
+  }
+}
+
+@keyframes so-arena-site-arrival {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -18px, 42px) rotateX(-8deg) scale(0.94);
+    filter: brightness(1.3) saturate(1.18);
+  }
+  68% {
+    opacity: 1;
+    transform: translate3d(0, 1px, 2px) rotateX(1deg) scale(1.012);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotateX(0) scale(1);
+    filter: none;
+  }
 }
 
 .so-realm-cell[data-realm-fogged="true"] {
@@ -3391,13 +3696,76 @@
   min-height: 38px;
   border-radius: 10px !important;
   border-color: rgba(205, 171, 102, 0.34);
-  color: #eadfca;
+  color: #18130b;
   font-family: "Cinzel", Georgia, serif;
   font-weight: 700;
   letter-spacing: 0.045em;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.58);
+  text-shadow: 0 1px 0 rgba(255, 250, 232, 0.42);
   box-shadow: inset 0 1px 0 rgba(255, 242, 211, 0.08), 0 8px 17px rgba(0, 0, 0, 0.23);
   transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), border-color 150ms ease, filter 150ms ease, box-shadow 180ms ease;
+}
+
+.landing-shell .landing-command__module--launch .btn:not(.landing-command__primary-launch) {
+  color: #24180b;
+  text-shadow: 0 1px 0 rgba(255, 250, 232, 0.48);
+}
+
+.landing-art-quality {
+  display: grid;
+  gap: 7px;
+  padding: 9px;
+  border: 1px solid rgba(211, 176, 102, 0.22);
+  border-radius: 12px;
+  background: linear-gradient(160deg, rgba(7, 18, 23, 0.72), rgba(16, 31, 34, 0.76));
+  box-shadow: inset 0 1px 0 rgba(255, 244, 217, 0.05);
+}
+
+.landing-art-quality__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: #ead8b5;
+  font-family: "Cinzel", Georgia, serif;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.landing-art-quality__status {
+  color: #8ed8cc;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9px;
+  letter-spacing: 0.04em;
+}
+
+.landing-art-quality__choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.landing-shell .landing-art-quality__choice {
+  min-width: 0;
+  min-height: 34px;
+  padding: 7px 8px;
+  font-size: 10px;
+}
+
+.landing-shell .landing-command__module--launch .landing-art-quality__choice.is-active {
+  border-color: rgba(123, 211, 195, 0.7);
+  color: #fff4dc;
+  background: linear-gradient(180deg, #326f67 0%, #173e3b 100%);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.62);
+  box-shadow: inset 0 1px 0 rgba(236, 255, 249, 0.18), 0 0 0 1px rgba(86, 178, 164, 0.14), 0 7px 14px rgba(0, 0, 0, 0.22);
+}
+
+.landing-art-quality__copy {
+  color: #c7b99d;
+  font-size: 10px;
+  line-height: 1.4;
+  text-align: center;
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -4482,6 +4850,8 @@
   position: relative;
   border-radius: 10px;
   isolation: isolate;
+  perspective: 900px;
+  transform-style: preserve-3d;
 }
 
 .so-hand-card-shell.is-acting {
@@ -4494,7 +4864,7 @@
   overflow: hidden;
   transform-style: preserve-3d;
   transform:
-    translate3d(var(--so-card-x, 0px), var(--so-card-y, 0px), 0)
+    translate3d(var(--so-card-x, 0px), var(--so-card-y, 0px), var(--so-card-z, 0px))
     rotateX(var(--so-card-tilt-x, 0deg))
     rotateY(var(--so-card-tilt-y, 0deg))
     scale(var(--so-card-scale, 1));
@@ -4530,6 +4900,7 @@
 }
 
 .so-hand-card-shell.is-hover .so-hand-card-surface {
+  --so-card-z: 22px;
   --so-card-scale: 1.03;
   box-shadow:
     0 5px 10px rgba(0, 0, 0, 0.58),
@@ -4646,6 +5017,28 @@
 [data-reduced-motion="true"] .so-hand-card-surface {
   transform: translate3d(var(--so-card-x, 0px), var(--so-card-y, 0px), 0) scale(var(--so-card-scale, 1));
   transition-duration: 90ms;
+}
+
+[data-reduced-motion="true"] .so-board-card-3d__surface,
+[data-reduced-motion="true"] .so-board-card-3d.is-entering > .so-board-card-3d__surface {
+  animation: none;
+  transform: none;
+  transition-duration: 90ms;
+}
+
+[data-reduced-motion="true"] .so-card-hover-preview,
+[data-reduced-motion="true"] .so-card-hover-preview__surface,
+[data-reduced-motion="true"] .so-card-hover-preview__surface::after {
+  animation: none;
+  transition: none;
+}
+
+[data-reduced-motion="true"] .so-card-hover-preview__surface {
+  transform: none;
+}
+
+[data-reduced-motion="true"] .so-board-card-3d__surface::before {
+  opacity: 0.08;
 }
 
 [data-reduced-motion="true"] .so-fx-callout,

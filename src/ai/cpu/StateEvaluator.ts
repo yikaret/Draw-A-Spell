@@ -1,6 +1,7 @@
 // src/ai/cpu/StateEvaluator.ts
 import { GameState, PlayerID } from '../types';
 import { Profile } from '../profiles';
+import { thresholdCoverageScore } from './championStrategy';
 
 export interface FeatureVector {
   lifeLead: number;
@@ -14,6 +15,11 @@ export interface FeatureVector {
   useAllManaBias: number;     // “spend your mana” heuristic
   thresholdProgress: number;  // better match between thresholds and hand needs
   protectAvatar: number;      // safety margin
+  boardPowerLead: number;     // material parity, normalized by a typical large unit
+  handAdvantage: number;      // conserve resources and refill after one-for-one trades
+  positionalControl: number;  // central/forward presence on the realm grid
+  overextensionRisk: number;  // too many bodies committed with too few cards remaining
+  threatConversion: number;   // ready large threats close enough to pressure immediately
 }
 
 export class StateEvaluator {
@@ -39,8 +45,23 @@ export class StateEvaluator {
       killValue: 0,
       removalValue: 0,
       useAllManaBias: -normalizedMana,
-      thresholdProgress: this.thresholdNeedMatch(me),
+      thresholdProgress: this.thresholdNeedMatch(meView),
       protectAvatar: Math.max(0, 10 - dangerToAvatar(state, me)) / 10,
+      boardPowerLead: (myBoardPower - theirBoardPower) / 6,
+      handAdvantage:
+        ((meView.hand.spellbook.length + meView.hand.atlas.length) -
+          (oppView.hand.spellbook.length + oppView.hand.atlas.length)) / 6,
+      positionalControl: this.positionalControl(state, me),
+      overextensionRisk: Math.max(
+        0,
+        meView.units.length - (meView.hand.spellbook.length + meView.hand.atlas.length) - 1,
+      ),
+      threatConversion: meView.units.reduce((sum, unit) => {
+        if (unit.tapped || (unit.power ?? 0) < 5) return sum;
+        const distance = Math.abs(unit.location.x - oppView.avatar.location.x) +
+          Math.abs(unit.location.y - oppView.avatar.location.y);
+        return sum + Math.max(0, 4 - distance) / 3;
+      }, 0),
     };
 
     function dangerToAvatar(s: GameState, pid: PlayerID): number {
@@ -66,9 +87,24 @@ export class StateEvaluator {
   }
 
   // crude estimate of how well our thresholds cover what’s in hand
-  private thresholdNeedMatch(me: PlayerID): number {
-    // This is a hook; implement using CardDB if desired at initialization time.
-    // For now, return 0 and let ActionScorer provide instantaneous “this spell is now playable” bonuses.
-    return 0;
+  private thresholdNeedMatch(meView: GameState['players'][PlayerID]): number {
+    const info = meView.handInfo ?? {};
+    const cards = meView.hand.spellbook
+      .map(cardId => info[cardId])
+      .filter((card): card is NonNullable<typeof card> => !!card);
+    return thresholdCoverageScore(cards, meView.thresholdsAvailable);
+  }
+
+  private positionalControl(state: GameState, me: PlayerID): number {
+    const meView = state.players[me];
+    const opp = Object.keys(state.players).find(p => p !== me)!;
+    const oppView = state.players[opp];
+    const center = { x: (state.grid.width - 1) / 2, y: (state.grid.height - 1) / 2 };
+    const maxDistance = Math.max(1, center.x + center.y);
+    const scoreUnits = (units: typeof meView.units) => units.reduce((sum, unit) => {
+      const distance = Math.abs(unit.location.x - center.x) + Math.abs(unit.location.y - center.y);
+      return sum + Math.max(0, 1 - distance / maxDistance);
+    }, 0);
+    return scoreUnits(meView.units) - scoreUnits(oppView.units);
   }
 }

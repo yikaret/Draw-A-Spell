@@ -4,6 +4,7 @@ import { RulesAdapter } from '../rulesAdapter';
 import { StateEvaluator } from './StateEvaluator';
 import { ActionScorer } from './ActionScorer';
 import { Profile } from '../profiles';
+import { scoreDrawDeckChoice } from './championStrategy';
 
 export class BasicCPU {
   private evaluator: StateEvaluator;
@@ -42,10 +43,15 @@ export class BasicCPU {
       .sort((a, b) => b.score - a.score);
 
     if (ranked.length > 0) {
-      const chosen = ranked[0].action;
+      const chosenEntry = ranked[0];
+      const chosen = chosenEntry.action;
       if (chosen.type === 'Draw' && ranked.slice(1).some(entry => entry.action.type === 'AvatarPlayOrDrawSite')) {
         const playCandidate = ranked.find(entry => entry.action.type === 'AvatarPlayOrDrawSite');
         if (playCandidate) return playCandidate.action;
+      }
+      if (state.phase === 'main' && chosenEntry.score < 0) {
+        const deliberatePass = legal.find(action => action.type === 'EndTurn');
+        if (deliberatePass) return deliberatePass;
       }
       return chosen;
     }
@@ -87,31 +93,33 @@ export class BasicCPU {
     // Opening turn drawback: the first player skips their step-4 draw entirely.
     if (turns === 1 && state.activePlayer === this.me) return null;
 
-    const thresholds = meView.thresholdsAvailable ?? {};
-    const primaryThreshold = Math.max(
-      thresholds.air ?? 0,
-      thresholds.earth ?? 0,
-      thresholds.fire ?? 0,
-      thresholds.water ?? 0,
-    );
     const sitesInPlay = meView.sites.length;
     const atlasInHand = meView.hand.atlas.length;
-    const spellsInHand = meView.hand.spellbook.length;
-
-    const needsThreshold =
-      (p.preferAtlasIf.missingThreshold ?? false) &&
-      spellsInHand > 0 &&
-      primaryThreshold <= 0;
+    const spellbookInHand = meView.hand.spellbook
+      .map(cardId => meView.handInfo?.[cardId] ?? state.cardIndex?.[cardId])
+      .filter((card): card is NonNullable<typeof card> => !!card);
 
     const needsSites =
       (p.preferAtlasIf.fewSitesInPlay ?? false) &&
       sitesInPlay === 0 &&
       atlasInHand === 0;
 
-    if (turns <= p.earlyAtlasBiasTurns && drawAtlas && atlasInHand === 0) return drawAtlas;
-    if (needsThreshold && drawAtlas) return drawAtlas;
-    if (needsSites && drawAtlas) return drawAtlas;
+    const scores = scoreDrawDeckChoice({
+      turn: turns,
+      sitesInPlay,
+      atlasInHand,
+      spellbookInHand,
+      thresholds: meView.thresholdsAvailable,
+      manaAvailable: meView.manaAvailable,
+      atlasRemaining: meView.library?.atlas.length ?? (drawAtlas ? 1 : 0),
+      spellbookRemaining: meView.library?.spellbook.length ?? (drawSpellbook ? 1 : 0),
+    });
 
+    if (turns <= p.earlyAtlasBiasTurns && drawAtlas && atlasInHand === 0 && scores.atlas >= scores.spellbook) {
+      return drawAtlas;
+    }
+    if (needsSites && drawAtlas) return drawAtlas;
+    if (drawAtlas && scores.atlas > scores.spellbook) return drawAtlas;
     return drawSpellbook ?? drawAtlas ?? null;
   }
 
@@ -143,8 +151,12 @@ export class BasicCPU {
     if (!directives) return null;
 
     if (directives.mustPlayOpeningSite && this.shouldForceOpeningSitePlay(state)) {
-      const playSite = legal.find(a => a.type === 'AvatarPlayOrDrawSite' && a.choice === 'play');
-      if (playSite) return playSite;
+      const playSite = this.bestWithScore(
+        legal,
+        state,
+        a => a.type === 'AvatarPlayOrDrawSite' && a.choice === 'play',
+      );
+      if (playSite) return playSite.action;
     }
 
     return null;

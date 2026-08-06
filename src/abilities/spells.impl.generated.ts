@@ -108,7 +108,11 @@ function _syncMultiTileIndex(g: any, unit: any): void {
     if (!cell.units.some((u: any) => u === unit)) cell.units.push(unit);
   }
 }
-function _moveUnitTo(g: any, u: any, x: number, y: number, region: any): void {
+function _moveUnitTo(g: any, u: any, x: number, y: number, region: any, opts: { teleport?: boolean } = {}): boolean {
+  const hostMoveUnitTo = getSpellHostHelpers()?.moveUnitTo;
+  if (hostMoveUnitTo) {
+    return hostMoveUnitTo(g, u, x, y, region, opts);
+  }
   const prev = _cellOf(g, u.x, u.y);
   if (prev?.units) prev.units = prev.units.filter((v: any) => v.id !== u.id);
   const owner = u?.player;
@@ -116,7 +120,7 @@ function _moveUnitTo(g: any, u: any, x: number, y: number, region: any): void {
   if (owner != null && source != null && owner !== source && _oldSaltAnchorsUnitLocal(g, u)) {
     _pushLog(g, `${u.name ?? 'The minion'} refuses to budge while the Old Salt Anchorman stands nearby.`);
     if (prev?.units) prev.units.push(u);
-    return;
+    return false;
   }
   u.x = x; u.y = y; u.region = region;
   const next = _cellOf(g, x, y); (next.units ??= []).push(u);
@@ -159,6 +163,7 @@ function _moveUnitTo(g: any, u: any, x: number, y: number, region: any): void {
     multiChanged = true;
   }
   if (multiChanged) _syncMultiTileIndex(g, u);
+  return true;
 }
 function _findUnitById(g: any, id: string): any | null {
   if (!id) return null;
@@ -4075,7 +4080,11 @@ registerSpells([
         if (requestSync) requestSync();
         return;
       }
-      _moveUnitTo(g, unit, params.x, params.y, 'surface');
+      if (!_moveUnitTo(g, unit, params.x, params.y, 'surface', { teleport: true })) {
+        pushLog(g, `${unit.name} fails to teleport.`);
+        if (requestSync) requestSync();
+        return;
+      }
       pushLog(g, `${unit.name} teleports to (${params.x + 1}, ${params.y + 1}) surface.`);
       if (requestSync) requestSync();
     };

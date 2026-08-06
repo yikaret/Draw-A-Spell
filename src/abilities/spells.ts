@@ -136,6 +136,15 @@ export type SpellHostHelpers = {
   grantUnitStealth?: (g: any, unit: any) => boolean;
   clearUnitStealth?: (g: any, unit: any, opts?: { permanent?: boolean; preserveGrant?: boolean }) => boolean;
 
+  moveUnitTo?: (
+    g: any,
+    unit: any,
+    x: number,
+    y: number,
+    region: any,
+    opts?: { teleport?: boolean },
+  ) => boolean;
+
   // Optional: let spells refresh artifact passives after forced drops
   refreshUnitArtifactPassives?: (g: any, unit: any) => void;
   resolveAdventureTargetSite?: (g: any, pid: any, x: number, y: number, materialize?: boolean) => any;

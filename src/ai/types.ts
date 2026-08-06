@@ -26,6 +26,7 @@ export interface CardInfo {
   threshold?: Threshold;       // e.g. {water: 2}
   power?: number;              // for minions; if split power, store avg or store {atk,def}
   keywords?: string[];         // e.g. ["Airborne", "Ranged 1", "Voidwalk"]
+  text?: string;               // normalized rules text used by strategic classifiers
   // free-form tags computed from CardTags.ts
   tags?: string[];
 }
@@ -44,9 +45,11 @@ export interface Unit {
 
 export interface Site {
   id: string;
+  name?: string;
   controller?: PlayerID;       // undefined for rubble
   location: Location;          // surface exists; subsurface implied by region
   thresholds: Threshold;       // affinity granted by site (static)
+  isWater?: boolean;
 }
 
 export interface Avatar {

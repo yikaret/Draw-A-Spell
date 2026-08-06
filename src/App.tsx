@@ -15,6 +15,14 @@ import {
   tacticalWeights,
   type TacticalTargetSnapshot,
 } from './ai/cpu/tacticalScoring'
+import {
+  deriveStrategicTags,
+  scoreBoardLocation,
+  scoreCardDeployment,
+  scoreCombatExchange,
+  scoreDrawDeckChoice,
+  scoreThresholdSite,
+} from './ai/cpu/championStrategy'
 import type {
   GameState as AiGameState,
   Action as AiAction,
@@ -69,6 +77,18 @@ import type {
   RemoteModalWire,
 } from './net/mpTypes'
 import { connectMp } from './net/mpClient'
+import {
+  createInGameChatPreview,
+  shouldAnnounceNewGameDeparture,
+  type InGameChatPreview,
+} from './multiplayerNotifications'
+import {
+  prefersInstalledArtwork,
+  readStoredArtworkQualityMode,
+  setArtworkQualityModePreference,
+  type ArtworkQualityMode,
+} from './artworkQuality'
+import { claimFirstBrowserLandingVisit } from './landingIntroVisit'
 import {
   CuriosaImportError,
   fetchCuriosaDeckJson,
@@ -6152,6 +6172,15 @@ function CardHoverProvider({
       y: Math.max(displayHeight / 2 + 12, Math.min(hover.y, maxY)),
     };
   }, [hover]);
+  const hoverPresentationTilt = useMemo(() => {
+    if (!visibleHover || typeof window === 'undefined') return { x: 0, y: 0 };
+    const normalizedX = Math.max(-1, Math.min(1, visibleHover.x / Math.max(1, window.innerWidth) * 2 - 1));
+    const normalizedY = Math.max(-1, Math.min(1, visibleHover.y / Math.max(1, window.innerHeight) * 2 - 1));
+    return {
+      x: -normalizedY * 3.2,
+      y: normalizedX * 4.4,
+    };
+  }, [visibleHover]);
 
   useEffect(() => {
     if (blocked) setHover(null)
@@ -6175,33 +6204,36 @@ function CardHoverProvider({
         {children}
         {!blocked && visibleHover && (
           <div
+            className="so-card-hover-preview"
             style={{
               position: 'fixed',
               left: visibleHover.x,
               top: visibleHover.y,
               zIndex: 6200,
               pointerEvents: 'none',
-              filter: 'drop-shadow(0 10px 24px rgba(0,0,0,.35))',
-              transform: 'translateY(-50%)',
+              ['--so-hover-preview-tilt-x' as any]: `${hoverPresentationTilt.x.toFixed(2)}deg`,
+              ['--so-hover-preview-tilt-y' as any]: `${hoverPresentationTilt.y.toFixed(2)}deg`,
               willChange: 'transform',
             }}
           >
-            <img
-              src={hoverSrcs[0] ?? visibleHover.src}
-              data-fallbacks={hoverSrcs.slice(1).join('|')}
-              alt={visibleHover.name ?? ''}
-              onError={advanceImageFallback}
-              style={{
-                width: (visibleHover.baseWidth ?? 220) * (visibleHover.zoom ?? 1),
-                height: 'auto',
-                borderRadius: 10,
-                display: 'block',
-                background: '#111',
-                transform: visibleHover.rotate90 ? 'rotate(90deg)' : undefined,
-                transformOrigin: 'center center',
-              }}
-              draggable={false}
-            />
+            <div className="so-card-hover-preview__surface">
+              <img
+                src={hoverSrcs[0] ?? visibleHover.src}
+                data-fallbacks={hoverSrcs.slice(1).join('|')}
+                alt={visibleHover.name ?? ''}
+                onError={advanceImageFallback}
+                style={{
+                  width: (visibleHover.baseWidth ?? 220) * (visibleHover.zoom ?? 1),
+                  height: 'auto',
+                  borderRadius: 10,
+                  display: 'block',
+                  background: '#111',
+                  transform: visibleHover.rotate90 ? 'rotate(90deg)' : undefined,
+                  transformOrigin: 'center center',
+                }}
+                draggable={false}
+              />
+            </div>
           </div>
         )}
       </CardHoverContext.Provider>
@@ -10847,6 +10879,10 @@ const makeAiCardInfo = (card: Card): AiCardInfo => {
       info.threshold = normalized
     }
   }
+  if ('text' in card && typeof card.text === 'string') {
+    info.text = card.text;
+    info.tags = deriveStrategicTags(card.text);
+  }
   if ('elements' in card && Array.isArray(card.elements) && card.elements.length) {
     const siteThreshold = elementsToAiThreshold(card.elements)
     if (Object.keys(siteThreshold).length > 0) {
@@ -10907,9 +10943,11 @@ function collectSitesForAi(game: Game, pid: PlayerId, controller: AiPlayerID): A
       if (!site || site.controller !== pid || site.rubble) continue
       out.push({
         id: site.id,
+        name: site.name,
         controller,
         location: { x, y, region: 'surface' },
         thresholds: elementsToAiThreshold(site.elements),
+        isWater: site.isWater,
       })
     }
   }
@@ -11367,6 +11405,7 @@ function clearLovePotionCharmsForBearer(g: Game, bearerId: string | undefined): 
 
 function handleTokenLeavesPlay(g: Game, token: Token, reason: string): void {
   clearLovePotionCharmsForBearer(g, (token as any).id as string | undefined);
+  releaseSingleSwallowedUnit(g, token);
   const tokenId = (token as any).id as string | undefined;
   const tx = (token as any).x as number | undefined;
   const ty = (token as any).y as number | undefined;
@@ -11696,6 +11735,13 @@ function cpuUnitThreatScore(g: Game, unit: Unit): number {
   if ((unit as any).spellcaster) score += 1.5;
   if ((unit as any).lethal) score += 1.5;
   if ((unit as any).airborne) score += 0.5;
+  const sourceCard = (unit as any)._srcCard as Card | undefined;
+  const sourceText = sourceCard && 'text' in sourceCard ? sourceCard.text : undefined;
+  const strategicTags = new Set(deriveStrategicTags(sourceText));
+  if (strategicTags.has('card-advantage') || strategicTags.has('draw')) score += 2;
+  if (strategicTags.has('disruption')) score += 1.25;
+  if (strategicTags.has('reposition')) score += 0.75;
+  if (strategicTags.has('finisher')) score += 1;
   score += Math.min(2, Array.isArray((unit as any).carrying) ? (unit as any).carrying.length : 0);
   return score;
 }
@@ -12537,6 +12583,65 @@ function cpuClearPendingForPlayer(g: Game, pid: PlayerId): boolean {
   return cleared;
 }
 
+function cpuBoardUnits(g: Game, pid?: PlayerId): Unit[] {
+  return g.board
+    .flat()
+    .flatMap(cell => cell.units)
+    .filter(unit => pid == null || unit.player === pid);
+}
+
+function cpuControlledDomainLocations(g: Game, pid: PlayerId): Array<{ x: number; y: number }> {
+  const locations: Array<{ x: number; y: number }> = [];
+  for (let y = 0; y < g.height; y += 1) {
+    for (let x = 0; x < g.width; x += 1) {
+      const site = cellOf(g, x, y).site;
+      if (site && !site.rubble && site.controller === pid) locations.push({ x, y });
+    }
+  }
+  return locations;
+}
+
+function cpuAvatarIsThreatened(g: Game, pid: PlayerId): boolean {
+  const avatar = g.avatars[pid];
+  if (!avatar) return false;
+  return cpuBoardUnits(g, opposingPlayer(pid)).some(unit => {
+    if ((unit as any).region !== avatar.region) return false;
+    const distance = Math.abs((unit as any).x - avatar.x) + Math.abs((unit as any).y - avatar.y);
+    return distance <= 2;
+  });
+}
+
+function cpuStrategicCardScore(g: Game, pid: PlayerId, card: Card): number {
+  const info = makeAiCardInfo(card);
+  return scoreCardDeployment({
+    card: info,
+    handSize: g.handSpells[pid].length + g.handAtlas[pid].length,
+    unitCount: cpuBoardUnits(g, pid).filter(unit => unit.kind !== 'Avatar').length,
+    manaAvailable: g.mana[pid] ?? 0,
+    enemyUnitCount: cpuBoardUnits(g, opposingPlayer(pid)).filter(unit => unit.kind !== 'Avatar').length,
+    turn: g.turnNumber,
+  });
+}
+
+function cpuStrategicLocationScore(
+  g: Game,
+  pid: PlayerId,
+  location: { x: number; y: number },
+  role: 'site' | 'summon' | 'move',
+): number {
+  const enemyPid = opposingPlayer(pid);
+  return scoreBoardLocation({
+    location,
+    grid: { width: g.width, height: g.height },
+    enemyAvatar: g.avatars[enemyPid],
+    ownAvatar: g.avatars[pid],
+    ownDomain: cpuControlledDomainLocations(g, pid),
+    enemyUnits: cpuBoardUnits(g, enemyPid).map(unit => ({ x: (unit as any).x, y: (unit as any).y })),
+    avatarThreatened: cpuAvatarIsThreatened(g, pid),
+    role,
+  });
+}
+
 function cpuPreferredCells(g: Game, pid: PlayerId): Array<{ x: number; y: number }> {
   const out: Array<{ x: number; y: number }> = [];
   const seen = new Set<string>();
@@ -12595,7 +12700,7 @@ function cpuCandidateSummonLocations(
   for (const region of regions) {
     for (const cell of cpuPreferredCells(g, pid)) {
       const { x, y } = cell;
-      if (region === 'underground' && !(card.burrowing || hellmouthAllowsBurrowingForSummon(g, card, x, y))) continue;
+      if (region === 'underground' && !(card.burrowing || hellmouthAllowsBurrowingForSummon(g, pid, card, x, y))) continue;
       if (region === 'underwater' && !card.submerge) continue;
       if (region === 'void' && !(card.voidwalk || lucidDreamersAllowsVoidSummon(g, pid, x, y))) continue;
       if (/^Hearkening Kraken$/i.test(card.name ?? '') && region !== 'underwater') continue;
@@ -12607,7 +12712,19 @@ function cpuCandidateSummonLocations(
     }
   }
 
-  return out;
+  return out.sort((left, right) => {
+    const score = (candidate: { x: number; y: number; region: Region }) => {
+      let value = cpuStrategicLocationScore(g, pid, candidate, 'summon');
+      const site = cellOf(g, candidate.x, candidate.y).site;
+      const power = Math.max(0, card.atk ?? card.power ?? card.def ?? 0);
+      // Championship lists repeatedly use Water sites to shelter expensive threats
+      // from common earth removal; prefer that cover when the summon is substantial.
+      if (candidate.region === 'surface' && site?.isWater && power >= 5) value += 0.9;
+      if (candidate.region !== 'surface') value += card.stealth ? 0.35 : 0.15;
+      return value;
+    };
+    return score(right) - score(left);
+  });
 }
 
 export function bookOfDeadCastingLocations(
@@ -12744,10 +12861,82 @@ async function cpuResolvePendingAtCell(g: Game, pid: PlayerId, x: number, y: num
   return false;
 }
 
+function cpuPendingCardForPlayer(g: Game, pid: PlayerId): Card | null {
+  const anyG = g as any;
+  const ids = [
+    anyG._pendingPlay?.cardId,
+    anyG._pendingUnitMode?.cardId,
+    anyG._pendingSiteMode?.cardId,
+  ].filter((value): value is string => typeof value === 'string' && value.length > 0);
+  const pools = [
+    ...(g.handSpells[pid] ?? []),
+    ...(g.handAtlas[pid] ?? []),
+    ...(g.cemetery[pid] ?? []),
+  ];
+  for (const id of ids) {
+    const card = pools.find(entry => entry.id === id);
+    if (card) return card;
+  }
+  return null;
+}
+
+function cpuPendingResolutionCells(g: Game, pid: PlayerId): Array<{ x: number; y: number }> {
+  const out: Array<{ x: number; y: number }> = [];
+  const seen = new Set<string>();
+  const push = (x: number, y: number) => {
+    if (!inside(g, x, y)) return;
+    const key = `${x},${y}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ x, y });
+  };
+  const card = cpuPendingCardForPlayer(g, pid);
+  const text = `${card && 'text' in card ? card.text ?? '' : ''}`.toLowerCase();
+  const tags = new Set(deriveStrategicTags(text));
+  const healing = /heal|gain\s+\d+\s+life|restore/i.test(text);
+  const enemyPid = opposingPlayer(pid);
+  const enemies = cpuBoardUnits(g, enemyPid)
+    .filter(unit => unit.kind !== 'Avatar')
+    .filter(unit => !unitHiddenByStealthFromPlayer(g, unit, pid))
+    .sort((left, right) => cpuUnitThreatScore(g, right) - cpuUnitThreatScore(g, left));
+  const allies = cpuBoardUnits(g, pid)
+    .filter(unit => unit.kind !== 'Avatar')
+    .sort((left, right) => {
+      const leftWounds = Math.max(0, (left as Token).damage ?? 0);
+      const rightWounds = Math.max(0, (right as Token).damage ?? 0);
+      return rightWounds - leftWounds || cpuUnitThreatScore(g, right) - cpuUnitThreatScore(g, left);
+    });
+
+  if (healing) {
+    const ownAvatar = g.avatars[pid];
+    if (ownAvatar && ownAvatar.life < 20) push(ownAvatar.x, ownAvatar.y);
+    for (const ally of allies) {
+      if (((ally as Token).damage ?? 0) > 0) push((ally as any).x, (ally as any).y);
+    }
+  } else if (tags.has('removal') || tags.has('disruption') || tags.has('area-effect')) {
+    for (const enemy of enemies) push((enemy as any).x, (enemy as any).y);
+    const enemyAvatar = g.avatars[enemyPid];
+    if (enemyAvatar) push(enemyAvatar.x, enemyAvatar.y);
+  } else {
+    for (const enemy of enemies) push((enemy as any).x, (enemy as any).y);
+    for (const ally of allies) push((ally as any).x, (ally as any).y);
+    const enemyAvatar = g.avatars[enemyPid];
+    if (enemyAvatar) push(enemyAvatar.x, enemyAvatar.y);
+  }
+
+  const ownAvatar = g.avatars[pid];
+  if (ownAvatar) push(ownAvatar.x, ownAvatar.y);
+  const strategicCells = cpuPreferredCells(g, pid).sort((left, right) =>
+    cpuStrategicLocationScore(g, pid, right, 'move') - cpuStrategicLocationScore(g, pid, left, 'move'),
+  );
+  for (const cell of strategicCells) push(cell.x, cell.y);
+  return out;
+}
+
 async function cpuResolvePendingState(g: Game, pid: PlayerId): Promise<boolean> {
   const before = cpuGameDigest(g);
   if (!cpuHasPendingForPlayer(g, pid)) return false;
-  for (const cell of cpuPreferredCells(g, pid)) {
+  for (const cell of cpuPendingResolutionCells(g, pid)) {
     const resolved = await cpuResolvePendingAtCell(g, pid, cell.x, cell.y);
     if (resolved) return true;
   }
@@ -12764,17 +12953,32 @@ function cpuFindLegalSitePlacement(
 ): { cardId: string; x: number; y: number } | null {
   const anyGame = g as any;
   const previousPending = anyGame._pendingSiteMode;
+  const spellbookInfo = g.handSpells[pid].map(makeAiCardInfo);
+  const available = toAiThreshold(threshold(g, pid));
+  const plans: Array<{ cardId: string; x: number; y: number; score: number }> = [];
   try {
     for (const card of g.handAtlas[pid] ?? []) {
       if (card.kind !== 'Site') continue;
       anyGame._pendingSiteMode = { pid, cardId: card.id };
       for (const cell of cpuPreferredCells(g, pid)) {
         if (legalSitePlacement(g, pid, cell.x, cell.y)) {
-          return { cardId: card.id, x: cell.x, y: cell.y };
+          const thresholdValue = scoreThresholdSite(
+            elementsToAiThreshold(card.elements),
+            spellbookInfo,
+            available,
+          );
+          plans.push({
+            cardId: card.id,
+            x: cell.x,
+            y: cell.y,
+            score: thresholdValue + cpuStrategicLocationScore(g, pid, cell, 'site'),
+          });
         }
       }
     }
-    return null;
+    plans.sort((left, right) => right.score - left.score);
+    const best = plans[0];
+    return best ? { cardId: best.cardId, x: best.x, y: best.y } : null;
   } finally {
     if (previousPending === undefined) delete anyGame._pendingSiteMode;
     else anyGame._pendingSiteMode = previousPending;
@@ -12810,8 +13014,16 @@ function cpuTryPlaySiteFallback(g: Game, pid: PlayerId): boolean {
 async function cpuTryCastFromHandFallback(g: Game, pid: PlayerId): Promise<boolean> {
   if (g.turn !== pid || g.phase !== 'Main') return false;
   if (!adventureEnemyAvatarIsVisible(g, pid)) return false;
-  for (const card of [...g.handSpells[pid]]) {
+  const strategicHand = [...g.handSpells[pid]].sort((left, right) =>
+    cpuStrategicCardScore(g, pid, right) - cpuStrategicCardScore(g, pid, left),
+  );
+  for (const card of strategicHand) {
     if (!g.handSpells[pid].some((entry) => entry.id === card.id)) continue;
+    const committedUnits = cpuBoardUnits(g, pid).filter(unit => unit.kind !== 'Avatar').length;
+    const remainingCards = g.handSpells[pid].length + g.handAtlas[pid].length;
+    if (committedUnits >= 3 && remainingCards <= 2 && cpuStrategicCardScore(g, pid, card) < 1.25) {
+      continue;
+    }
     const before = cpuGameDigest(g);
     if (card.kind === 'Unit') {
       if (!isUnitSummonable(g, pid, card)) continue;
@@ -12853,8 +13065,13 @@ async function cpuTryMoveFallback(g: Game, pid: PlayerId): Promise<boolean> {
     .flatMap(cell => cell.units))
     .filter(unit => unit.player === pid && !(unit as any)._adventureNpc && canTapToPay(g, unit));
 
+  const profile = cpuProfileForGame(g);
+  const plans: Array<{
+    unit: Unit;
+    dest: { x: number; y: number; region: Region };
+    score: number;
+  }> = [];
   for (const unit of units) {
-    const before = cpuGameDigest(g);
     const unitX = Number((unit as any).x);
     const unitY = Number((unit as any).y);
     const unitRegion = (((unit as any).region ?? 'surface') as Region);
@@ -12866,29 +13083,55 @@ async function cpuTryMoveFallback(g: Game, pid: PlayerId): Promise<boolean> {
     const deduped = candidates.filter((candidate, index) =>
       candidates.findIndex((entry) => entry.x === candidate.x && entry.y === candidate.y && entry.region === candidate.region) === index
     );
-    const sorted = [...deduped].sort((a, b) => {
-      const score = (pos: { x: number; y: number; region: Region }) => {
-        const cell = cellOf(g, pos.x, pos.y);
-        const enemyUnits = unitArrayAtRegion(g, pos.x, pos.y, pos.region)
-          .filter(v => v.player !== pid)
-          .filter(v => !unitHiddenByStealthFromPlayer(g, v, pid))
-          .length;
-        const enemySite = cell.site && cell.site.controller === enemyPid ? 1 : 0;
-        const avatarDist =
-          enemyAvatar && Number.isFinite((enemyAvatar as any).x) && Number.isFinite((enemyAvatar as any).y)
-            ? Math.abs(pos.x - enemyAvatar.x) + Math.abs(pos.y - enemyAvatar.y)
-            : 0;
-        if (adventureEnemyTurn) {
-          return enemySite * 1000 + enemyUnits * 120 - avatarDist;
-        }
-        return enemyUnits * 100 + enemySite * 25 - avatarDist;
-      };
-      return score(b) - score(a);
-    });
-    for (const dest of sorted) {
-      await resolveMoveAndAttack(g, pid, (unit as any).id, { x: dest.x, y: dest.y, region: dest.region });
-      if (cpuGameDigest(g) !== before) return true;
+    for (const dest of deduped) {
+      let score = cpuStrategicLocationScore(g, pid, dest, 'move');
+      const occupants = unitArrayAtRegion(g, dest.x, dest.y, dest.region)
+        .filter(target => target.player !== pid)
+        .filter(target => !unitHiddenByStealthFromPlayer(g, target, pid));
+      const bestTarget = cpuChooseBestTargetOnTile(g, pid, unit, occupants, { forcedFight: true });
+      if (bestTarget) {
+        score += cpuScoreDamageOpportunity(g, pid, profile, bestTarget, strikeDamagePlus(g, unit), unit, {
+          forcedFight: true,
+        });
+        score += scoreCombatExchange({
+          attackerPower: Math.max(0, strikeDamagePlus(g, unit)),
+          attackerHp: cpuRemainingHp(g, unit),
+          targetPower: Math.max(0, strikeDamagePlus(g, bestTarget)),
+          targetHp: cpuRemainingHp(g, bestTarget),
+          targetThreat: cpuUnitThreatScore(g, bestTarget),
+          attackerHasLethal: unitHasLethalAgainst(g, unit, bestTarget),
+          targetHasLethal: unitHasLethalAgainst(g, bestTarget, unit),
+        }) * 0.55;
+      }
+      const cell = cellOf(g, dest.x, dest.y);
+      if (cell.site?.controller === enemyPid) score += adventureEnemyTurn ? 8 : 2.4;
+      if (enemyAvatar && dest.x === enemyAvatar.x && dest.y === enemyAvatar.y && dest.region === enemyAvatar.region) {
+        const strike = Math.max(0, strikeDamagePlus(g, unit));
+        score += strike >= enemyAvatar.life ? 100 : 3 + strike * 0.5;
+      }
+      if (enemyAvatar) {
+        const oldDistance = Math.abs(unitX - enemyAvatar.x) + Math.abs(unitY - enemyAvatar.y);
+        const newDistance = Math.abs(dest.x - enemyAvatar.x) + Math.abs(dest.y - enemyAvatar.y);
+        score += (oldDistance - newDistance) * (adventureEnemyTurn ? 1.5 : 0.75);
+      }
+      if (cpuAvatarIsThreatened(g, pid)) {
+        const ownAvatar = g.avatars[pid];
+        const oldGuardDistance = Math.abs(unitX - ownAvatar.x) + Math.abs(unitY - ownAvatar.y);
+        const newGuardDistance = Math.abs(dest.x - ownAvatar.x) + Math.abs(dest.y - ownAvatar.y);
+        if (newGuardDistance > oldGuardDistance) score -= (newGuardDistance - oldGuardDistance) * 1.1;
+      }
+      if (dest.x === unitX && dest.y === unitY && dest.region === unitRegion && occupants.length === 0) score -= 5;
+      plans.push({ unit, dest, score });
     }
+  }
+  plans.sort((left, right) => right.score - left.score);
+  for (const plan of plans) {
+    if (!adventureEnemyTurn && plan.score < 0.2) break;
+    const before = cpuGameDigest(g);
+    const live = findUnitById(g, (plan.unit as any).id);
+    if (!live || !canTapToPay(g, live)) continue;
+    await resolveMoveAndAttack(g, pid, (plan.unit as any).id, plan.dest);
+    if (cpuGameDigest(g) !== before) return true;
   }
   return false;
 }
@@ -12935,7 +13178,19 @@ async function applyCpuFailsafeAction(g: Game, playerId: PlayerId, profile: Prof
   if (await cpuResolvePendingState(g, playerId)) return true;
 
   if (g.phase === 'Start') {
-    if (g.decks[playerId].spellbook.length > 0) {
+    const drawScores = scoreDrawDeckChoice({
+      turn: g.turnNumber,
+      sitesInPlay: cpuControlledDomainLocations(g, playerId).length,
+      atlasInHand: g.handAtlas[playerId].length,
+      spellbookInHand: g.handSpells[playerId].map(makeAiCardInfo),
+      thresholds: toAiThreshold(threshold(g, playerId)),
+      manaAvailable: g.mana[playerId] ?? 0,
+      atlasRemaining: g.decks[playerId].atlas.length,
+      spellbookRemaining: g.decks[playerId].spellbook.length,
+    });
+    if (drawScores.atlas > drawScores.spellbook && g.decks[playerId].atlas.length > 0) {
+      endStartDraw(g, playerId, 'atlas');
+    } else if (g.decks[playerId].spellbook.length > 0) {
       endStartDraw(g, playerId, 'spells');
     } else if (g.decks[playerId].atlas.length > 0) {
       endStartDraw(g, playerId, 'atlas');
@@ -13575,7 +13830,8 @@ async function resolveMonstermorphosisTransform(
   (target as any)._monstermorphDisabled = false;
   const hand = g.handSpells[pid] ?? [];
   const monsters = hand.filter(
-    (c): c is Extract<Card, { kind: 'Unit' }> => c.kind === 'Unit' && cardHasSubtype(c, 'Monster')
+    (c): c is Extract<Card, { kind: 'Unit' }> =>
+      c.kind === 'Unit' && cardHasSubtypeForPlayer(g, pid, c, 'Monster')
   );
   const hybrids = getCardTemplateByName('Horrible Hybrids');
   const options: Array<{ label: string; value: string; card: Extract<Card, { kind: 'Unit' }> }> = [];
@@ -13813,7 +14069,9 @@ const normalizeAssetSrc = (src?: string | null): string | undefined => {
   const normalized = cleaned.startsWith('/')
     ? cleaned.replace(/\/{2,}/g, '/')
     : `${base}${cleaned.replace(/^\.?\//, '')}`.replace(/\/{2,}/g, '/');
-  const nativeArtSrc = resolveNativeArtPackSrc(normalized);
+  const nativeArtSrc = prefersInstalledArtwork()
+    ? resolveNativeArtPackSrc(normalized)
+    : undefined;
   if (nativeArtSrc) return nativeArtSrc;
   if (assetUsesCdn(normalized)) return `${assetCdnBase}${normalized}`;
   return cloudflareImagePath(normalized);
@@ -15795,7 +16053,27 @@ function applyFlippedDruidEntryDamage(g: Game, entering: Unit, x: number, y: num
   }
 }
 
-function moveUnitTo(g: Game, u: Unit, x: number, y: number, region: Region, opts: { sourcePlayer?: PlayerId; bypassAnchor?: boolean; ignoreGnome?: boolean } = {}): boolean {
+export function moveUnitTo(
+  g: Game,
+  u: Unit,
+  x: number,
+  y: number,
+  region: Region,
+  opts: { sourcePlayer?: PlayerId; bypassAnchor?: boolean; ignoreGnome?: boolean; teleport?: boolean } = {},
+): boolean {
+  const origin = {
+    x: (u as any).x as number,
+    y: (u as any).y as number,
+    region: ((u as any).region ?? 'surface') as Region,
+  };
+  const changesLocation = origin.x !== x || origin.y !== y || origin.region !== region;
+  const escapesBullfrog = changesLocation && u.kind !== 'Avatar' && !!(u as any)._swallowedBy && opts.teleport === true;
+  if (changesLocation && u.kind !== 'Avatar' && (u as any)._swallowedBy) {
+    if (!opts.teleport) {
+      g.log.unshift(`${u.name} cannot move away while swallowed by Brobdingnag Bullfrog.`);
+      return false;
+    }
+  }
   if (!opts.ignoreGnome && gnomeHollowsBlocksUnit(g, u, x, y, region)) {
     g.log.unshift(`${u.name ?? 'The unit'} cannot enter Gnome Hollows (power 3+).`);
     return false;
@@ -15896,6 +16174,11 @@ function moveUnitTo(g: Game, u: Unit, x: number, y: number, region: Region, opts
   if (movedActual && u.kind === 'Avatar') {
     clearRackStretch(u as Avatar);
   }
+  // Do not release a swallowed unit until every destination/forced-movement
+  // restriction has passed. A failed teleport leaves Bullfrog carrying it.
+  if (escapesBullfrog) {
+    releaseSingleSwallowedUnit(g, u as Token, 'teleports out of Brobdingnag Bullfrog');
+  }
   const movingInfusionAutomaton = !!(u as any)._infusionBinding;
   if (movingInfusionAutomaton) {
     // Infusion automatons are single-location tokens. Clear every stale occurrence so a
@@ -15916,6 +16199,9 @@ function moveUnitTo(g: Game, u: Unit, x: number, y: number, region: Region, opts
   const nextCell = cellOf(g, x, y)
   nextCell.units = nextCell.units.filter(v => v.id !== u.id)
   nextCell.units.push(u)
+  if (changesLocation && u.kind !== 'Avatar') {
+    moveSwallowedUnitsWithCarrier(g, u as Token, prevCell, nextCell, x, y, region);
+  }
   if (movedActual) {
     applyFlippedDruidEntryDamage(g, u, x, y);
     if (u.kind !== 'Avatar' && !findUnitOnBoardById(g, u.id)) return true;
@@ -16288,7 +16574,10 @@ async function maybeTeleportWisp(
   if (selected == null) return false;
   choice = options[selected];
 
-  moveUnitTo(g, wisp, choice.x, choice.y, choice.region, { sourcePlayer: (wisp as any).player as PlayerId | undefined });
+  moveUnitTo(g, wisp, choice.x, choice.y, choice.region, {
+    sourcePlayer: (wisp as any).player as PlayerId | undefined,
+    teleport: true,
+  });
   g.log.unshift(`Wills-o'-the-Wisp flickers to ${formatTileText(g, choice.label)} to evade the attack.`);
   requestGameSync?.();
   return true;
@@ -25620,6 +25909,8 @@ provideSpellHostHelpers({
   }),
   grantUnitStealth: (g, unit) => grantUnitStealth(g as Game, unit as Unit),
   clearUnitStealth: (g, unit, opts) => clearUnitStealth(g as Game, unit as Unit, opts),
+  moveUnitTo: (g, unit, x, y, region, opts) =>
+    moveUnitTo(g as Game, unit as Unit, x, y, region as Region, { teleport: opts?.teleport === true }),
   refreshUnitArtifactPassives,
   resolveAdventureTargetSite: (g, pid, x, y, materialize) =>
     adventureRevealedSiteAt(g as Game, (pid ?? 1) as PlayerId, x, y, materialize === true),
@@ -26685,8 +26976,8 @@ registerSpell({
           requestGameSync?.();
           return;
         }
-        moveUnitTo(state, a, bx!, by!, br, { sourcePlayer: pid });
-        moveUnitTo(state, b, ax!, ay!, ar, { sourcePlayer: pid });
+        moveUnitTo(state, a, bx!, by!, br, { sourcePlayer: pid, teleport: true });
+        moveUnitTo(state, b, ax!, ay!, ar, { sourcePlayer: pid, teleport: true });
         state.log.unshift(`Swap exchanges ${a.name} with ${b.name}.`);
       } else {
         const a = findLiveArtifactById(state, selection.id);
@@ -27651,6 +27942,7 @@ registerSpell({
           sourcePlayer: pid,
           bypassAnchor: true,
           ignoreGnome: true,
+          teleport: true,
         });
         if (success) liveState.log.unshift(`Displace shifts ${target.name} to (${dest.x + 1}, ${dest.y + 1}).`);
         else liveState.log.unshift('Displace fails to move that unit.');
@@ -28390,7 +28682,7 @@ registerSpell({
     const chunkPreview = deck.slice(0, count);
     const uniqueEvil = new Map<string, Extract<Card, { kind: 'Unit' }>>();
     for (const card of chunkPreview) {
-      if (card && card.kind === 'Unit' && cardHasSubtype(card, 'Evil')) {
+      if (card && card.kind === 'Unit' && cardHasSubtypeForPlayer(state, pid, card, 'Evil')) {
         const key = (card.name ?? '').toLowerCase();
         if (!uniqueEvil.has(key)) uniqueEvil.set(key, card);
       }
@@ -28809,7 +29101,7 @@ registerSpell({
       if (!Array.isArray(cemetery)) continue;
       for (const card of cemetery) {
         if (card.kind !== 'Unit') continue;
-        if (cardHasSubtype(card, 'Undead')) {
+        if (cardHasSubtypeForPlayer(g, owner, card, 'Undead')) {
           const preview = makeRaisedToken(card as Extract<Card, { kind: 'Unit' }>);
           if (!regionAllowedForUnit(g, preview, region, cell, params.x, params.y)) continue;
           options.push({ owner, card: card as Extract<Card, { kind: 'Unit' }> });
@@ -29005,7 +29297,7 @@ registerSpell({
     for (const card of revealed) {
       if (
         card.kind === 'Unit' &&
-        ((card as any).voidwalk === true || cardHasSubtype(card, 'Monster'))
+        ((card as any).voidwalk === true || cardHasSubtypeForPlayer(g, pid, card, 'Monster'))
       ) {
         g.handSpells[pid].push(card);
         drawn.push(card.name ?? 'Minion');
@@ -33055,6 +33347,7 @@ function teleportHeadlessHaunts(g: Game, pid: PlayerId) {
     moveUnitTo(g, u, choice.x, choice.y, choice.region, {
       sourcePlayer: (u as any).player as PlayerId | undefined,
       bypassAnchor: true,
+      teleport: true,
     });
     g.log.unshift('Headless Haunt vanishes... and reappears elsewhere.');
   }
@@ -33086,6 +33379,7 @@ function teleportHauntlessHeads(g: Game, pid: PlayerId) {
     moveUnitTo(g, u, choice.x, choice.y, choice.region, {
       sourcePlayer: (u as any).player as PlayerId | undefined,
       bypassAnchor: true,
+      teleport: true,
     });
     g.log.unshift('Hauntless Head vanishes... and reappears elsewhere.');
   }
@@ -35692,10 +35986,11 @@ function leadworksSilencesHere(g: Game, x: number, y: number): boolean {
   const arr: SiteSilenceArea[] = (g as any)._leadworksSilence ?? [];
   return arr.some(t => cheb(t.x, t.y, x, y) <= 1);
 }
-function isMinionDisabledHere(g: Game, u: Unit): boolean {
+export function isMinionDisabledHere(g: Game, u: Unit): boolean {
   if (u.kind !== 'Token') return false;
   const token = u as Token;
   if ((token as any)._ignoreDisable) return false;
+  if ((token as any)._swallowedBy) return true;
   if ((token as any)._boundEvil) return true;
   if ((token as any)._gargantulaCocooned) return true;
   if ((token as any)._frozenHorrorDisabledUntilPid) return true;
@@ -36000,22 +36295,49 @@ function configureSiteOnPlacement(site: Site) {
   (site as any)._innsmouthDockUsedTurn = undefined;
 }
 
-function swallowUnit(g: Game, frog: Token, victim: Unit) {
-  const cell = cellOf(g, (victim as any).x, (victim as any).y);
-  cell.units = cell.units.filter(u => u.id !== victim.id);
-  if (multiTileLocations(victim)) clearMultiTileOccupancy(g, victim);
+export function swallowUnit(g: Game, frog: Token, victim: Unit) {
   (frog as any)._swallowedUnits ??= [];
-  (frog as any)._swallowedUnits.push(victim);
+  const stored = (frog as any)._swallowedUnits as Unit[];
+  if (!stored.some(unit => unit.id === victim.id)) stored.push(victim);
   (victim as any)._swallowedBy = frog.id;
-  if (victim.kind !== 'Avatar') {
-    const t = victim as Token;
-    t.tapped = true;
-    t.interactedThisTurn = true;
-  }
   g.log.unshift(`${frog.name} swallows ${victim.name}.`);
 }
 
-function releaseSwallowedUnits(g: Game, frog: Token, x: number, y: number, region: Region) {
+function releaseSingleSwallowedUnit(g: Game, victim: Token, reason?: string): boolean {
+  const frogId = (victim as any)._swallowedBy as string | undefined;
+  if (!frogId) return false;
+  const frog = findTokenOnBoard(g, frogId)?.token;
+  if (frog) {
+    const stored = ((frog as any)._swallowedUnits as Unit[] | undefined) ?? [];
+    (frog as any)._swallowedUnits = stored.filter(unit => unit.id !== victim.id);
+  }
+  delete (victim as any)._swallowedBy;
+  if (reason) g.log.unshift(`${victim.name} ${reason}.`);
+  return true;
+}
+
+function moveSwallowedUnitsWithCarrier(
+  g: Game,
+  frog: Token,
+  previousCell: Cell,
+  nextCell: Cell,
+  x: number,
+  y: number,
+  region: Region,
+): void {
+  const stored = ((frog as any)._swallowedUnits as Unit[] | undefined) ?? [];
+  for (const victim of stored) {
+    if (!victim || (victim as any)._swallowedBy !== frog.id) continue;
+    previousCell.units = previousCell.units.filter(unit => unit.id !== victim.id);
+    victim.x = x;
+    victim.y = y;
+    (victim as any).region = region;
+    if (!nextCell.units.some(unit => unit.id === victim.id)) nextCell.units.push(victim);
+    if (multiTileLocations(victim)) syncMultiTileOccupancy(g, victim);
+  }
+}
+
+export function releaseSwallowedUnits(g: Game, frog: Token, x: number, y: number, region: Region) {
   const stored: Unit[] | undefined = (frog as any)._swallowedUnits;
   if (!stored || stored.length === 0) return;
   const cell = cellOf(g, x, y);
@@ -36024,12 +36346,7 @@ function releaseSwallowedUnits(g: Game, frog: Token, x: number, y: number, regio
     unit.x = x;
     unit.y = y;
     (unit as any).region = region;
-    if (unit.kind !== 'Avatar') {
-      const t = unit as Token;
-      t.tapped = true;
-      t.interactedThisTurn = true;
-    }
-    cell.units.push(unit);
+    if (!cell.units.some(candidate => candidate.id === unit.id)) cell.units.push(unit);
     if (multiTileLocations(unit)) syncMultiTileOccupancy(g, unit);
     g.log.unshift(`${frog.name} releases ${unit.name} at (${x + 1}, ${y + 1}).`);
   }
@@ -36220,7 +36537,7 @@ function clamorOfHarpiesGenesis(g: Game, pid: PlayerId, token: Token): void {
       return;
     }
 
-    const pulled = moveUnitTo(g, target, tx, ty, region, { sourcePlayer: pid });
+    const pulled = moveUnitTo(g, target, tx, ty, region, { sourcePlayer: pid, teleport: true });
     if (pulled) g.log.unshift(`Clamor of Harpies drags ${target.name} into its screeching mob.`);
     else g.log.unshift(`${target.name} refuses to be dragged into the harpies' midst.`);
     requestGameSync?.();
@@ -37692,7 +38009,7 @@ function handleUnitSummoned(g: Game, pid: PlayerId, token: Token, card: Extract<
 	    }
 	    if (triggerOldMortimersDen(g, token)) return;
 	    if (!(token as any)._summonFxEmitted) {
-	      const summonUndead = cardHasSubtype(card, 'Undead');
+	      const summonUndead = cardHasSubtypeForPlayer(g, pid, card, 'Undead');
 	      emitFxEvent(g, {
 	        kind: 'impact',
 	        x: token.x,
@@ -38388,7 +38705,7 @@ function handleUnitSummoned(g: Game, pid: PlayerId, token: Token, card: Extract<
         }
 
         const options = cemEntries.map((entry, i) => {
-          const isDemon = cardHasSubtype(entry.card, 'Demon');
+          const isDemon = cardHasSubtypeForPlayer(g, entry.pid, entry.card, 'Demon');
           const label = `${entry.card.name ?? 'Card'} — P${entry.pid} cemetery${isDemon ? ' (Demon)' : ''}`;
           return { label: formatTileText(g, label), value: i };
         });
@@ -38397,7 +38714,7 @@ function handleUnitSummoned(g: Game, pid: PlayerId, token: Token, card: Extract<
         if (isCpuPlayer(g, pid)) {
           const demons = cemEntries
             .map((entry, i) => ({ entry, i }))
-            .filter(row => cardHasSubtype(row.entry.card, 'Demon'))
+            .filter(row => cardHasSubtypeForPlayer(g, row.entry.pid, row.entry.card, 'Demon'))
             .map(row => row.i);
           const rest = cemEntries.map((_, i) => i).filter(i => !demons.includes(i));
           chosen = [...demons.slice(0, 3), ...rest.slice(0, 3 - demons.length)];
@@ -38453,7 +38770,8 @@ function handleUnitSummoned(g: Game, pid: PlayerId, token: Token, card: Extract<
           g.log.unshift(`Redmane Hyena banishes ${removed.length} card(s): ${names}.`);
         }
 
-        const demonHit = removed.some(c => cardHasSubtype(c, 'Demon'));
+        const demonHit = removedByPid[1].some(c => cardHasSubtypeForPlayer(g, 1, c, 'Demon')) ||
+          removedByPid[2].some(c => cardHasSubtypeForPlayer(g, 2, c, 'Demon'));
         if (demonHit) {
           const bonus = 2;
           const basePower = (token.power ?? token.atk ?? 0) as number;
@@ -38932,7 +39250,12 @@ function handleUnitSummoned(g: Game, pid: PlayerId, token: Token, card: Extract<
               requestGameSync?.();
               return;
             }
-            const moved = moveUnitTo(g, token, kx, ky, kr, { sourcePlayer: pid, bypassAnchor: true, ignoreGnome: true });
+            const moved = moveUnitTo(g, token, kx, ky, kr, {
+              sourcePlayer: pid,
+              bypassAnchor: true,
+              ignoreGnome: true,
+              teleport: true,
+            });
             if (!moved) {
               g.log.unshift('Bitter Departed fails to teleport.');
               requestGameSync?.();
@@ -45527,11 +45850,12 @@ function runSiteGenesis(
 
 function hellmouthAllowsBurrowingForSummon(
   g: Game,
+  pid: PlayerId,
   card: Extract<Card, { kind: 'Unit' }>,
   x: number,
   y: number
 ): boolean {
-  if (!cardHasSubtype(card, 'Evil')) return false;
+  if (!cardHasSubtypeForPlayer(g, pid, card, 'Evil')) return false;
   if (!inside(g, x, y)) return false;
   return hellmouthActiveNear(g, x, y);
 }
@@ -45598,7 +45922,7 @@ function canSummonHere(g: Game, pid: PlayerId, x: number, y: number, region: Reg
     if (!site || site.rubble) return false
     if (card && cardHasWaterboundKeyword(card) && !isSiteWater(g, site, x, y)) return false
     if (noMansLandBlocksSummon(g, x, y)) return false
-    if (card && cardHasSubtype(card, 'Evil') && crucifixAtLocation(g, x, y, region)) return false
+    if (card && cardHasSubtypeForPlayer(g, pid, card, 'Evil') && crucifixAtLocation(g, x, y, region)) return false
     if (card && gnomeHollowsBlocksCard(site, card)) return false
     if (card && card.airborne && scarecrowArtifactActiveAt(g, x, y)) return false
     const tournamentGrounds = site && /^Tournament Grounds$/i.test(site.name ?? '');
@@ -45622,7 +45946,7 @@ function canSummonHere(g: Game, pid: PlayerId, x: number, y: number, region: Reg
         const aura = auraByNameAt(g, pid, 'Evil Presence', x, y)
         if (aura) return true
       }
-      if (cardHasSubtype(card, 'Evil') && auraByNameAt(g, pid, 'Eclipse', x, y)) return true
+      if (cardHasSubtypeForPlayer(g, pid, card, 'Evil') && auraByNameAt(g, pid, 'Eclipse', x, y)) return true
       const sphere = auraByNameAt(g, pid, 'Summoning Sphere', x, y)
       if (sphere) return true
       if (card.element === 'Earth' && auraByNameAt(g, pid, 'Crusade', x, y)) return true
@@ -45700,7 +46024,7 @@ function mephistophelesCanSummonAtAvatar(g: Game, pid: PlayerId, card: Extract<C
   const site = cellOf(g, loc.x, loc.y).site;
   if (!site || site.rubble) return false;
   if (noMansLandBlocksSummon(g, loc.x, loc.y)) return false;
-  if (cardHasSubtype(card, 'Evil') && crucifixAtLocation(g, loc.x, loc.y, loc.region)) return false;
+  if (cardHasSubtypeForPlayer(g, pid, card, 'Evil') && crucifixAtLocation(g, loc.x, loc.y, loc.region)) return false;
   if (gnomeHollowsBlocksCard(site, card)) return false;
   if (card.airborne && scarecrowArtifactActiveAt(g, loc.x, loc.y)) return false;
   return true;
@@ -45715,7 +46039,7 @@ function denOfEvilBypassAt(
   region: Region,
 ): boolean {
   if (region !== 'surface') return false;
-  if (!cardIsEvilForDenOfEvil(card)) return false;
+  if (!cardIsEvilForDenOfEvil(g, pid, card)) return false;
   if (!inside(g, x, y)) return false;
   const site = cellOf(g, x, y).site;
   if (!site || site.rubble || !/^Den of Evil$/i.test(site.name ?? '')) return false;
@@ -45728,7 +46052,7 @@ function hasDenOfEvilSummonOpportunity(
   pid: PlayerId,
   card: Extract<Card, { kind: 'Unit' }>,
 ): boolean {
-  if (!cardIsEvilForDenOfEvil(card)) return false;
+  if (!cardIsEvilForDenOfEvil(g, pid, card)) return false;
   for (let y = 0; y < g.height; y++) for (let x = 0; x < g.width; x++) {
     if (!denOfEvilBypassAt(g, pid, card, x, y, 'surface')) continue;
     if (canSummonHere(g, pid, x, y, 'surface', card)) return true;
@@ -45815,7 +46139,7 @@ function isUnitSummonable(g: Game, pid: PlayerId, c: Card): c is Extract<Card, {
   }
   for (let y = 0; y < g.height; y++) for (let x = 0; x < g.width; x++) {
     if ((thresholdOk || denOfEvilBypassAt(g, pid, c, x, y, 'surface')) && canSummonHere(g, pid, x, y, 'surface', c)) return true
-    if (thresholdOk && (c.burrowing || hellmouthAllowsBurrowingForSummon(g, c, x, y)) && canSummonHere(g, pid, x, y, 'underground', c)) return true
+    if (thresholdOk && (c.burrowing || hellmouthAllowsBurrowingForSummon(g, pid, c, x, y)) && canSummonHere(g, pid, x, y, 'underground', c)) return true
     if (thresholdOk && c.submerge  && canSummonHere(g, pid, x, y, 'underwater', c)) return true
     if (thresholdOk && c.voidwalk  && canSummonHere(g, pid, x, y, 'void', c)) return true
     if (thresholdOk && !c.voidwalk && lucidDreamersAllowsVoidSummon(g, pid, x, y) && canSummonHere(g, pid, x, y, 'void', c)) return true
@@ -47123,7 +47447,7 @@ async function playUnitFromHand(g: Game, pid: PlayerId, x: number, y: number, re
   }
 
   if (!isMephistopheles && targetRegion === 'surface') {
-    const hellmouthBurrow = hellmouthAllowsBurrowingForSummon(g, card, x, y);
+    const hellmouthBurrow = hellmouthAllowsBurrowingForSummon(g, pid, card, x, y);
     const regionOptions: Array<{ value: Region; label: string }> = [{ value: 'surface', label: 'Surface' }];
     if ((card.burrowing || hellmouthBurrow) && canSummonHere(g, pid, x, y, 'underground', card)) {
       regionOptions.push({ value: 'underground', label: 'Burrow (Underground)' });
@@ -47269,7 +47593,7 @@ async function playUnitFromHand(g: Game, pid: PlayerId, x: number, y: number, re
     return;
   }
 
-  if (targetRegion === 'underground' && !(card.burrowing || hellmouthAllowsBurrowingForSummon(g, card, x, y))) return
+  if (targetRegion === 'underground' && !(card.burrowing || hellmouthAllowsBurrowingForSummon(g, pid, card, x, y))) return
   if (targetRegion === 'underwater' && !card.submerge) return
   if (targetRegion === 'void'        && !card.voidwalk && !lucidVoid) return
 
@@ -47341,7 +47665,7 @@ async function playUnitFromHand(g: Game, pid: PlayerId, x: number, y: number, re
   }
   if (site && /^Den of Evil$/i.test(site.name ?? '')) {
     const marker = (site as any)._denOfEvil as { pid: PlayerId; turn: number; used?: boolean } | undefined;
-    const qualifiesEvil = cardIsEvilForDenOfEvil(card);
+    const qualifiesEvil = cardIsEvilForDenOfEvil(g, pid, card);
     if (marker && marker.pid === pid && marker.turn === g.turnNumber && !marker.used && qualifiesEvil) {
       denOfEvilMarker = marker;
       denOfEvilDiscount = 1;
@@ -52478,7 +52802,7 @@ registerAbility('Harbinger', {
         if (canSummonAtHarbingerSquare(gState, pid, square.x, square.y, 'surface', card)) {
           regionOptions.push('surface');
         }
-        const hellmouthBurrow = hellmouthAllowsBurrowingForSummon(gState, card, square.x, square.y);
+        const hellmouthBurrow = hellmouthAllowsBurrowingForSummon(gState, pid, card, square.x, square.y);
         if ((card.burrowing || hellmouthBurrow) && canSummonAtHarbingerSquare(gState, pid, square.x, square.y, 'underground', card)) {
           regionOptions.push('underground');
         }
@@ -55052,6 +55376,1002 @@ input::placeholder, textarea::placeholder {
   align-self: start;
 }
 
+.landing-online-dashboard {
+  position: relative;
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.landing-online-header {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) auto auto;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  padding: 10px 12px;
+  border-color: rgba(242, 209, 134, 0.22);
+  background:
+    radial-gradient(circle at 8% -20%, rgba(242, 209, 134, 0.14), transparent 34%),
+    linear-gradient(155deg, rgba(16, 26, 41, 0.98), rgba(8, 14, 24, 0.99));
+  box-shadow: 0 18px 34px rgba(0,0,0,0.24), inset 0 1px 0 rgba(255,255,255,0.05);
+}
+
+.landing-online-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.landing-online-brand__logo {
+  display: block;
+  width: clamp(118px, 14vw, 180px);
+  height: 42px;
+  object-fit: contain;
+  object-position: left center;
+  filter: drop-shadow(0 5px 9px rgba(0,0,0,0.36));
+}
+
+.landing-online-brand__copy {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+  color: #fff0d3;
+}
+
+.landing-online-brand__copy > span:last-child {
+  font-family: "Cinzel", "Georgia", serif;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.landing-online-nav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.landing-online-nav > .btn {
+  min-width: 0;
+  padding: 7px 9px;
+  color: var(--zelda-soft-ink);
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+.landing-online-nav > .btn:hover,
+.landing-online-nav > .btn:focus-visible {
+  color: #fff0d3;
+  border-color: rgba(242, 209, 134, 0.24);
+  background: rgba(242, 209, 134, 0.07);
+}
+
+.landing-online-nav > .btn.has-attention {
+  color: #ffe0a4;
+  border-color: rgba(242, 209, 134, 0.4);
+  box-shadow: 0 0 16px rgba(242, 209, 134, 0.14);
+}
+
+.landing-online-profile {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 210px;
+  padding: 5px 8px 5px 5px;
+  text-align: left;
+  border-color: rgba(93, 179, 177, 0.28);
+  background: rgba(11, 25, 35, 0.74);
+}
+
+.landing-online-profile__sigil {
+  display: grid;
+  place-items: center;
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  color: #dffefa;
+  border: 1px solid rgba(104, 211, 198, 0.42);
+  background: radial-gradient(circle at 35% 24%, rgba(131, 235, 216, 0.28), rgba(21, 72, 75, 0.78));
+}
+
+.landing-online-profile__text {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.landing-online-profile__text > span,
+.landing-online-profile__text > small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.landing-online-profile__text > span {
+  color: var(--zelda-ink);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.landing-online-profile__text > small {
+  color: var(--zelda-muted);
+  font-size: 9px;
+}
+
+.landing-online-actions {
+  display: grid;
+  grid-template-columns: minmax(112px, 0.24fr) repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+
+.landing-online-action {
+  position: relative;
+  display: grid;
+  align-content: center;
+  justify-items: start;
+  gap: 4px;
+  min-width: 0;
+  min-height: 92px;
+  padding: 13px 16px;
+  overflow: hidden;
+  text-align: left;
+  border-radius: 16px;
+}
+
+.landing-online-action::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(120deg, rgba(255,255,255,0.08), transparent 42%);
+}
+
+.landing-online-action > strong {
+  position: relative;
+  color: #fff5e4;
+  font-family: "Cinzel", "Georgia", serif;
+  font-size: clamp(16px, 1.8vw, 21px);
+  line-height: 1.05;
+  letter-spacing: 0.02em;
+}
+
+.landing-online-action > small {
+  position: relative;
+  color: rgba(238, 236, 226, 0.7);
+  font-size: 10px;
+  line-height: 1.35;
+  white-space: normal;
+}
+
+.landing-online-action--status {
+  justify-items: center;
+  text-align: center;
+  border: 1px solid rgba(86, 193, 177, 0.22);
+  background: linear-gradient(160deg, rgba(12, 42, 48, 0.94), rgba(9, 24, 34, 0.98));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.05), 0 14px 24px rgba(0,0,0,0.18);
+}
+
+.landing-online-action--status > strong {
+  color: #b7fff2;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 29px;
+}
+
+.landing-online-action--status > span {
+  color: #86d9cc;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.landing-online-action--join {
+  border-color: rgba(92, 120, 195, 0.36);
+  background: linear-gradient(150deg, rgba(38, 50, 91, 0.98), rgba(23, 28, 55, 0.98));
+}
+
+.landing-online-action--host {
+  border-color: rgba(79, 172, 119, 0.42);
+  background: linear-gradient(150deg, rgba(34, 112, 71, 0.97), rgba(20, 72, 51, 0.99));
+}
+
+.landing-online-action--learn {
+  border-color: rgba(196, 151, 80, 0.38);
+  background: linear-gradient(150deg, rgba(74, 49, 39, 0.98), rgba(38, 28, 30, 0.99));
+}
+
+.landing-online-action--solo {
+  border-color: rgba(92, 120, 195, 0.36);
+  background: linear-gradient(150deg, rgba(38, 50, 91, 0.98), rgba(23, 28, 55, 0.98));
+}
+
+.landing-online-action--hotseat {
+  border-color: rgba(79, 172, 119, 0.42);
+  background: linear-gradient(150deg, rgba(34, 112, 71, 0.97), rgba(20, 72, 51, 0.99));
+}
+
+.landing-online-action--decks {
+  border-color: rgba(196, 151, 80, 0.38);
+  background: linear-gradient(150deg, rgba(74, 49, 39, 0.98), rgba(38, 28, 30, 0.99));
+}
+
+.landing-online-action:hover,
+.landing-online-action:focus-visible {
+  border-color: rgba(255, 231, 183, 0.58);
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+
+.landing-online-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(310px, 0.72fr);
+  gap: 12px;
+  align-items: start;
+  min-width: 0;
+}
+
+.landing-online-live-games,
+.landing-online-match-card,
+.landing-online-chat-collapsed {
+  min-width: 0;
+  padding: 14px;
+  border-color: rgba(242, 209, 134, 0.17);
+  background:
+    radial-gradient(circle at 0% 0%, rgba(78, 115, 160, 0.1), transparent 28%),
+    linear-gradient(160deg, rgba(16, 25, 40, 0.98), rgba(8, 14, 24, 0.99));
+  box-shadow: 0 18px 32px rgba(0,0,0,0.2), inset 0 1px 0 rgba(255,255,255,0.05);
+}
+
+.landing-online-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.landing-online-section-heading h2 {
+  margin: 2px 0 0;
+  color: #fff0d5;
+  font-family: "Cinzel", "Georgia", serif;
+  font-size: 21px;
+  line-height: 1.1;
+}
+
+.landing-online-section-heading__actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.landing-online-section-heading__actions > .btn {
+  min-width: 76px;
+  padding: 6px 9px;
+}
+
+.landing-online-error {
+  margin-bottom: 8px;
+  color: #fecaca;
+  font-size: 11px;
+}
+
+.landing-online-room-list {
+  display: grid;
+  gap: 6px;
+  max-height: min(58dvh, 520px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.landing-online-empty-state {
+  display: grid;
+  place-items: center;
+  gap: 7px;
+  min-height: 244px;
+  padding: 24px;
+  text-align: center;
+  border-radius: 14px;
+  border: 1px dashed rgba(242, 209, 134, 0.18);
+  background: rgba(5, 11, 20, 0.42);
+}
+
+.landing-online-empty-state__sigil {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  color: rgba(241, 210, 146, 0.74);
+  border: 1px solid rgba(241, 210, 146, 0.24);
+  background: rgba(241, 210, 146, 0.06);
+  font-size: 20px;
+}
+
+.landing-online-empty-state > strong {
+  color: var(--zelda-ink);
+  font-family: "Cinzel", "Georgia", serif;
+  font-size: 17px;
+}
+
+.landing-online-empty-state > p {
+  max-width: 44ch;
+  margin: 0;
+  color: var(--zelda-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.landing-online-empty-state__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 7px;
+  margin-top: 4px;
+}
+
+.landing-online-room-row {
+  display: grid;
+  grid-template-columns: minmax(112px, 0.34fr) minmax(0, 1.3fr) minmax(108px, 0.38fr);
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 11px;
+  border-radius: 12px;
+  border: 1px solid rgba(83, 111, 154, 0.28);
+  border-left: 3px solid rgba(89, 127, 195, 0.72);
+  background: rgba(17, 25, 41, 0.78);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.03);
+}
+
+.landing-online-room-row:hover {
+  border-color: rgba(111, 153, 221, 0.48);
+  background: rgba(21, 31, 50, 0.9);
+}
+
+.landing-online-room-row__identity,
+.landing-online-room-row__watch {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.landing-online-room-row__code {
+  color: #e7eefc;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.landing-online-room-row__players {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.landing-online-room-row__players > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.landing-online-room-row__players > div:nth-child(3) {
+  text-align: right;
+}
+
+.landing-online-room-row__players strong,
+.landing-online-room-row__players small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.landing-online-room-row__players strong {
+  color: var(--zelda-ink);
+  font-size: 11px;
+}
+
+.landing-online-room-row__players small,
+.landing-online-room-row__players > span,
+.landing-online-room-row__watch > small {
+  color: var(--zelda-muted);
+  font-size: 9px;
+}
+
+.landing-online-room-row__players > span {
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.landing-online-room-row__watch {
+  justify-content: flex-end;
+}
+
+.landing-online-room-row__watch > .btn {
+  min-width: 66px;
+  padding: 6px 8px;
+}
+
+.landing-online-sidebar {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.landing-local-players {
+  min-width: 0;
+  padding: 14px;
+  border-color: rgba(242, 209, 134, 0.17);
+  background:
+    radial-gradient(circle at 0% 0%, rgba(78, 115, 160, 0.1), transparent 28%),
+    linear-gradient(160deg, rgba(16, 25, 40, 0.98), rgba(8, 14, 24, 0.99));
+  box-shadow: 0 18px 32px rgba(0,0,0,0.2), inset 0 1px 0 rgba(255,255,255,0.05);
+}
+
+.landing-local-seat-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+
+.landing-local-seat-card {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 11px;
+  border-radius: 14px;
+  border: 1px solid rgba(83, 111, 154, 0.28);
+  background:
+    radial-gradient(circle at 0% 0%, rgba(242, 209, 134, 0.07), transparent 26%),
+    rgba(17, 25, 41, 0.82);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.04);
+}
+
+.landing-local-seat-card__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.landing-local-seat-card__header > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.landing-local-seat-card__header strong {
+  color: #fff0d5;
+  font-family: "Cinzel", "Georgia", serif;
+  font-size: 15px;
+}
+
+.landing-local-seat-card__body {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.landing-local-seat-card__art {
+  width: 62px;
+}
+
+.landing-local-seat-card__deck-copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.landing-local-seat-card__deck-copy > strong,
+.landing-local-seat-card__deck-copy > span,
+.landing-local-seat-card__deck-copy > small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.landing-local-seat-card__deck-copy > strong {
+  color: var(--zelda-ink);
+  font-family: "Cinzel", "Georgia", serif;
+  font-size: 13px;
+}
+
+.landing-local-seat-card__deck-copy > span {
+  color: rgba(222, 232, 246, 0.72);
+  font-size: 10px;
+}
+
+.landing-local-seat-card__deck-copy > small {
+  color: var(--zelda-muted);
+  font-size: 9px;
+}
+
+.landing-local-seat-card__body > .btn {
+  min-width: 0;
+  padding: 7px 9px;
+  font-size: 10px;
+}
+
+.landing-local-seat-card__controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding-top: 8px;
+  border-top: 1px solid rgba(242, 209, 134, 0.09);
+}
+
+.landing-local-seat-card__controls > .btn {
+  flex: 0 1 82px;
+  min-width: 0;
+  padding: 6px 8px;
+  font-size: 10px;
+}
+
+.landing-local-seat-card__controls > .btn.is-active,
+.landing-local-seating .btn.is-active {
+  color: #fff5dd;
+  border-color: rgba(242, 209, 134, 0.46);
+  background: linear-gradient(180deg, rgba(114, 82, 48, 0.92), rgba(73, 51, 33, 0.96));
+  box-shadow: 0 0 0 1px rgba(242, 209, 134, 0.08);
+}
+
+.landing-local-seat-card__controls > select {
+  flex: 1 1 150px;
+  min-width: 0;
+  min-height: 32px;
+  padding: 5px 7px;
+  font-size: 10px;
+}
+
+.landing-local-match-summary {
+  display: grid;
+  gap: 6px;
+  padding: 9px;
+  border-radius: 12px;
+  border: 1px solid rgba(242, 209, 134, 0.12);
+  background: rgba(242, 209, 134, 0.035);
+}
+
+.landing-local-match-summary > div {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.landing-local-match-summary span {
+  color: var(--zelda-muted);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.landing-local-match-summary strong {
+  overflow: hidden;
+  color: var(--zelda-ink);
+  font-size: 10px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.landing-local-seating {
+  display: grid;
+  gap: 7px;
+  margin-top: 10px;
+}
+
+.landing-local-seating > div {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.landing-local-seating .btn {
+  min-width: 0;
+  padding: 7px 6px;
+  font-size: 10px;
+}
+
+.landing-local-more-modes {
+  min-width: 0;
+  padding: 8px;
+  overflow: hidden;
+  border-color: rgba(120, 105, 165, 0.22);
+  background: linear-gradient(160deg, rgba(22, 21, 39, 0.98), rgba(9, 13, 24, 0.99));
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.landing-local-more-modes.is-open {
+  border-color: rgba(160, 132, 218, 0.38);
+  box-shadow: 0 16px 28px rgba(0,0,0,0.2), inset 0 1px 0 rgba(255,255,255,0.04);
+}
+
+.landing-local-more-modes__toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 9px;
+  text-align: left;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+.landing-local-more-modes__toggle > span:first-child {
+  display: grid;
+  gap: 2px;
+}
+
+.landing-local-more-modes__toggle strong {
+  color: var(--zelda-ink);
+  font-family: "Cinzel", "Georgia", serif;
+  font-size: 13px;
+}
+
+.landing-local-more-modes__toggle > span:last-child {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  color: #dcc9ff;
+  border: 1px solid rgba(174, 145, 224, 0.3);
+  background: rgba(126, 91, 178, 0.12);
+  font-size: 17px;
+}
+
+.landing-local-more-modes__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 4px 2px 2px;
+}
+
+.landing-local-more-modes__grid > .btn {
+  display: grid;
+  justify-items: start;
+  gap: 3px;
+  min-width: 0;
+  padding: 8px;
+  text-align: left;
+  white-space: normal;
+  border-color: rgba(150, 124, 199, 0.18);
+  background: rgba(114, 82, 160, 0.08);
+}
+
+.landing-local-more-modes__grid strong {
+  color: #f0e7ff;
+  font-size: 10px;
+}
+
+.landing-local-more-modes__grid small {
+  color: var(--zelda-muted);
+  font-size: 8px;
+  line-height: 1.35;
+}
+
+.landing-local-tutorial-panel__content {
+  display: grid;
+  place-items: center;
+  gap: 8px;
+  min-height: 278px;
+  padding: 22px;
+  text-align: center;
+  border-radius: 14px;
+  border: 1px dashed rgba(242, 209, 134, 0.18);
+  background: rgba(5, 11, 20, 0.42);
+}
+
+.landing-local-tutorial-panel__content > strong {
+  color: var(--zelda-ink);
+  font-family: "Cinzel", "Georgia", serif;
+  font-size: 18px;
+}
+
+.landing-local-tutorial-panel__content > p {
+  max-width: 48ch;
+  margin: 0;
+  color: var(--zelda-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.landing-local-adventure-panel {
+  border: 1px solid rgba(242, 209, 134, 0.12);
+  border-radius: 13px;
+  background: rgba(8, 14, 24, 0.48);
+}
+
+.landing-online-section-heading--compact {
+  margin-bottom: 10px;
+}
+
+.landing-online-section-heading--compact h2 {
+  font-size: 18px;
+}
+
+.landing-online-connection-dot {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--zelda-muted);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.landing-online-connection-dot::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #7c8798;
+  box-shadow: 0 0 0 3px rgba(124, 135, 152, 0.1);
+}
+
+.landing-online-connection-dot.is-connected {
+  color: #9be5c3;
+}
+
+.landing-online-connection-dot.is-connected::before {
+  background: #55d98f;
+  box-shadow: 0 0 0 3px rgba(85, 217, 143, 0.12), 0 0 10px rgba(85, 217, 143, 0.28);
+}
+
+.landing-online-deck-summary {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 9px;
+  border-radius: 12px;
+  border: 1px solid rgba(242, 209, 134, 0.14);
+  background: rgba(242, 209, 134, 0.04);
+}
+
+.landing-online-deck-summary__art {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  aspect-ratio: 3 / 4;
+  overflow: hidden;
+  border-radius: 7px;
+  color: rgba(242, 209, 134, 0.72);
+  border: 1px solid rgba(242, 209, 134, 0.26);
+  background: linear-gradient(150deg, rgba(52, 43, 36, 0.96), rgba(18, 20, 25, 0.98));
+}
+
+.landing-online-deck-summary__art > img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.landing-online-deck-summary__copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.landing-online-deck-summary__copy > strong,
+.landing-online-deck-summary__copy > small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.landing-online-deck-summary__copy > strong {
+  color: var(--zelda-ink);
+  font-family: "Cinzel", "Georgia", serif;
+  font-size: 13px;
+}
+
+.landing-online-deck-summary__copy > small {
+  color: var(--zelda-muted);
+  font-size: 9px;
+}
+
+.landing-online-deck-summary > .btn {
+  min-width: 0;
+  padding: 6px 8px;
+  font-size: 10px;
+}
+
+.landing-online-peer-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  margin-top: 9px;
+  padding: 8px 2px;
+}
+
+.landing-online-peer-row__indicator {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #6f7785;
+  box-shadow: 0 0 0 4px rgba(111, 119, 133, 0.1);
+}
+
+.landing-online-peer-row__indicator.is-ready {
+  background: #5be29a;
+  box-shadow: 0 0 0 4px rgba(91, 226, 154, 0.1);
+}
+
+.landing-online-peer-row > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.landing-online-peer-row strong,
+.landing-online-peer-row small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.landing-online-peer-row strong {
+  color: var(--zelda-ink);
+  font-size: 11px;
+}
+
+.landing-online-peer-row small {
+  color: var(--zelda-muted);
+  font-size: 9px;
+}
+
+.landing-online-match-card__status {
+  margin: 0;
+  color: var(--zelda-muted);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.landing-online-match-card__actions,
+.landing-online-invite-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  margin-top: 10px;
+}
+
+.landing-online-match-card__actions > .btn,
+.landing-online-invite-actions > .btn {
+  min-width: 0;
+  padding: 8px 7px;
+}
+
+.landing-online-match-card__primary {
+  color: #effff5;
+  border-color: rgba(76, 214, 135, 0.52);
+  background: linear-gradient(180deg, rgba(33, 133, 80, 0.98), rgba(20, 92, 55, 0.99));
+}
+
+.landing-online-match-card__primary:disabled {
+  opacity: 0.48;
+  filter: saturate(0.5);
+}
+
+.landing-online-invite-actions {
+  margin-top: 7px;
+}
+
+.landing-online-invite-actions > .btn {
+  padding: 6px 7px;
+  font-size: 10px;
+}
+
+.landing-online-sidebar .landing-chat-panel {
+  min-width: 0;
+  padding: 12px;
+  border-color: rgba(79, 126, 171, 0.24);
+  background: linear-gradient(160deg, rgba(13, 24, 38, 0.98), rgba(7, 13, 22, 0.99));
+}
+
+.landing-online-sidebar .landing-chat-panel .landing-scrollbox {
+  min-height: 152px !important;
+  max-height: min(28dvh, 248px) !important;
+}
+
+.landing-online-chat-collapsed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.landing-online-chat-collapsed > div {
+  display: grid;
+  gap: 4px;
+}
+
+.landing-online-chat-collapsed strong {
+  color: var(--zelda-ink);
+  font-size: 11px;
+}
+
+@media (max-width: 1040px) {
+  .landing-online-header {
+    grid-template-columns: minmax(180px, 1fr) auto;
+  }
+
+  .landing-online-nav {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-content: flex-start;
+    border-top: 1px solid rgba(242, 209, 134, 0.08);
+    padding-top: 6px;
+  }
+
+  .landing-online-profile {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .landing-online-actions {
+    grid-template-columns: minmax(96px, 0.22fr) repeat(3, minmax(0, 1fr));
+  }
+
+  .landing-online-content {
+    grid-template-columns: minmax(0, 1.28fr) minmax(292px, 0.72fr);
+  }
+
+  .landing-online-room-row {
+    grid-template-columns: minmax(94px, 0.3fr) minmax(0, 1fr);
+  }
+
+  .landing-online-room-row__watch {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
+  }
+}
+
+@media (max-width: 820px) {
+  .landing-online-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .landing-online-action--status {
+    justify-items: start;
+    text-align: left;
+  }
+
+  .landing-online-content {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .landing-online-sidebar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 1180px) {
   .landing-board.is-online {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -55081,6 +56401,189 @@ input::placeholder, textarea::placeholder {
       max(6px, env(safe-area-inset-top, 0px))
       clamp(4px, 1.2vw, 8px)
       calc(8px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .landing-online-dashboard {
+    gap: 8px;
+  }
+
+  .landing-online-dashboard .btn {
+    min-height: 44px;
+  }
+
+  .landing-online-header {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+    padding: 8px;
+    border-radius: 13px;
+  }
+
+  .landing-online-brand {
+    gap: 7px;
+  }
+
+  .landing-online-brand__logo {
+    width: clamp(92px, 28vw, 124px);
+    height: 34px;
+  }
+
+  .landing-online-brand__copy > .landing-panel-kicker {
+    font-size: 8px;
+    letter-spacing: 0.15em;
+  }
+
+  .landing-online-brand__copy > span:last-child {
+    font-size: 15px;
+  }
+
+  .landing-online-profile {
+    max-width: 132px;
+  }
+
+  .landing-online-profile__sigil {
+    flex-basis: 30px;
+    width: 30px;
+    height: 30px;
+  }
+
+  .landing-online-profile__text > span {
+    font-size: 10px;
+  }
+
+  .landing-online-profile__text > small {
+    display: none;
+  }
+
+  .landing-online-nav {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    width: 100%;
+    gap: 5px;
+  }
+
+  .landing-online-nav > .btn {
+    min-height: 44px;
+    padding: 6px 5px;
+    border-color: rgba(242, 209, 134, 0.1);
+    background: rgba(242, 209, 134, 0.035);
+    font-size: 10px;
+  }
+
+  .landing-online-actions {
+    gap: 7px;
+  }
+
+  .landing-online-action {
+    min-height: 104px;
+    padding: 11px;
+    border-radius: 13px;
+  }
+
+  .landing-online-action > strong {
+    font-size: 16px;
+  }
+
+  .landing-online-action > small {
+    font-size: 9px;
+  }
+
+  .landing-online-action--status > strong {
+    font-size: 25px;
+  }
+
+  .landing-online-live-games,
+  .landing-online-match-card,
+  .landing-online-chat-collapsed {
+    padding: 10px;
+    border-radius: 12px;
+  }
+
+  .landing-online-section-heading {
+    align-items: flex-start;
+    margin-bottom: 9px;
+  }
+
+  .landing-online-section-heading h2 {
+    font-size: 18px;
+  }
+
+  .landing-online-section-heading__actions {
+    align-items: flex-end;
+  }
+
+  .landing-online-section-heading__actions .landing-status-pill {
+    display: none;
+  }
+
+  .landing-online-room-list {
+    max-height: min(48dvh, 380px);
+  }
+
+  .landing-online-empty-state {
+    min-height: 194px;
+    padding: 18px 12px;
+  }
+
+  .landing-online-room-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+
+  .landing-online-room-row__players {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .landing-online-room-row__watch {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .landing-online-room-row__watch > small {
+    display: none;
+  }
+
+  .landing-online-sidebar {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .landing-online-sidebar .landing-chat-panel {
+    padding: 9px 10px;
+  }
+
+  .landing-online-sidebar .landing-chat-panel .landing-scrollbox {
+    max-height: min(34dvh, 230px) !important;
+  }
+
+  .landing-local-players {
+    padding: 10px;
+    border-radius: 12px;
+  }
+
+  .landing-local-seat-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .landing-local-seat-card {
+    padding: 9px;
+    border-radius: 12px;
+  }
+
+  .landing-local-seat-card__controls > select {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .landing-local-more-modes {
+    padding: 6px;
+    border-radius: 12px;
+  }
+
+  .landing-local-tutorial-panel__content {
+    min-height: 220px;
+    padding: 16px 10px;
   }
 
   .landing-board.is-online {
@@ -55160,6 +56663,51 @@ input::placeholder, textarea::placeholder {
 }
 
 @media (max-width: 520px) {
+  .landing-online-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .landing-online-action {
+    min-height: 112px;
+    padding: 10px;
+  }
+
+  .landing-online-action .landing-panel-kicker {
+    font-size: 8px;
+    letter-spacing: 0.13em;
+  }
+
+  .landing-online-deck-summary {
+    grid-template-columns: 46px minmax(0, 1fr) auto;
+    gap: 8px;
+    padding: 7px;
+  }
+
+  .landing-online-deck-summary__art {
+    width: 46px;
+  }
+
+  .landing-online-match-card__actions,
+  .landing-online-invite-actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .landing-local-seat-card__body {
+    grid-template-columns: 52px minmax(0, 1fr);
+  }
+
+  .landing-local-seat-card__art {
+    width: 52px;
+  }
+
+  .landing-local-seat-card__body > .btn {
+    grid-column: 1 / -1;
+  }
+
+  .landing-local-more-modes__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .landing-command__title {
     font-size: 26px;
   }
@@ -55203,6 +56751,11 @@ export default function App() {
   const [uiLayoutMode, setUiLayoutMode] = useState<UiLayoutMode>(() => readStoredLayoutMode())
   const [boardPerspectiveMode, setBoardPerspectiveMode] = useState<BoardPerspectiveMode>(() => readStoredBoardPerspective())
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() => readStoredSoundEnabled())
+  const [artworkQualityMode, setArtworkQualityMode] = useState<ArtworkQualityMode>(() => readStoredArtworkQualityMode())
+  const updateArtworkQualityMode = useCallback((mode: ArtworkQualityMode) => {
+    setArtworkQualityModePreference(mode)
+    setArtworkQualityMode(mode)
+  }, [])
   const [nativeArtPackState, setNativeArtPackState] = useState<NativeArtPackUiState>(() => ({
     supported: isNativeArtPackSupported(),
     cdnConfigured: !!assetCdnBase,
@@ -55281,6 +56834,7 @@ export default function App() {
   const mpReconnectTimerRef = useRef<number | null>(null);
   const mpReconnectAttemptsRef = useRef(0);
   const mpReconnectParamsRef = useRef<OnlineStartParams | null>(null);
+  const mpOpponentLeftMatchRef = useRef(false);
   const mpStartSessionRef = useRef<
     (params: OnlineStartParams, opts?: { preserveState?: boolean; reconnecting?: boolean }) => void
   >(() => {});
@@ -55420,10 +56974,12 @@ export default function App() {
   const [inGameChatJoinedRoom, setInGameChatJoinedRoom] = useState<string | null>(null);
   const [inGameChatError, setInGameChatError] = useState<string | null>(null);
   const [inGameChatUnread, setInGameChatUnread] = useState(0);
+  const [inGameChatPreview, setInGameChatPreview] = useState<InGameChatPreview | null>(null);
   const inGameChatClientRef = useRef<ReturnType<typeof connectMp> | null>(null);
   const inGameChatAutoConnectAttemptedRef = useRef(false);
   const inGameChatEchoKeysRef = useRef<Set<string>>(new Set());
   const inGameChatVisibleRef = useRef(false);
+  const inGameChatPreviewTimerRef = useRef<number | null>(null);
   const notifyChatMessageRef = useRef<() => void>(() => {});
   const previousScreenRef = useRef<'landing' | 'lobby' | 'playing' | 'codex'>('landing');
   const [hudTickerMode, setHudTickerMode] = useState<HudTickerMode>(() => {
@@ -56017,6 +57573,26 @@ export default function App() {
       return { ...prev, [normalized]: trimmed };
     });
   }, [normalizeChatRoomCode]);
+  const dismissInGameChatPreview = useCallback(() => {
+    if (inGameChatPreviewTimerRef.current != null && typeof window !== 'undefined') {
+      window.clearTimeout(inGameChatPreviewTimerRef.current);
+      inGameChatPreviewTimerRef.current = null;
+    }
+    setInGameChatPreview(null);
+  }, []);
+  const showInGameChatPreview = useCallback((room: string, handle: string, text: string) => {
+    if (inGameChatVisibleRef.current) return;
+    if (inGameChatPreviewTimerRef.current != null && typeof window !== 'undefined') {
+      window.clearTimeout(inGameChatPreviewTimerRef.current);
+    }
+    setInGameChatPreview(createInGameChatPreview(room, handle, text));
+    if (typeof window !== 'undefined') {
+      inGameChatPreviewTimerRef.current = window.setTimeout(() => {
+        inGameChatPreviewTimerRef.current = null;
+        setInGameChatPreview(null);
+      }, 8000);
+    }
+  }, []);
   const saveInGameChatHandle = useCallback(() => {
     const normalized = inGameChatHandle.trim().replace(/\s+/g, ' ').slice(0, 24);
     if (!normalized) return;
@@ -56159,6 +57735,7 @@ export default function App() {
             notifyChatMessageRef.current();
             if (!inGameChatVisibleRef.current) {
               setInGameChatUnread((prev) => prev + 1);
+              showInGameChatPreview(roomName, handle, text);
             }
           }
           return;
@@ -56190,6 +57767,7 @@ export default function App() {
     mpSession?.wsUrl,
     normalizeChatRoomCode,
     normalizeWsUrl,
+    showInGameChatPreview,
   ]);
   const submitInGameChatMessage = useCallback(() => {
     if (!inGameChatInput.trim()) return;
@@ -56271,12 +57849,16 @@ export default function App() {
     if (screen === 'landing') {
       inGameChatVisibleRef.current = false;
       setInGameChatUnread(0);
+      dismissInGameChatPreview();
       return;
     }
     const visible = overlayView === 'chat' || (uiLayoutMode === 'portrait' && portraitActiveDrawerTab === 'chat');
     inGameChatVisibleRef.current = visible;
-    if (visible) setInGameChatUnread(0);
-  }, [overlayView, portraitActiveDrawerTab, screen, uiLayoutMode]);
+    if (visible) {
+      setInGameChatUnread(0);
+      dismissInGameChatPreview();
+    }
+  }, [dismissInGameChatPreview, overlayView, portraitActiveDrawerTab, screen, uiLayoutMode]);
 
   useEffect(() => {
     return () => {
@@ -56286,6 +57868,10 @@ export default function App() {
         // ignore close errors
       }
       inGameChatClientRef.current = null;
+      if (inGameChatPreviewTimerRef.current != null && typeof window !== 'undefined') {
+        window.clearTimeout(inGameChatPreviewTimerRef.current);
+        inGameChatPreviewTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -56491,6 +58077,7 @@ export default function App() {
     clearMpReconnectTimer();
     mpReconnectAttemptsRef.current = 0;
     mpReconnectParamsRef.current = null;
+    mpOpponentLeftMatchRef.current = false;
     closeCurrentMpSocket();
     mpHostSeqRef.current = 0;
     mpJoinSeqRef.current = 0;
@@ -56513,6 +58100,21 @@ export default function App() {
     setScreen('landing');
   }, [clearMpReconnectTimer, closeCurrentMpSocket]);
 
+  const startNewGameFromCurrentMatch = useCallback(async (returnToLanding = false) => {
+    const session = mpSessionRef.current;
+    if (shouldAnnounceNewGameDeparture(session)) {
+      mpSend({ t: 'match:left', reason: 'newGame' });
+      if (typeof window !== 'undefined') {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 120));
+      }
+    }
+    if (returnToLanding) {
+      mpDisconnectToLanding();
+      return;
+    }
+    if (typeof window !== 'undefined') window.location.reload();
+  }, [mpDisconnectToLanding, mpSend]);
+
   const handleMpMessage = useCallback((msg: MpMessage | any) => {
     if (!msg || typeof msg !== 'object') return;
     const session = mpSessionRef.current;
@@ -56520,6 +58122,7 @@ export default function App() {
       case 'room:created': {
         clearMpReconnectTimer();
         mpReconnectAttemptsRef.current = 0;
+        mpOpponentLeftMatchRef.current = false;
         const hasLiveGame = !!gameRef.current;
         setMpSession((prev) => prev ? { ...prev, room: msg.room, status: hasLiveGame ? 'inGame' : 'lobby', error: undefined } : prev);
         const current = mpReconnectParamsRef.current;
@@ -56531,6 +58134,7 @@ export default function App() {
       case 'room:joined': {
         clearMpReconnectTimer();
         mpReconnectAttemptsRef.current = 0;
+        mpOpponentLeftMatchRef.current = false;
         const hasLiveGame = !!gameRef.current;
         const current = mpReconnectParamsRef.current;
         if (current?.mode === 'online' && current.role === 'join') {
@@ -56568,6 +58172,7 @@ export default function App() {
         return;
       }
       case 'peer:joined': {
+        mpOpponentLeftMatchRef.current = false;
         setMpSession((prev) => prev ? { ...prev, peerConnected: true } : prev);
         const setup = mpLocalSetupRef.current;
         if (setup) mpSend({ t: 'setup', setup });
@@ -56594,13 +58199,42 @@ export default function App() {
       case 'spectator:left': {
         return;
       }
+      case 'match:left': {
+        if (session?.status !== 'inGame') return;
+        mpOpponentLeftMatchRef.current = true;
+        setMpPeerSetup(null);
+        setMpSession((prev) => prev ? {
+          ...prev,
+          peerConnected: false,
+          status: 'inGame',
+          error: 'Opponent left the match.',
+        } : prev);
+        setMenu(null);
+        setOverlayView('none');
+        setHotSeatCurtainPid(null);
+        setAiState(null);
+        const live = gameRef.current;
+        if (live) {
+          live.log.unshift('Your opponent left the match to start a new game.');
+          setGame(structuredClone(live));
+        }
+        void uiAlert({
+          title: 'Opponent Left the Match',
+          message: 'Your opponent started a new game and left this match. You can still review the final board.',
+          acknowledgeLabel: 'Close',
+        });
+        return;
+      }
       case 'peer:left': {
+        const opponentStartedNewGame = mpOpponentLeftMatchRef.current;
         setMpPeerSetup(null);
         setMpSession((prev) => prev ? {
           ...prev,
           peerConnected: false,
           status: prev.status === 'inGame' ? 'inGame' : 'lobby',
-          error: prev.status === 'inGame' ? 'Peer disconnected. Waiting for resume…' : prev.error,
+          error: prev.status === 'inGame'
+            ? (opponentStartedNewGame ? 'Opponent left the match.' : 'Peer disconnected. Waiting for resume…')
+            : prev.error,
         } : prev);
         if (session?.status === 'inGame') {
           setMenu(null);
@@ -56608,7 +58242,7 @@ export default function App() {
           setHotSeatCurtainPid(null);
           setAiState(null);
           const live = gameRef.current;
-          if (live) {
+          if (live && !opponentStartedNewGame) {
             live.log.unshift('Connection interrupted — waiting for the opponent to reconnect.');
             setGame(structuredClone(live));
           }
@@ -56858,6 +58492,7 @@ export default function App() {
       mpHostSeqRef.current = 0;
       mpJoinSeqRef.current = 0;
       mpReconnectAttemptsRef.current = 0;
+      mpOpponentLeftMatchRef.current = false;
       setMpPeerSetup(null);
     }
 
@@ -58576,6 +60211,19 @@ export default function App() {
       fontSize: 12,
       minWidth: 110,
     });
+    const artworkOptionStyle = (mode: ArtworkQualityMode): React.CSSProperties => ({
+      padding: '8px 14px',
+      borderRadius: 999,
+      border: '1px solid transparent',
+      background: artworkQualityMode === mode
+        ? 'linear-gradient(180deg, rgba(22,108,66,0.95) 0%, rgba(16,86,52,0.98) 100%)'
+        : 'linear-gradient(180deg, #1a2434 0%, #111a28 100%)',
+      borderColor: artworkQualityMode === mode ? 'rgba(74,222,128,0.68)' : '#2a3545',
+      color: artworkQualityMode === mode ? '#eafff1' : '#cdd9ea',
+      fontWeight: 700,
+      fontSize: 12,
+      minWidth: 110,
+    });
     return (
       <div style={{ display: 'grid', gap: 14 }}>
         {showLayout ? (
@@ -58625,6 +60273,41 @@ export default function App() {
             <button style={soundOptionStyle(!soundEnabled)} onClick={() => setSoundEnabled(false)}>
               Disable
             </button>
+          </div>
+        </div>
+        <div style={{ display: 'grid', gap: 8 }}>
+          <div style={{ fontSize: 12, color: '#9fb0c2' }}>Card Artwork</div>
+          <div
+            role="group"
+            aria-label="Card artwork quality"
+            style={{
+              display: 'inline-flex',
+              gap: 6,
+              padding: 4,
+              borderRadius: 999,
+              border: '1px solid #2a3545',
+              background: 'rgba(10,16,24,0.78)',
+              alignSelf: 'flex-start',
+              flexWrap: 'wrap',
+            }}
+          >
+            <button
+              style={artworkOptionStyle('optimized')}
+              aria-pressed={artworkQualityMode === 'optimized'}
+              onClick={() => updateArtworkQualityMode('optimized')}
+            >
+              Optimized
+            </button>
+            <button
+              style={artworkOptionStyle('original')}
+              aria-pressed={artworkQualityMode === 'original'}
+              onClick={() => updateArtworkQualityMode('original')}
+            >
+              High Res
+            </button>
+          </div>
+          <div style={{ fontSize: 11, color: '#9fb0c2', lineHeight: 1.4 }}>
+            Optimized loads faster and uses less data. High Res uses larger card images when available.
           </div>
         </div>
         <div style={{ display: 'grid', gap: 8 }}>
@@ -58722,6 +60405,8 @@ export default function App() {
           <Landing
             onlineSession={mpSession}
             onlinePeerSetup={mpPeerSetup}
+            artworkQualityMode={artworkQualityMode}
+            onArtworkQualityModeChange={updateArtworkQualityMode}
             onChatNotification={notifyChatMessage}
             onStartOnlineMatch={() => mpStartMatchAsHost()}
             onOpenSettings={() => setOverlayView('settings')}
@@ -59467,7 +61152,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
   const cults = activeDoomsdayCults(game!);
   if (cults.length > 0) {
     const top = game!.decks[pidFor].spellbook[0];
-    const canCastTop = !!(top && top.kind === 'Unit' && cardHasSubtype(top, 'Evil'));
+    const canCastTop = !!(top && top.kind === 'Unit' && cardHasSubtypeForPlayer(game!, pidFor, top, 'Evil'));
     acts.push({
       label: canCastTop ? `Doomsday Cult — Cast ${top!.name}` : 'Doomsday Cult — Cast Top Evil',
       title: firstTurnLock ? firstTurnTitle : 'Cast the top card of your spellbook here if it is an Evil minion.',
@@ -59483,7 +61168,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
           }
           const deck = g.decks[pidFor].spellbook;
           const topCard = deck[0];
-          if (!topCard || topCard.kind !== 'Unit' || !cardHasSubtype(topCard, 'Evil')) {
+          if (!topCard || topCard.kind !== 'Unit' || !cardHasSubtypeForPlayer(g, pidFor, topCard, 'Evil')) {
             g.log.unshift('Doomsday Cult: top card is not an Evil minion.');
             setGame(structuredClone(g));
             return;
@@ -59501,7 +61186,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
             const cy = (cult as any).y as number;
             const regions: Region[] = [];
             if (canSummonHere(g, pidFor, cx, cy, 'surface', topCard)) regions.push('surface');
-            const hellmouthBurrow = hellmouthAllowsBurrowingForSummon(g, topCard, cx, cy);
+            const hellmouthBurrow = hellmouthAllowsBurrowingForSummon(g, pidFor, topCard, cx, cy);
             if ((topCard.burrowing || hellmouthBurrow) && canSummonHere(g, pidFor, cx, cy, 'underground', topCard)) regions.push('underground');
             if (topCard.submerge && canSummonHere(g, pidFor, cx, cy, 'underwater', topCard)) regions.push('underwater');
             const lucidVoid = lucidDreamersAllowsVoidSummon(g, pidFor, cx, cy);
@@ -59629,7 +61314,8 @@ const buildAvatarActions = (pidFor: PlayerId) => {
   if (/^Mephistopheles$/i.test(av.name ?? '')) {
     const usedTurn = (av as any)._mephistophelesSummonTurn === game!.turnNumber;
     const evilInHand = (game!.handSpells[pidFor] ?? []).filter(
-      (c): c is Extract<Card, { kind: 'Unit' }> => c.kind === 'Unit' && cardHasSubtype(c, 'Evil')
+      (c): c is Extract<Card, { kind: 'Unit' }> =>
+        c.kind === 'Unit' && cardHasSubtypeForPlayer(game!, pidFor, c, 'Evil')
     );
     acts.push({
       label: 'Mephistopheles — Summon Evil',
@@ -59661,7 +61347,8 @@ const buildAvatarActions = (pidFor: PlayerId) => {
             return;
           }
           const hand = (g.handSpells[pidFor] ?? []).filter(
-            (c): c is Extract<Card, { kind: 'Unit' }> => c.kind === 'Unit' && cardHasSubtype(c, 'Evil')
+            (c): c is Extract<Card, { kind: 'Unit' }> =>
+              c.kind === 'Unit' && cardHasSubtypeForPlayer(g, pidFor, c, 'Evil')
           );
           if (hand.length === 0) {
             g.log.unshift('Mephistopheles has no Evil minions in hand.');
@@ -60637,7 +62324,11 @@ const buildAvatarActions = (pidFor: PlayerId) => {
             }
             target = woundedNow[idx];
           }
-          const moved = moveUnitTo(gState, u, target.x, target.y, target.region, { bypassAnchor: true, ignoreGnome: true });
+          const moved = moveUnitTo(gState, u, target.x, target.y, target.region, {
+            bypassAnchor: true,
+            ignoreGnome: true,
+            teleport: true,
+          });
           if (moved) {
             (u as any)._vesperTurn = gState.turnNumber;
             gState.log.unshift(`Vesper Swarm darts to ${target.unit.name}'s location.`);
@@ -61797,7 +63488,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
             }
             dest = destinations[idx];
           }
-          moveUnitTo(g, u, dest.x, dest.y, region, { bypassAnchor: true });
+          moveUnitTo(g, u, dest.x, dest.y, region, { bypassAnchor: true, teleport: true });
           const others = unitArrayAtRegion(g, dest.x, dest.y, region).filter(v => v.id !== u.id);
           let tapped = 0;
           for (const other of others) {
@@ -62027,7 +63718,12 @@ const buildAvatarActions = (pidFor: PlayerId) => {
 
           u.tapped = true;
           u.interactedThisTurn = true;
-          moveUnitTo(g, u, tx, ty, tr, { bypassAnchor: true, ignoreGnome: true, sourcePlayer: pidFor });
+          moveUnitTo(g, u, tx, ty, tr, {
+            bypassAnchor: true,
+            ignoreGnome: true,
+            sourcePlayer: pidFor,
+            teleport: true,
+          });
           const canBurrow = regionAllowedForUnit(g, target, 'underground', destCell, tx, ty);
           if (canBurrow && moveUnitTo(g, target, tx, ty, 'underground', { bypassAnchor: true, ignoreGnome: true, sourcePlayer: pidFor })) {
             g.log.unshift(`Draco Corvus drags ${target.name} into the burrows.`);
@@ -69647,7 +71343,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
             cancelLabel: 'Cancel',
           });
           if (ok) {
-            window.location.reload();
+            await startNewGameFromCurrentMatch();
           }
         })();
       },
@@ -71784,6 +73480,45 @@ const buildAvatarActions = (pidFor: PlayerId) => {
       setHotSeatCurtainPid(game.turn as PlayerId);
     }
   };
+  const hudChatControl = (
+    <div className="so-chat-menu-anchor">
+      <button
+        className="btn"
+        disabled={tutorialHudDisabled('chat')}
+        style={tutorialHudStyle('chat', { ...hudButtonBase, ...inGameChatButtonStyle, ...(overlayView === 'chat' ? hudButtonActive : null) })}
+        onClick={() => {
+          if (tutorialHudDisabled('chat')) {
+            tutorialBlockAndRefresh('Chat is available after this step.');
+            return;
+          }
+          dismissInGameChatPreview();
+          toggleOverlay('chat');
+        }}
+      >
+        {inGameChatButtonLabel}
+      </button>
+      {inGameChatPreview && !isInGameChatVisible && (
+        <button
+          key={inGameChatPreview.id}
+          type="button"
+          className="so-chat-popdown"
+          onClick={() => {
+            dismissInGameChatPreview();
+            toggleOverlay('chat');
+          }}
+          aria-live="polite"
+          aria-label={`Open new chat message from ${inGameChatPreview.handle}`}
+        >
+          <span className="so-chat-popdown__eyebrow">
+            New message · {inGameChatPreview.room === LANDING_GENERAL_CHAT_ROOM ? 'General' : `Room ${inGameChatPreview.room}`}
+          </span>
+          <strong>{inGameChatPreview.handle}</strong>
+          <span className="so-chat-popdown__text">{inGameChatPreview.text}</span>
+          <span className="so-chat-popdown__action">Open chat</span>
+        </button>
+      )}
+    </div>
+  );
   const hudToolbar = (
     <div style={hudContainerStyle}>
       <div style={hudTopRowStyle}>
@@ -71799,20 +73534,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
                   ? (adventureActive ? 'Close Quests' : 'Close Notepad')
                   : (adventureActive ? 'Active Quests' : 'Notepad')}
               </button>
-              <button
-                className="btn"
-                disabled={tutorialHudDisabled('chat')}
-                style={tutorialHudStyle('chat', { ...hudButtonBase, ...inGameChatButtonStyle, ...(overlayView === 'chat' ? hudButtonActive : null) })}
-                onClick={() => {
-                  if (tutorialHudDisabled('chat')) {
-                    tutorialBlockAndRefresh('Chat is available after this step.');
-                    return;
-                  }
-                  toggleOverlay('chat');
-                }}
-              >
-                {inGameChatButtonLabel}
-              </button>
+              {hudChatControl}
             </>
           ) : (
             <>
@@ -71839,22 +73561,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
                   ? (adventureActive ? 'Close Quests' : 'Close Notepad')
                   : (adventureActive ? 'Active Quests' : 'Notepad')}
               </button>
-              {ENABLE_CHAT_EMOTES && (
-                <button
-                  className="btn"
-                  disabled={tutorialHudDisabled('chat')}
-                  style={tutorialHudStyle('chat', { ...hudButtonBase, ...inGameChatButtonStyle, ...(overlayView === 'chat' ? hudButtonActive : null) })}
-                  onClick={() => {
-                    if (tutorialHudDisabled('chat')) {
-                      tutorialBlockAndRefresh('Chat is available after this step.');
-                      return;
-                    }
-                    toggleOverlay('chat');
-                  }}
-                >
-                  {inGameChatButtonLabel}
-                </button>
-              )}
+              {ENABLE_CHAT_EMOTES && hudChatControl}
               <button
                 className="btn"
                 style={{ ...hudButtonBase, ...(hudTickerMode === 'chat' ? hudButtonActive : null) }}
@@ -71940,7 +73647,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
                       confirmLabel: 'Start New Game',
                       cancelLabel: 'Cancel',
                     });
-                    if (ok) window.location.reload();
+                    if (ok) await startNewGameFromCurrentMatch();
                   })();
                 }}
               >
@@ -73244,6 +74951,38 @@ const buildAvatarActions = (pidFor: PlayerId) => {
           Disable
         </button>
       </div>
+      <div style={{ fontSize: 12, color: '#9fb0c2' }}>Card Artwork</div>
+      <div
+        role="group"
+        aria-label="Card artwork quality"
+        style={{
+          display: 'inline-flex',
+          gap: 6,
+          padding: 4,
+          borderRadius: 999,
+          border: '1px solid #2a3545',
+          background: 'rgba(10,16,24,0.78)',
+          alignSelf: 'flex-start',
+        }}
+      >
+        <button
+          style={portraitTogglePillStyle(artworkQualityMode === 'optimized')}
+          aria-pressed={artworkQualityMode === 'optimized'}
+          onClick={() => updateArtworkQualityMode('optimized')}
+        >
+          Optimized
+        </button>
+        <button
+          style={portraitTogglePillStyle(artworkQualityMode === 'original')}
+          aria-pressed={artworkQualityMode === 'original'}
+          onClick={() => updateArtworkQualityMode('original')}
+        >
+          High Res
+        </button>
+      </div>
+      <div style={{ fontSize: 11, color: '#9fb0c2', lineHeight: 1.4 }}>
+        Optimized loads faster and uses less data. High Res uses larger card images when available.
+      </div>
     </div>
   );
   const portraitDrawerTabs: Array<{
@@ -74056,11 +75795,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
                   <button
                     className="btn"
                     onClick={() => {
-                      setScreen('landing');
-                      setMatchConfig(null);
-                      setAiState(null);
-                      setGame(null);
-                      initialStateRef.current = null;
+                      void startNewGameFromCurrentMatch(true);
                     }}
                     style={{
                       border: '1px solid rgba(59,130,246,0.72)',
@@ -74182,6 +75917,8 @@ function Landing({
   onStart,
   onOpenCodex,
   onOpenSettings,
+  artworkQualityMode,
+  onArtworkQualityModeChange,
   onlineSession,
   onlinePeerSetup,
   onStartOnlineMatch,
@@ -74190,6 +75927,8 @@ function Landing({
   onStart: (params: StartParams) => void | Promise<void>;
   onOpenCodex: () => void;
   onOpenSettings: () => void;
+  artworkQualityMode: ArtworkQualityMode;
+  onArtworkQualityModeChange: (mode: ArtworkQualityMode) => void;
   onlineSession: MpSession | null;
   onlinePeerSetup: MpPlayerSetupWire | null;
   onStartOnlineMatch: () => void;
@@ -74199,9 +75938,10 @@ function Landing({
   const [tutorialCheckpoint] = useState<TutorialCheckpointPayload | null>(() => readTutorialCheckpoint());
   const [landingIntroCycle, setLandingIntroCycle] = useState(0);
   const [landingIntroVisible, setLandingIntroVisible] = useState(() => {
-    if (reducedMotion || landingIntroPlayedThisRuntime) return false;
+    if (landingIntroPlayedThisRuntime) return false;
     landingIntroPlayedThisRuntime = true;
-    return true;
+    const firstVisit = claimFirstBrowserLandingVisit();
+    return firstVisit && !reducedMotion;
   });
   const finishLandingIntro = useCallback(() => setLandingIntroVisible(false), []);
   const replayLandingIntro = useCallback(() => {
@@ -74217,13 +75957,23 @@ function Landing({
   const [error, setError] = useState<string | null>(null)
   const [bootInfo, setBootInfo] = useState<string>('Loading card pool…');
   useEffect(() => {
+    let cancelled = false
+    setPool(null)
+    setError(null)
+    setBootInfo('Refreshing card artwork…')
     fetchLocalPool()
       .then((p) => {
+        if (cancelled) return
         setPool(p);
         setBootInfo('Ready');
       })
-      .catch((err) => setError(`Failed to load card pool. Ensure assets are bundled. ${String(err)}`))
-  }, [])
+      .catch((err) => {
+        if (!cancelled) setError(`Failed to load card pool. Ensure assets are bundled. ${String(err)}`)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [artworkQualityMode])
 
   const avatars = useMemo(() => (pool ?? []).filter(c => c.kind === 'Avatar') as Extract<Card,{kind:'Avatar'}>[], [pool])
   const cardsNoAv = useMemo(() => (pool ?? []).filter(c => c.kind !== 'Avatar'), [pool])
@@ -74285,6 +76035,7 @@ function Landing({
   const [deckPickerFor, setDeckPickerFor] = useState<PlayerId | null>(null);
   const [onlineWizardOpen, setOnlineWizardOpen] = useState(false);
   const [onlineWizardStep, setOnlineWizardStep] = useState<'identity' | 'role' | 'room' | 'deck'>('identity');
+  const [localMoreModesOpen, setLocalMoreModesOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [accountSwitcherOpen, setAccountSwitcherOpen] = useState(false);
   const [accountSwitchBusy, setAccountSwitchBusy] = useState<string | null>(null);
@@ -75580,12 +77331,12 @@ function Landing({
       return 'Host Lobby';
     }
     if (onlineRole === 'join') {
-      if (!onlineSessionForRole) return 'Join Lobby';
-      if (onlineSessionForRole.status === 'connecting') return 'Joining Lobby...';
-      if (onlineSessionForRole.status === 'error') return 'Reconnect Join';
+      if (!onlineSessionForRole) return "I'm Ready!";
+      if (onlineSessionForRole.status === 'connecting') return 'Joining...';
+      if (onlineSessionForRole.status === 'error') return 'Try Again';
       if (onlineSessionForRole.status === 'inGame') return 'Match Running';
       if (onlineSessionForRole.status === 'lobby') return 'Waiting for Host';
-      return 'Join Lobby';
+      return "I'm Ready!";
     }
     if (!onlineSessionForRole) return 'Spectate Lobby';
     if (onlineSessionForRole.status === 'connecting') return 'Connecting Spectator...';
@@ -76782,7 +78533,7 @@ function Landing({
     >
       <div className="landing-setup-panel__header">
         <div className="stack" style={{ gap: 2 }}>
-          <span className="title" style={{ fontSize: 16 }}>Landing Chat</span>
+          <span className="title" style={{ fontSize: 16 }}>Lobby Chat</span>
         </div>
         <span className="badge">
           {sessionMode === 'online' && chatTab === 'room'
@@ -76949,6 +78700,656 @@ function Landing({
     </div>
   );
 
+  const setLocalLobbyMode = (mode: 'standard' | 'tutorial' | 'adventure' | 'test') => {
+    setSessionMode('local');
+    setOnlineWizardOpen(false);
+    if (mode === 'standard') {
+      setPlayMode('standard');
+      setAdvancedOpen(false);
+      setLocalMoreModesOpen(false);
+      return;
+    }
+    if (mode === 'tutorial') {
+      setPlayMode('tutorial');
+      setAdvancedOpen(false);
+      setLocalMoreModesOpen(false);
+      return;
+    }
+    setPlayMode(mode);
+    setAdvancedOpen(true);
+    setLocalMoreModesOpen(false);
+  };
+  const localLobbyModeLabel = playMode === 'tutorial'
+    ? 'Tutorial'
+    : playMode === 'adventure'
+      ? 'Adventure'
+      : playMode === 'test'
+        ? 'Test Lab'
+        : 'Standard Duel';
+  const localLobbyStartLabel = playMode === 'tutorial'
+    ? tutorialCheckpoint
+      ? `Resume Chapter ${tutorialCheckpoint.chapter.index}`
+      : 'Start Tutorial'
+    : playMode === 'adventure'
+      ? 'Start Adventure'
+      : playMode === 'test'
+        ? 'Start Test Match'
+        : 'Start Match';
+  const localLobbyReadyDecks = [picks[1], picks[2]].filter(Boolean).length;
+  const renderLocalLobbySeat = (pid: PlayerId) => {
+    const pick = picks[pid];
+    const deck = resolvePickDeck(pick);
+    const showcase = resolvePickShowcase(pick);
+    const showcaseSrcs = showcase?.image ? buildAssetFallbacks(showcase.image) : [];
+    const seatType = pid === 1 ? p1Type : p2Type;
+    const setSeatType = pid === 1 ? setP1Type : setP2Type;
+    return (
+      <article key={`local-lobby-seat-${pid}`} className="landing-local-seat-card">
+        <div className="landing-local-seat-card__header">
+          <div>
+            <span className="landing-panel-kicker">Player {pid}</span>
+            <strong>{seatType === 'cpu' ? 'AI Seat' : 'Human Seat'}</strong>
+          </div>
+          <span className={`landing-online-connection-dot${pick ? ' is-connected' : ''}`}>
+            {pick ? 'Ready' : 'Deck needed'}
+          </span>
+        </div>
+        <div className="landing-local-seat-card__body">
+          <div className="landing-online-deck-summary__art landing-local-seat-card__art">
+            {showcase?.image ? (
+              <img
+                src={showcaseSrcs[0] ?? showcase.image}
+                data-fallbacks={showcaseSrcs.slice(1).join('|')}
+                onError={advanceImageFallback}
+                alt={showcase.name}
+              />
+            ) : (
+              <span aria-hidden="true">✦</span>
+            )}
+          </div>
+          <div className="landing-local-seat-card__deck-copy">
+            <strong>{pick?.name ?? 'Choose a deck'}</strong>
+            <span>{deck.atlas.length} Atlas · {deck.spellbook.length} Spellbook</span>
+            <small>{deck.avatar?.name ?? showcase?.name ?? 'No avatar selected'}</small>
+          </div>
+          <button type="button" className="btn" onClick={() => setDeckPickerFor(pid)}>
+            {pick ? 'Change Deck' : 'Choose Deck'}
+          </button>
+        </div>
+        <div className="landing-local-seat-card__controls" role="group" aria-label={`Player ${pid} controller`}>
+          <button
+            type="button"
+            className={`btn${seatType === 'human' ? ' is-active' : ''}`}
+            aria-pressed={seatType === 'human'}
+            onClick={() => setSeatType('human')}
+          >
+            Human
+          </button>
+          <button
+            type="button"
+            className={`btn${seatType === 'cpu' ? ' is-active' : ''}`}
+            aria-pressed={seatType === 'cpu'}
+            onClick={() => setSeatType('cpu')}
+          >
+            AI
+          </button>
+          {seatType === 'cpu' && (
+            <select
+              className="landing-input"
+              value={cpuProfileId}
+              onChange={(event) => setCpuProfileId(event.target.value)}
+              aria-label={`Player ${pid} AI profile`}
+            >
+              {CPU_PROFILES.map((profile) => (
+                <option key={profile.id} value={profile.id}>{profile.label}</option>
+              ))}
+            </select>
+          )}
+        </div>
+      </article>
+    );
+  };
+  const localLobbyMainPanel = playMode === 'adventure' ? (
+    <section className="panel landing-local-players">
+      <div className="landing-online-section-heading">
+        <div>
+          <span className="landing-panel-kicker">Cooperative Realm</span>
+          <h2>Adventure Party</h2>
+        </div>
+        <span className="landing-status-pill">{adventurePlayers} players</span>
+      </div>
+      <AdventureSummaryPanel
+        scenario={adventureScenario}
+        scenarioPresets={ADVENTURE_SCENARIO_PRESETS}
+        playerCount={adventurePlayers}
+        seatSummaries={adventureSeatSummaries}
+        rarityCaps={DEFAULT_ADVENTURE_RARITY_CAPS}
+        validationError={adventureValidationError}
+        onOpenEditor={() => setView('adventureEditor')}
+        onQuickSave={handleSaveAdventureScenario}
+        onQuickLoad={handleLoadAdventureScenario}
+        onExport={handleExportAdventureScenario}
+        onImport={handleImportAdventureScenarioText}
+        onApplyPreset={handleApplyAdventureScenarioPreset}
+        onOpenDeck={() => {
+          setAdventureDeckSeat(1);
+          setView('adventureDeck');
+        }}
+        hasStart={!!adventureStartTile}
+        respawnTile={adventureRespawnTile}
+        className="landing-local-adventure-panel"
+        style={{ gap: 8 }}
+      />
+    </section>
+  ) : playMode === 'tutorial' ? (
+    <section className="panel landing-local-players landing-local-tutorial-panel">
+      <div className="landing-online-section-heading">
+        <div>
+          <span className="landing-panel-kicker">Guided Match</span>
+          <h2>Interactive Tutorial</h2>
+        </div>
+        <span className="landing-status-pill">Learning Mode</span>
+      </div>
+      <div className="landing-local-tutorial-panel__content">
+        <span className="landing-online-empty-state__sigil" aria-hidden="true">✦</span>
+        <strong>{tutorialCheckpoint ? `Continue Chapter ${tutorialCheckpoint.chapter.index}` : 'Begin with the fundamentals'}</strong>
+        <p>
+          {tutorialCheckpoint
+            ? `${tutorialCheckpoint.chapter.title} · Step ${TUTORIAL_STEPS.indexOf(tutorialCheckpoint.step) + 1} of ${TUTORIAL_STEPS.length}`
+            : 'Learn sites, movement, combat, spellcasting, and turn flow in a guided match.'}
+        </p>
+        <div className="landing-online-empty-state__actions">
+          <button type="button" className="btn" onClick={() => { void handleStart(); }}>
+            {localLobbyStartLabel}
+          </button>
+          {tutorialCheckpoint && (
+            <button type="button" className="btn" onClick={() => { void handleStart('restart'); }}>
+              Restart Tutorial
+            </button>
+          )}
+        </div>
+      </div>
+    </section>
+  ) : (
+    <section className="panel landing-local-players">
+      <div className="landing-online-section-heading">
+        <div>
+          <span className="landing-panel-kicker">At the Table</span>
+          <h2>Players &amp; Decks</h2>
+        </div>
+        <span className="landing-status-pill">{localLobbyReadyDecks}/2 ready</span>
+      </div>
+      <div className="landing-local-seat-grid">
+        {renderLocalLobbySeat(1)}
+        {renderLocalLobbySeat(2)}
+      </div>
+    </section>
+  );
+  const localLobbyDashboard = (
+    <div className="landing-online-dashboard landing-online-dashboard--local">
+      <header className="panel landing-online-header landing-local-header">
+        <div className="landing-online-brand" aria-label="DrawASpell local lobby">
+          <img
+            src={normalizeAssetSrc('/assets/DrawAS_Clear.png') ?? '/assets/DrawAS_Clear.png'}
+            alt="DrawASpell"
+            className="landing-online-brand__logo"
+            draggable={false}
+          />
+          <div className="landing-online-brand__copy">
+            <span className="landing-panel-kicker">Offline Realms</span>
+            <span>Local Lobby</span>
+          </div>
+        </div>
+        <nav className="landing-online-nav" aria-label="Local lobby navigation">
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              setSessionMode('online');
+              selectOnlineRoleAndPrep('join');
+              setOnlineWizardOpen(false);
+            }}
+          >
+            Online Play
+          </button>
+          <button type="button" className="btn" onClick={() => openDeckBuilder(1)}>Decks</button>
+          <button type="button" className="btn" onClick={onOpenCodex}>Codex</button>
+          <button type="button" className="btn" onClick={onOpenSettings}>Settings</button>
+          <button
+            type="button"
+            className={`btn${localMoreModesOpen ? ' has-attention' : ''}`}
+            onClick={() => setLocalMoreModesOpen((current) => !current)}
+          >
+            More Modes
+          </button>
+        </nav>
+        <button
+          type="button"
+          className="btn landing-online-profile"
+          onClick={() => setAccountSwitcherOpen(true)}
+          title="Switch user"
+        >
+          <span className="landing-online-profile__sigil" aria-hidden="true">
+            {(serverSaveProfile?.playerId ?? 'G').trim().charAt(0).toUpperCase() || 'G'}
+          </span>
+          <span className="landing-online-profile__text">
+            <span>{serverSaveProfile ? 'Saved Player' : 'Guest Player'}</span>
+            <small>{serverSaveProfile?.playerId ?? 'This device'}</small>
+          </span>
+        </button>
+      </header>
+
+      <section className="landing-online-actions" aria-label="Local match actions">
+        <div className="landing-online-action landing-online-action--status">
+          <strong>{localLobbyReadyDecks}</strong>
+          <span>decks ready</span>
+          <small>Offline · {localLobbyModeLabel}</small>
+        </div>
+        <button
+          type="button"
+          className="btn landing-online-action landing-online-action--solo"
+          onClick={() => {
+            setP1Type('human');
+            setP2Type('cpu');
+            setLocalLobbyMode('standard');
+          }}
+        >
+          <span className="landing-panel-kicker">Challenge the realm</span>
+          <strong>Solo Duel</strong>
+          <small>Play a complete match against an AI opponent.</small>
+        </button>
+        <button
+          type="button"
+          className="btn landing-online-action landing-online-action--hotseat"
+          onClick={() => {
+            setP1Type('human');
+            setP2Type('human');
+            setLocalLobbyMode('standard');
+          }}
+        >
+          <span className="landing-panel-kicker">Share this device</span>
+          <strong>Two Players</strong>
+          <small>Pass the device or sit across from one another.</small>
+        </button>
+        <button
+          type="button"
+          className="btn landing-online-action landing-online-action--decks"
+          onClick={() => openDeckBuilder(1)}
+        >
+          <span className="landing-panel-kicker">Prepare your spellbook</span>
+          <strong>Deck Workshop</strong>
+          <small>Choose, import, or edit the decks brought to the table.</small>
+        </button>
+      </section>
+
+      <div className="landing-online-content landing-local-content">
+        {localLobbyMainPanel}
+        <aside className="landing-online-sidebar landing-local-sidebar">
+          <section className="panel landing-online-match-card landing-local-match-card">
+            <div className="landing-online-section-heading landing-online-section-heading--compact">
+              <div>
+                <span className="landing-panel-kicker">Current Table</span>
+                <h2>{localLobbyModeLabel}</h2>
+              </div>
+              <span className="landing-online-connection-dot is-connected">Offline</span>
+            </div>
+
+            <div className="landing-local-match-summary">
+              <div><span>Player 1</span><strong>{p1Type === 'cpu' ? 'AI' : 'Human'} · {picks[1]?.name ?? 'No deck'}</strong></div>
+              <div><span>Player 2</span><strong>{p2Type === 'cpu' ? 'AI' : 'Human'} · {picks[2]?.name ?? 'No deck'}</strong></div>
+              <div><span>Format</span><strong>{localLobbyModeLabel}</strong></div>
+            </div>
+
+            {playMode === 'standard' && p1Type === 'human' && p2Type === 'human' && (
+              <div className="landing-local-seating">
+                <span className="landing-panel-kicker">Table Orientation</span>
+                <div role="group" aria-label="Local two-player seating">
+                  <button
+                    type="button"
+                    className={`btn${hotSeatLayout === 'pass-device' ? ' is-active' : ''}`}
+                    aria-pressed={hotSeatLayout === 'pass-device'}
+                    onClick={() => setHotSeatLayout('pass-device')}
+                  >
+                    Pass Device
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn${hotSeatLayout === 'opposite-sides' ? ' is-active' : ''}`}
+                    aria-pressed={hotSeatLayout === 'opposite-sides'}
+                    onClick={() => setHotSeatLayout('opposite-sides')}
+                  >
+                    Opposite Sides
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <p className="landing-online-match-card__status">
+              {canStart
+                ? `${localLobbyModeLabel} is ready to begin on this device.`
+                : playMode === 'adventure'
+                  ? adventureValidationError
+                  : 'Choose a deck for each player before starting.'}
+            </p>
+            <div className="landing-online-match-card__actions">
+              <button type="button" className="btn" onClick={() => openDeckBuilder(deckBuilderPid)}>Manage Decks</button>
+              <button
+                type="button"
+                className="btn landing-online-match-card__primary"
+                disabled={!canStart}
+                onClick={() => { void handleStart(); }}
+              >
+                {localLobbyStartLabel}
+              </button>
+            </div>
+          </section>
+
+          <section className={`panel landing-local-more-modes${localMoreModesOpen ? ' is-open' : ''}`}>
+            <button
+              type="button"
+              className="btn landing-local-more-modes__toggle"
+              aria-expanded={localMoreModesOpen}
+              onClick={() => setLocalMoreModesOpen((current) => !current)}
+            >
+              <span>
+                <span className="landing-panel-kicker">Beyond Standard</span>
+                <strong>More Modes</strong>
+              </span>
+              <span aria-hidden="true">{localMoreModesOpen ? '−' : '+'}</span>
+            </button>
+            {localMoreModesOpen && (
+              <div className="landing-local-more-modes__grid">
+                <button type="button" className="btn" onClick={() => setLocalLobbyMode('standard')}>
+                  <strong>Standard Duel</strong><small>Return to regular local play.</small>
+                </button>
+                <button type="button" className="btn" onClick={() => setLocalLobbyMode('tutorial')}>
+                  <strong>Tutorial</strong><small>Learn through a guided match.</small>
+                </button>
+                <button type="button" className="btn" onClick={() => setLocalLobbyMode('adventure')}>
+                  <strong>Adventure</strong><small>Build a party and explore a custom realm.</small>
+                </button>
+                <button type="button" className="btn" onClick={() => setLocalLobbyMode('test')}>
+                  <strong>Test Lab</strong><small>Open development and card-testing tools.</small>
+                </button>
+              </div>
+            )}
+          </section>
+        </aside>
+      </div>
+    </div>
+  );
+
+  const onlineLobbyDeckPick = onlineRole === 'spectator' ? null : picks[effectiveLocalOnlinePid];
+  const onlineLobbyDeckShowcase = resolvePickShowcase(onlineLobbyDeckPick);
+  const onlineLobbyDeckImageSrcs = onlineLobbyDeckShowcase?.image
+    ? buildAssetFallbacks(onlineLobbyDeckShowcase.image)
+    : [];
+  const onlineLobbyPeerName = onlinePeerSetup?.handle?.trim()
+    || onlinePeerSetup?.userId?.trim()
+    || (onlineSessionForRole?.peerConnected ? 'Opponent connected' : 'Waiting for opponent');
+  const onlineLobbyDashboard = (
+    <div className="landing-online-dashboard">
+      <header className="panel landing-online-header">
+        <div className="landing-online-brand" aria-label="DrawASpell online lobby">
+          <img
+            src={normalizeAssetSrc('/assets/DrawAS_Clear.png') ?? '/assets/DrawAS_Clear.png'}
+            alt="DrawASpell"
+            className="landing-online-brand__logo"
+            draggable={false}
+          />
+          <div className="landing-online-brand__copy">
+            <span className="landing-panel-kicker">Online Realms</span>
+            <span>Lobby</span>
+          </div>
+        </div>
+        <nav className="landing-online-nav" aria-label="Online lobby navigation">
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              setSessionMode('local');
+              setOnlineWizardOpen(false);
+            }}
+          >
+            Local Play
+          </button>
+          <button type="button" className="btn" onClick={() => openDeckBuilder(deckBuilderPid)}>Decks</button>
+          <button type="button" className="btn" onClick={onOpenCodex}>Codex</button>
+          <button type="button" className="btn" onClick={onOpenSettings}>Settings</button>
+          <button
+            type="button"
+            className={`btn${landingChatButtonAttention ? ' has-attention' : ''}`}
+            onClick={() => setLandingChatOpen((current) => !current)}
+          >
+            {landingChatOpen ? 'Hide Chat' : landingChatUnread > 0 ? `Chat (${landingChatUnread})` : 'Chat'}
+          </button>
+        </nav>
+        <button
+          type="button"
+          className="btn landing-online-profile"
+          onClick={() => setAccountSwitcherOpen(true)}
+          title="Switch user"
+        >
+          <span className="landing-online-profile__sigil" aria-hidden="true">
+            {(serverSaveProfile?.playerId ?? chatHandle ?? 'G').trim().charAt(0).toUpperCase() || 'G'}
+          </span>
+          <span className="landing-online-profile__text">
+            <span>{chatHandle.trim() || 'Guest Player'}</span>
+            <small>{serverSaveProfile?.playerId ?? 'This device'}</small>
+          </span>
+        </button>
+      </header>
+
+      <section className="landing-online-actions" aria-label="Online match actions">
+        <div className="landing-online-action landing-online-action--status">
+          <strong>{liveRooms.length}</strong>
+          <span>{liveRooms.length === 1 ? 'live game' : 'live games'}</span>
+          <small>{chatConnected ? 'Lobby chat connected' : 'Online lobby'}</small>
+        </div>
+        <button
+          type="button"
+          className="btn landing-online-action landing-online-action--join"
+          onClick={() => {
+            selectOnlineRoleAndPrep('join');
+            openOnlineWizard(serverSaveProfile ? 'room' : 'identity');
+          }}
+        >
+          <span className="landing-panel-kicker">Have a room code?</span>
+          <strong>Join a Match</strong>
+          <small>Choose your deck and enter the host's realm.</small>
+        </button>
+        <button
+          type="button"
+          className="btn landing-online-action landing-online-action--host"
+          onClick={() => {
+            selectOnlineRoleAndPrep('host');
+            openOnlineWizard(serverSaveProfile ? 'room' : 'identity');
+          }}
+        >
+          <span className="landing-panel-kicker">Open a table</span>
+          <strong>Create a Match</strong>
+          <small>Generate a private room and invite an opponent.</small>
+        </button>
+        <button
+          type="button"
+          className="btn landing-online-action landing-online-action--learn"
+          onClick={() => {
+            setSessionMode('local');
+            setPlayMode('tutorial');
+            setAdvancedOpen(false);
+            setOnlineWizardOpen(false);
+          }}
+        >
+          <span className="landing-panel-kicker">New to the realm?</span>
+          <strong>Learn to Play</strong>
+          <small>{tutorialCheckpoint ? `Resume Chapter ${tutorialCheckpoint.chapter.index}` : 'Begin the interactive tutorial.'}</small>
+        </button>
+      </section>
+
+      <div className="landing-online-content">
+        <section className="panel landing-online-live-games">
+          <div className="landing-online-section-heading">
+            <div>
+              <span className="landing-panel-kicker">Watching Table</span>
+              <h2>Active Games</h2>
+            </div>
+            <div className="landing-online-section-heading__actions">
+              <span className="landing-status-pill">
+                {liveRoomsStatus === 'loading' && liveRooms.length === 0 ? 'Scanning' : `${liveRooms.length} live`}
+              </span>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => { void fetchLiveRooms(); }}
+                disabled={liveRoomsStatus === 'loading'}
+              >
+                {liveRoomsStatus === 'loading' ? 'Refreshing…' : 'Refresh'}
+              </button>
+            </div>
+          </div>
+          {liveRoomsError && <div className="landing-online-error">{liveRoomsError}</div>}
+          <div className="landing-online-room-list" role="list">
+            {liveRooms.length === 0 ? (
+              <div className="landing-online-empty-state">
+                <span className="landing-online-empty-state__sigil" aria-hidden="true">✦</span>
+                <strong>No active public games</strong>
+                <p>Create a private room, or join with a code supplied by a host.</p>
+                <div className="landing-online-empty-state__actions">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      selectOnlineRoleAndPrep('host');
+                      openOnlineWizard(serverSaveProfile ? 'room' : 'identity');
+                    }}
+                  >
+                    Create Match
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      selectOnlineRoleAndPrep('join');
+                      openOnlineWizard(serverSaveProfile ? 'room' : 'identity');
+                    }}
+                  >
+                    Enter Room Code
+                  </button>
+                </div>
+              </div>
+            ) : liveRooms.map((entry) => {
+              const hostName = entry.host?.handle || entry.host?.userId || 'Host';
+              const joinName = entry.join?.handle || entry.join?.userId || 'Waiting for opponent';
+              return (
+                <article key={`online-room-${entry.room}`} className="landing-online-room-row" role="listitem">
+                  <div className="landing-online-room-row__identity">
+                    <span className="landing-online-room-row__code">{entry.room}</span>
+                    <span className="landing-status-pill">Live</span>
+                  </div>
+                  <div className="landing-online-room-row__players">
+                    <div>
+                      <strong>{hostName}</strong>
+                      <small>{entry.host?.avatarName || 'Unknown Avatar'}</small>
+                    </div>
+                    <span aria-hidden="true">versus</span>
+                    <div>
+                      <strong>{joinName}</strong>
+                      <small>{entry.join?.avatarName || 'Open seat'}</small>
+                    </div>
+                  </div>
+                  <div className="landing-online-room-row__watch">
+                    <small>{entry.spectators} watching</small>
+                    <button type="button" className="btn" onClick={() => spectateLiveRoom(entry.room)}>
+                      Watch
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+
+        <aside className="landing-online-sidebar">
+          <section className="panel landing-online-match-card">
+            <div className="landing-online-section-heading landing-online-section-heading--compact">
+              <div>
+                <span className="landing-panel-kicker">Your Table</span>
+                <h2>Match Setup</h2>
+              </div>
+              <span className={`landing-online-connection-dot${onlineSessionForRole?.status === 'lobby' ? ' is-connected' : ''}`}>
+                {onlineSessionForRole?.status === 'lobby' ? 'Connected' : onlineRoleLabel}
+              </span>
+            </div>
+
+            <div className="landing-online-deck-summary">
+              <div className="landing-online-deck-summary__art">
+                {onlineLobbyDeckShowcase?.image ? (
+                  <img
+                    src={onlineLobbyDeckImageSrcs[0] ?? onlineLobbyDeckShowcase.image}
+                    data-fallbacks={onlineLobbyDeckImageSrcs.slice(1).join('|')}
+                    onError={advanceImageFallback}
+                    alt={onlineLobbyDeckShowcase.name}
+                  />
+                ) : (
+                  <span aria-hidden="true">✦</span>
+                )}
+              </div>
+              <div className="landing-online-deck-summary__copy">
+                <span className="landing-panel-kicker">{onlineRoleLabel} · Player {effectiveLocalOnlinePid}</span>
+                <strong>{onlineRole === 'spectator' ? 'No deck required' : onlineLobbyDeckPick?.name ?? 'Choose a deck'}</strong>
+                <small>{activeRoomCode ? `Room ${activeRoomCode}` : 'No room selected'}</small>
+              </div>
+              {onlineRole !== 'spectator' && (
+                <button type="button" className="btn" onClick={() => setDeckPickerFor(effectiveLocalOnlinePid)}>
+                  Change
+                </button>
+              )}
+            </div>
+
+            <div className="landing-online-peer-row">
+              <span className={`landing-online-peer-row__indicator${onlineSessionForRole?.peerConnected ? ' is-ready' : ''}`} />
+              <div>
+                <strong>{onlineLobbyPeerName}</strong>
+                <small>{onlinePeerSetup?.avatarName || onlineSetupStatus}</small>
+              </div>
+            </div>
+
+            <p className="landing-online-match-card__status">{onlineSetupStatus}</p>
+            <div className="landing-online-match-card__actions">
+              <button type="button" className="btn" onClick={() => openOnlineWizard()}>
+                Edit Setup
+              </button>
+              <button
+                type="button"
+                className="btn landing-online-match-card__primary"
+                disabled={!canStart}
+                onClick={() => { void handleStart(); }}
+              >
+                {onlinePrimaryActionLabel}
+              </button>
+            </div>
+            {onlineRole === 'host' && activeRoomCode && (
+              <div className="landing-online-invite-actions">
+                <button type="button" className="btn" onClick={() => { void copyInviteLink(); }}>Copy Invite</button>
+                <button type="button" className="btn" onClick={broadcastInviteLink}>Post in Chat</button>
+              </div>
+            )}
+          </section>
+
+          {landingChatOpen ? landingChatPanel : (
+            <section className="panel landing-online-chat-collapsed">
+              <div>
+                <span className="landing-panel-kicker">Lobby Chat</span>
+                <strong>{landingChatUnread > 0 ? `${landingChatUnread} new message${landingChatUnread === 1 ? '' : 's'}` : 'Coordinate with other players'}</strong>
+              </div>
+              <button type="button" className="btn" onClick={() => setLandingChatOpen(true)}>Open Chat</button>
+            </section>
+          )}
+        </aside>
+      </div>
+    </div>
+  );
+
   return (
     <div
       className={`app landing-shell ${landingIntroVisible ? 'is-intro-playing' : 'is-dashboard-ready'}`}
@@ -76965,7 +79366,9 @@ function Landing({
         resolveAssetSrc={normalizeAssetSrc}
       />
       <LandingCardBackdrop resolveAssetSrc={normalizeAssetSrc} />
-      <div className={`landing-board ${isOnlineSelected ? 'is-online' : 'is-local'}${modeContextPanel ? ' has-mode-context' : ''}`}>
+      {Boolean(isOnlineSelected) ? onlineLobbyDashboard : localLobbyDashboard}
+      {Boolean(0) && (
+      <div className={`landing-board is-local${modeContextPanel ? ' has-mode-context' : ''}`}>
         <div className="stack landing-column landing-column--p1">
           {playerOneSetupPanel}
         </div>
@@ -77192,7 +79595,7 @@ function Landing({
                     onClick={() => {
                       setSessionMode('online');
                       selectOnlineRoleAndPrep('join');
-                      openOnlineWizard(serverSaveProfile ? 'role' : 'identity');
+                      setOnlineWizardOpen(false);
                     }}
                     style={landingToggleButtonStyle(sessionMode === 'online')}
                   >
@@ -77270,7 +79673,7 @@ function Landing({
               )}
             </div>
 
-            <div className="stack landing-command__module">
+            <div className="stack landing-command__module landing-command__module--launch">
               <span className="landing-panel-kicker">Launch & Tools</span>
               <button
                 className="btn"
@@ -77425,8 +79828,7 @@ function Landing({
           </div>
         ) : null}
       </div>
-
-      {isOnlineSelected && landingChatOpen ? landingChatPanel : null}
+      )}
 
       {playMode === 'adventure' && sessionMode !== 'online' && adventureAvatarPickerSeat != null && (
         <ModalShell
@@ -81579,7 +83981,7 @@ function BoardCell({
       pointerEvents: 'auto',
       boxShadow: '0 6px 14px rgba(0,0,0,0.45)',
       borderRadius: 10,
-      overflow: 'hidden',
+      overflow: 'visible',
       background: '#0e1318',
     };
     return { art, style };
@@ -82371,6 +84773,41 @@ type AvatarInfo = {
   threshold: Threshold;
 }
 
+const BOARD_CARD_TILT_DEGREES = 7.5;
+
+function updateBoardCardPresentationTilt(event: React.PointerEvent<HTMLElement>) {
+  const target = event.currentTarget;
+  if (
+    event.pointerType === 'touch' ||
+    target.closest('[data-reduced-motion="true"]')
+  ) {
+    delete target.dataset.card3dHover;
+    target.style.setProperty('--so-board-card-tilt-x', '0deg');
+    target.style.setProperty('--so-board-card-tilt-y', '0deg');
+    target.style.setProperty('--so-board-card-light-x', '50%');
+    target.style.setProperty('--so-board-card-light-y', '42%');
+    return;
+  }
+  target.dataset.card3dHover = 'true';
+  const rect = target.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+  const normalizedX = Math.max(-1, Math.min(1, ((event.clientX - rect.left) / rect.width - 0.5) * 2));
+  const normalizedY = Math.max(-1, Math.min(1, ((event.clientY - rect.top) / rect.height - 0.5) * 2));
+  const tiltLimit = target.classList.contains('so-board-card-3d--site') ? 1.8 : BOARD_CARD_TILT_DEGREES;
+  target.style.setProperty('--so-board-card-tilt-x', `${(-normalizedY * tiltLimit).toFixed(2)}deg`);
+  target.style.setProperty('--so-board-card-tilt-y', `${(normalizedX * tiltLimit).toFixed(2)}deg`);
+  target.style.setProperty('--so-board-card-light-x', `${((normalizedX + 1) * 50).toFixed(1)}%`);
+  target.style.setProperty('--so-board-card-light-y', `${((normalizedY + 1) * 50).toFixed(1)}%`);
+}
+
+function resetBoardCardPresentationTilt(target: HTMLElement) {
+  delete target.dataset.card3dHover;
+  target.style.setProperty('--so-board-card-tilt-x', '0deg');
+  target.style.setProperty('--so-board-card-tilt-y', '0deg');
+  target.style.setProperty('--so-board-card-light-x', '50%');
+  target.style.setProperty('--so-board-card-light-y', '42%');
+}
+
 function useTouchHoldMenu({
   enabled,
   onLongPress,
@@ -82593,6 +85030,7 @@ function BoardUnitSprite({
   }
 
   const handlePointerEnter = (e: React.PointerEvent<HTMLDivElement>) => {
+    updateBoardCardPresentationTilt(e)
     hb.onPointerEnter(e)
     updateCarryPreview({ x: e.clientX + 20, y: e.clientY + 20 })
   }
@@ -82603,24 +85041,28 @@ function BoardUnitSprite({
   }
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    updateBoardCardPresentationTilt(e)
     holdMenu.onPointerMove(e as React.PointerEvent<HTMLElement>)
     hb.onPointerMove(e)
     updateCarryPreview({ x: e.clientX + 20, y: e.clientY + 20 })
   }
 
-  const handlePointerLeave = () => {
+  const handlePointerLeave = (e: React.PointerEvent<HTMLDivElement>) => {
+    resetBoardCardPresentationTilt(e.currentTarget)
     holdMenu.onPointerLeave()
     hb.onPointerLeave()
     clearCarryPreview()
   }
 
-  const handlePointerCancel = () => {
+  const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    resetBoardCardPresentationTilt(e.currentTarget)
     holdMenu.onPointerCancel()
     hb.onPointerCancel?.()
     clearCarryPreview()
   }
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    updateBoardCardPresentationTilt(e)
     holdMenu.onPointerUp()
     hb.onPointerUp(e)
     updateCarryPreview({ x: e.clientX + 20, y: e.clientY + 20 })
@@ -82635,6 +85077,7 @@ function BoardUnitSprite({
   }
 
   const handleBlur = (e: React.FocusEvent<HTMLDivElement>) => {
+    resetBoardCardPresentationTilt(e.currentTarget)
     hb.onBlur(e)
     clearCarryPreview()
   }
@@ -82662,7 +85105,7 @@ function BoardUnitSprite({
 
   return (
     <div
-      className={className}
+      className={`${className} so-board-card-3d so-board-card-3d--unit${token.summonedThisTurn ? ' is-entering' : ''}`}
       data-board-interactive={suppressPointer ? undefined : 'true'}
       style={interactiveStyle}
       tabIndex={suppressPointer ? -1 : 0}
@@ -82680,7 +85123,8 @@ function BoardUnitSprite({
       onFocus={suppressPointer ? undefined : handleFocus}
       onBlur={suppressPointer ? undefined : handleBlur}
     >
-      <UnitOnBoard u={unit} showPower={powerWithAura} />
+      <div className="so-board-card-3d__surface">
+        <UnitOnBoard u={unit} showPower={powerWithAura} />
 
       {!isAvatar && remainingHealth != null && remainingHealth > 0 && (
         <div
@@ -82940,6 +85384,7 @@ function BoardUnitSprite({
           )}
         </div>
       )}
+      </div>
     </div>
   )
 }
@@ -83063,21 +85508,28 @@ function BoardArtifactSprite({
 
   return (
     <div
+      className="so-board-card-3d so-board-card-3d--artifact is-entering"
       data-board-interactive={suppressPointer ? undefined : 'true'}
       style={interactiveStyle}
       onClick={suppressPointer ? undefined : handleClick}
       onContextMenu={suppressPointer ? undefined : handleContextMenu}
       onPointerDown={suppressPointer ? undefined : (e) => holdMenu.onPointerDown(e as React.PointerEvent<HTMLElement>)}
-      onPointerEnter={suppressPointer ? undefined : hb.onPointerEnter}
+      onPointerEnter={suppressPointer ? undefined : (e) => {
+        updateBoardCardPresentationTilt(e)
+        hb.onPointerEnter(e)
+      }}
       onPointerMove={suppressPointer ? undefined : (e) => {
+        updateBoardCardPresentationTilt(e)
         holdMenu.onPointerMove(e as React.PointerEvent<HTMLElement>);
         hb.onPointerMove(e);
       }}
       onPointerLeave={suppressPointer ? undefined : (e) => {
+        resetBoardCardPresentationTilt(e.currentTarget)
         holdMenu.onPointerLeave();
         hb.onPointerLeave();
       }}
       onPointerCancel={suppressPointer ? undefined : (e) => {
+        resetBoardCardPresentationTilt(e.currentTarget)
         holdMenu.onPointerCancel();
         hb.onPointerCancel?.();
       }}
@@ -83086,10 +85538,14 @@ function BoardArtifactSprite({
         hb.onPointerUp(e);
       }}
       onFocus={suppressPointer ? undefined : hb.onFocus}
-      onBlur={suppressPointer ? undefined : hb.onBlur}
+      onBlur={suppressPointer ? undefined : (e) => {
+        resetBoardCardPresentationTilt(e.currentTarget)
+        hb.onBlur(e)
+      }}
       tabIndex={suppressPointer ? -1 : 0}
       title={`Artifact: ${art.name}`}
     >
+      <div className="so-board-card-3d__surface">
       {artifactImageSrcs.length > 0 ? (
         <img
           src={artifactImageSrcs[0]}
@@ -83125,6 +85581,7 @@ function BoardArtifactSprite({
           {arrow}
         </div>
       )}
+      </div>
     </div>
   );
 }
@@ -83794,12 +86251,12 @@ function SiteInCell({
   }, [holdMenu, onClick]);
   return (
     <div
-      className="site"
+      className={`site so-board-card-3d so-board-card-3d--site${site.justPlaced ? ' is-entering' : ''}`}
       data-board-interactive={interactive ? 'true' : undefined}
       style={{
         position: 'absolute',
         inset: 0,
-        overflow: 'hidden',
+        overflow: 'visible',
         zIndex: highlight ? 1 : 0,
         cursor: onClick && interactive ? 'pointer' : 'default',
         pointerEvents: interactive ? 'auto' : 'none',
@@ -83818,16 +86275,22 @@ function SiteInCell({
       onContextMenu={onContextMenu}
       tabIndex={onClick && interactive ? 0 : undefined}
       onPointerDown={holdMenu.onPointerDown}
-      onPointerEnter={hb.onPointerEnter}
+      onPointerEnter={(event) => {
+        updateBoardCardPresentationTilt(event)
+        hb.onPointerEnter(event)
+      }}
       onPointerMove={(event) => {
+        updateBoardCardPresentationTilt(event)
         holdMenu.onPointerMove(event as React.PointerEvent<HTMLElement>);
         hb.onPointerMove(event);
       }}
       onPointerLeave={(event) => {
+        resetBoardCardPresentationTilt(event.currentTarget)
         holdMenu.onPointerLeave();
         hb.onPointerLeave();
       }}
       onPointerCancel={(event) => {
+        resetBoardCardPresentationTilt(event.currentTarget)
         holdMenu.onPointerCancel();
         hb.onPointerCancel?.();
       }}
@@ -83836,8 +86299,12 @@ function SiteInCell({
         hb.onPointerUp(event);
       }}
       onFocus={hb.onFocus}
-      onBlur={hb.onBlur}
+      onBlur={(event) => {
+        resetBoardCardPresentationTilt(event.currentTarget)
+        hb.onBlur(event)
+      }}
     >
+      <div className="so-board-card-3d__surface">
       {siteImgSrc ? (
         <div
           className="so-site-art-frame"
@@ -83944,6 +86411,7 @@ function SiteInCell({
           🛡 WARD
         </div>
       )}
+      </div>
     </div>
   )
 }
@@ -84686,18 +87154,42 @@ function cardHasSubtype(card: Card, subtype: string): boolean {
   return list.some(s => s.toLowerCase() === subtype.toLowerCase());
 }
 
+export function cardHasSubtypeForPlayer(
+  g: Game,
+  pid: PlayerId,
+  card: Card,
+  subtype: string,
+): boolean {
+  const list = Array.isArray((card as any).subTypes)
+    ? (card as any).subTypes as string[]
+    : typeof (card as any).subTypes === 'string'
+      ? ((card as any).subTypes as string).split(/[,/]/).map(s => s.trim())
+      : [];
+  const effective = new Set(list.map(value => value.toLowerCase()));
+  if (/^Corruptor$/i.test(g.avatars[pid]?.name ?? '')) {
+    if (effective.has('beast')) effective.add('monster');
+    if (effective.has('mortal')) effective.add('undead');
+    if (effective.has('angel')) effective.add('demon');
+  }
+  const needle = subtype.toLowerCase();
+  if (needle === 'evil') {
+    return effective.has('evil') || effective.has('monster') || effective.has('undead') || effective.has('demon');
+  }
+  return effective.has(needle);
+}
+
 function artifactCardActsAsMonument(card: Extract<Card, { kind: 'ArtifactCard' }>): boolean {
   if (/^Nadir Seed$/i.test(card.name ?? '')) return false;
   return !!card.isMonument || cardHasSubtype(card, 'Monument');
 }
 
-function cardIsEvilForDenOfEvil(card: Card): boolean {
+function cardIsEvilForDenOfEvil(g: Game, pid: PlayerId, card: Card): boolean {
   return (
-    cardHasSubtype(card, 'Evil') ||
-    cardHasSubtype(card, 'Undead') ||
+    cardHasSubtypeForPlayer(g, pid, card, 'Evil') ||
     cardHasSubtype(card, 'Vampire') ||
-    cardHasSubtype(card, 'Monster') ||
-    cardHasSubtype(card, 'Demon')
+    cardHasSubtypeForPlayer(g, pid, card, 'Undead') ||
+    cardHasSubtypeForPlayer(g, pid, card, 'Monster') ||
+    cardHasSubtypeForPlayer(g, pid, card, 'Demon')
   );
 }
 
@@ -84760,35 +87252,40 @@ function unitControlledByCorruptor(g: Game, u: Unit): boolean {
   return !!av && /^Corruptor$/i.test(av.name ?? '');
 }
 
-function unitHasSubtype(g: Game, u: Unit, subtype: string): boolean {
+export function unitHasSubtype(g: Game, u: Unit, subtype: string): boolean {
   const needle = subtype.toLowerCase()
   if (needle === 'evil' && u.kind === 'Token' && saintOfRedemptionActive(g)) return false;
   if (needle === 'evil' && (u as any)._brandedEvilTurn === g.turnNumber) return true;
-  if (u.kind !== 'Avatar' && (u as any)._allMinionTypes) return true
-  if (/^Moonsong Talagelum$/i.test(u.name ?? '') && needle === 'grey wolves') return true;
-  if (unitHasRawSubtype(u, subtype)) return true
+  const bowerTransformsPrintedMortal =
+    u.kind !== 'Avatar' && isBowerOfBlissActive(g) && unitHasRawSubtype(u, 'Mortal');
+  if (u.kind !== 'Avatar' && (u as any)._allMinionTypes) {
+    return needle !== 'mortal' || !bowerTransformsPrintedMortal;
+  }
+
+  const effective = new Set(unitRawSubTypes(u).map(value => value.toLowerCase()));
   const extra = (u as any)._extraSubTypes as string[] | undefined;
-  if (extra && extra.some(s => s.toLowerCase() === needle)) return true;
+  for (const value of extra ?? []) effective.add(value.toLowerCase());
+  if (/^Moonsong Talagelum$/i.test(u.name ?? '')) effective.add('grey wolves');
+
+  // Bower keys off the printed Mortal type. Its FAQ explicitly makes Mortal a
+  // "lose" effect, so the type cannot be re-added by another passive effect.
+  if (bowerTransformsPrintedMortal) {
+    effective.delete('mortal');
+    effective.add('beast');
+  }
+
+  // Conditional type effects are checked only after effects related to their
+  // conditions. Thus Bower's Mortal -> Beast change is visible to Corruptor:
+  // the transformed card becomes a Monster, not an Undead.
   if (unitControlledByCorruptor(g, u)) {
-    if (needle === 'monster' && (unitHasBaseSubtype(u, 'Beast') || (isBowerOfBlissActive(g) && unitHasRawSubtype(u, 'Mortal')))) return true;
-    if (needle === 'undead' && unitHasBaseSubtype(u, 'Mortal')) return true;
-    if (needle === 'demon' && unitHasBaseSubtype(u, 'Angel')) return true;
+    if (effective.has('beast')) effective.add('monster');
+    if (effective.has('mortal')) effective.add('undead');
+    if (effective.has('angel')) effective.add('demon');
   }
   if (needle === 'evil') {
-    const countsAsMonster =
-      unitHasBaseSubtype(u, 'Monster') ||
-      (unitControlledByCorruptor(g, u) &&
-        (unitHasBaseSubtype(u, 'Beast') || (isBowerOfBlissActive(g) && unitHasRawSubtype(u, 'Mortal'))));
-    const countsAsUndead =
-      unitHasBaseSubtype(u, 'Undead') ||
-      (unitControlledByCorruptor(g, u) && unitHasBaseSubtype(u, 'Mortal'));
-    const countsAsDemon =
-      unitHasBaseSubtype(u, 'Demon') ||
-      (unitControlledByCorruptor(g, u) && unitHasBaseSubtype(u, 'Angel'));
-    if (countsAsMonster || countsAsUndead || countsAsDemon) return true;
+    return effective.has('evil') || effective.has('monster') || effective.has('undead') || effective.has('demon');
   }
-  if (needle === 'beast' && isBowerOfBlissActive(g) && unitHasRawSubtype(u, 'Mortal')) return true
-  return false
+  return effective.has(needle)
 }
 
 function isDoomOfDilmun(u: Unit): boolean {
@@ -87387,6 +89884,9 @@ function resolveBlinkClick(g: Game, x: number, y: number) {
   if (r === 'underwater'  && !(site &&  isSiteWater(g, site, x, y))) { g.log.unshift('Blink: choose a water site underwater.'); return; }
   if (r === 'void'        &&  site)                         { g.log.unshift('Blink: void destination must be in the void.'); return; }
 
+  if (unit.kind !== 'Avatar') {
+    releaseSingleSwallowedUnit(g, unit as Token, 'teleports out of Brobdingnag Bullfrog');
+  }
   const prev = cellOf(g, from.x, from.y);
   prev.units = prev.units.filter(u => u.id !== unit.id);
   (unit as any).x = x; (unit as any).y = y;

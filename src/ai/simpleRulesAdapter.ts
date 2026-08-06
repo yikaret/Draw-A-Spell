@@ -71,20 +71,17 @@ function neighbors(state: GameState, loc: Location): Location[] {
   return n.filter(p => p.x >= 0 && p.y >= 0 && p.x < state.grid.width && p.y < state.grid.height);
 }
 
-function isTileEmpty(state: GameState, loc: Location): boolean {
-  for (const p of Object.values(state.players)) {
-    if (p.avatar && locEq(p.avatar.location, loc)) return false;
-    if (p.units.some(u => locEq(u.location, loc))) return false;
-    if (p.sites.some(s => locEq(s.location, loc) && s.controller)) return false; // occupied site
-  }
-  return true;
-}
-
 function locationHasSite(state: GameState, loc: Location): boolean {
   for (const p of Object.values(state.players)) {
     if (p.sites.some(s => locEq(s.location, loc) && s.controller)) return true;
   }
   return false;
+}
+
+function locationHasAnySite(state: GameState, loc: Location): boolean {
+  return Object.values(state.players).some(player =>
+    player.sites.some(site => site.location.x === loc.x && site.location.y === loc.y),
+  );
 }
 
 function isUnitSlotFree(state: GameState, loc: Location): boolean {
@@ -159,8 +156,8 @@ function legalSitePlays(state: GameState, me: PlayerID): Action[] {
   const meView = state.players[me];
   const avatar = meView.avatar;
   if (!avatar || avatar.tapped) return [];
-  const siteCardId = meView.hand.atlas[0]; // super basic: if we have any site, consider the first
-  if (!siteCardId) return [];
+  const siteCardIds = meView.hand.atlas;
+  if (siteCardIds.length === 0) return [];
 
   const candidates: Location[] = [];
   const mustPlayOpeningSite = state.turnFlags?.[me]?.mustPlayOpeningSite === true;
@@ -172,19 +169,23 @@ function legalSitePlays(state: GameState, me: PlayerID): Action[] {
   }
 
   if (!mustPlayOpeningSite) {
-    for (const loc of neighbors(state, avatar.location)) {
-      if (isTileEmpty(state, loc)) {
-        candidates.push(loc);
+    const anchors = [avatar.location, ...meView.sites.map(site => site.location)];
+    for (const anchor of anchors) {
+      for (const loc of neighbors(state, anchor)) {
+        if (!locationHasAnySite(state, loc)) candidates.push(loc);
       }
     }
   }
 
-  return candidates.map(loc => ({
-    type: 'AvatarPlayOrDrawSite' as const,
-    choice: 'play' as const,
-    siteCardId,
-    location: loc,
-  }));
+  const uniqueCandidates = candidates.filter((candidate, index) =>
+    candidates.findIndex(loc => locEq(loc, candidate)) === index,
+  );
+  return siteCardIds.flatMap(siteCardId => uniqueCandidates.map(loc => ({
+      type: 'AvatarPlayOrDrawSite' as const,
+      choice: 'play' as const,
+      siteCardId,
+      location: loc,
+    })));
 }
 
 function legalCastMinions(state: GameState, me: PlayerID): Action[] {
@@ -560,6 +561,7 @@ export function createSimpleRulesAdapter(): RulesAdapter {
           canTapForAbilities: false,
           power: inferredPower,
           keywords,
+          summonedThisTurn: true,
         };
         p.units.push(newUnit);
       }

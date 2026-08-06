@@ -121,6 +121,7 @@ export type MpMessage =
   | { t: 'room:spectating'; room: string; seat: 'spectator'; peers?: number }
   | { t: 'peer:joined' }
   | { t: 'peer:left' }
+  | { t: 'match:left'; reason: 'newGame' }
   | { t: 'spectator:joined'; room: string; spectators: number }
   | { t: 'spectator:left'; room: string; spectators: number }
   | { t: 'chat:join'; room: string }

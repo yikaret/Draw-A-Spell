@@ -1,4 +1,4 @@
-import type { MpMessage } from './mpTypes'
+import type { MpMessage, MpPlayerSetupWire, MpRole } from './mpTypes'
 
 export type MpClient = {
   ws: WebSocket
@@ -22,6 +22,16 @@ export function safeJsonParse(data: unknown): any | null {
   }
 }
 
+export function setupForPeer(setup: MpPlayerSetupWire, role: Exclude<MpRole, 'spectator'>): MpPlayerSetupWire {
+  if (role === 'join') return setup
+
+  // The host builds both decks. The guest only needs the host's lobby details.
+  const { avatarName, dragonlordSetAsideName, supportsRematch, handle, userId } = setup
+  return { avatarName, dragonlordSetAsideName, supportsRematch, handle, userId, atlasNames: [], spellNames: [] }
+}
+
+// MANUAL GUIDE: The browser's connection wrapper sends and receives JSON.
+// Room setup, message handling, and game decisions belong to the callers.
 export function connectMp(
   url: string,
   handlers: {

@@ -1,9 +1,14 @@
 // src/abilities/avatars.ts
-// Registry + types for Avatar abilities. Keep this file tiny; the logic lives in impl.generated.ts.
+// MANUAL GUIDE: Look up an Avatar's ability hooks by card name here. The
+// implementations are in impl.generated.ts; App.tsx decides when to call
+// each hook and provides the helpers that act on the live game.
 
 export type AbilityCtx = {
   state: any;                 // your real Game object
   pid: any;                   // PlayerId
+  // Pass the complete list of units the Magic actually chooses, not all units
+  // it subsequently affects. The host ties this notification to this cast.
+  chooseUnits?: (units: readonly ({id:string}|string)[], liveState?: any) => void;
   // Optional adapters to your engine (hook these to your own functions):
   drawSpell?: (pid: any, n?: number) => void;
   randomUnitAtLocation?: (siteId: any, exceptUnitId?: any) => any | null;
@@ -20,12 +25,14 @@ export type AvatarAbility = {
   onTurnStart?: (ctx: AbilityCtx) => void;
   onAttackKill?: (ctx: AbilityCtx, killer: any, victim: any) => void;
   onCardCast?: (ctx: AbilityCtx, card: any) => void;
+  beforeCardResolve?: (ctx: AbilityCtx, card: any) => Promise<(() => void) | undefined>;
   onCosting?: (ctx: AbilityCtx, card: any, baseCost?: number) => number;
   powerBonus?: (ctx: AbilityCtx) => number;
 
   // taps / once-per-turn:
   tapPrimary?: (ctx: AbilityCtx) => void;   // “Tap → Play or draw a site.” (most Avatars)
   tapSecondary?: (ctx: AbilityCtx) => void; // Avatar-specific second tap (if any)
+  activate?: (ctx: AbilityCtx) => boolean | Promise<boolean>; // Other activated ability costs
   oncePerTurn?: (ctx: AbilityCtx) => void;  // Air move, Dragonlord ability copy, etc.
 };
 

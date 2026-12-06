@@ -13,8 +13,20 @@ const optimizedCardSource = configuredCardSource
   ? path.resolve(rootDir, configuredCardSource)
   : '';
 
-const headers = `/assets/*
+const headers = `/assets/Images/*
   Cache-Control: public, max-age=31536000, immutable
+
+/assets/optimized/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/assets/image-pack-manifest.json
+  Cache-Control: no-cache, max-age=0, must-revalidate
+
+/assets/preview-card-art.manifest.json
+  Cache-Control: no-cache, max-age=0, must-revalidate
+
+/assets/optimized-artwork.manifest.json
+  Cache-Control: no-cache, max-age=0, must-revalidate
 `;
 
 async function removeNamedFiles(dir, fileName) {

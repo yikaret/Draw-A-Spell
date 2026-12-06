@@ -8,6 +8,7 @@ const distAssetsDir = path.join(distDir, 'assets');
 const imageDirs = [
   path.join(distAssetsDir, 'Images'),
   path.join(distAssetsDir, 'images'),
+  path.join(distAssetsDir, 'optimized'),
 ];
 
 async function pathExists(targetPath) {

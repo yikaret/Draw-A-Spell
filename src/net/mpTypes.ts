@@ -1,4 +1,5 @@
 export type MpRole = 'host' | 'join' | 'spectator'
+export type MpRoomVisibility = 'public' | 'invite-only'
 
 // Identifies which entity's menu was opened so the host can rebuild the same action list.
 export type MpMenuRef =
@@ -45,6 +46,7 @@ export type MpGmAction =
 export type MpIntent =
   | { type: 'menuAction'; menu: MpMenuRef; index: number }
   | { type: 'endTurn' }
+  | { type: 'cloudCity' | 'templeOfMoloch'; x: number; y: number }
   | { type: 'avatar:emote'; text: string }
   | { type: 'notepad:add'; text: string }
   | { type: 'appeal:toggle'; enabled: boolean }
@@ -69,6 +71,7 @@ export type MpIntent =
     }
   | { type: 'handCardClick'; cardId: string }
   | { type: 'drawChoice'; deck: 'atlas' | 'spells' }
+  | { type: 'spellbook:lookTop'; turnNumber: number }
   | { type: 'scry:place'; cardId: string; dest: 'top' | 'bottom' }
 
 export type MpSession = {
@@ -79,18 +82,32 @@ export type MpSession = {
   peerPid: 1 | 2
   status: 'idle' | 'connecting' | 'lobby' | 'inGame' | 'error'
   peerConnected: boolean
+  visibility?: MpRoomVisibility
+  allowSpectators?: boolean
   error?: string
 }
 
 // Lightweight setup wire: avoid sending the entire card library.
 export type MpPlayerSetupWire = {
   avatarName: string
+  // Public rules reference for Dragonlord, separate from the actual deck.
+  dragonlordSetAsideName?: string
+  supportsRematch?: true
   handle?: string
   userId?: string
   atlasNames: string[]
   spellNames: string[]
   // Magician uses a 3rd "collection" pile.
   collectionNames?: string[]
+  // Optional per-slot verified Alpha printing, never client-provided stats.
+  collectionPrintingSlugs?: Array<string | null>
+}
+
+export type PrivateSpellbookCard = {
+  name: string
+  image?: string
+  turnPid: 1 | 2
+  turnNumber: number
 }
 
 export type RemoteModalWire = {
@@ -100,6 +117,8 @@ export type RemoteModalWire = {
   kind: 'single' | 'multi' | 'confirm' | 'alert' | 'prompt'
   title: string
   message?: string
+  /** Sent only in the controller's player-to-player modal request, never in game state. */
+  privateSpellbookCard?: PrivateSpellbookCard
   options?: Array<{ label: string; description?: string; disabled?: boolean }>
   allowCancel?: boolean
   cancelLabel?: string
@@ -112,15 +131,20 @@ export type RemoteModalWire = {
   initialSelected?: number[]
 }
 
+// MANUAL GUIDE: This is the browser's online message format. The joining
+// player sends intents; the host resolves them and sends game snapshots.
+// Keep the message names and fields aligned with App.tsx and worker/ws.
 export type MpMessage =
-  | { t: 'room:create'; room?: string }
-  | { t: 'room:created'; room: string; seat: 'host' }
-  | { t: 'room:join'; room: string }
-  | { t: 'room:joined'; room: string; seat: 'join'; peers?: number }
-  | { t: 'room:spectate'; room: string }
+  | { t: 'room:create'; room?: string; visibility?: MpRoomVisibility; allowSpectators?: boolean; resumeKey?: string }
+  | { t: 'room:created'; room: string; seat: 'host'; peers?: number; visibility?: MpRoomVisibility; allowSpectators?: boolean; resumeKey?: string }
+  | { t: 'room:join'; room: string; publicOnly?: boolean; resumeKey?: string }
+  | { t: 'room:joined'; room: string; seat: 'join'; peers?: number; visibility?: MpRoomVisibility; allowSpectators?: boolean; resumeKey?: string }
+  | { t: 'room:spectate'; room: string; publicOnly?: boolean }
   | { t: 'room:spectating'; room: string; seat: 'spectator'; peers?: number }
   | { t: 'peer:joined' }
   | { t: 'peer:left' }
+  | { t: 'match:left'; reason: 'newGame' }
+  | { t: 'match:rematch'; matchId: string; action: 'offer' | 'withdraw' }
   | { t: 'spectator:joined'; room: string; spectators: number }
   | { t: 'spectator:left'; room: string; spectators: number }
   | { t: 'chat:join'; room: string }
@@ -137,4 +161,4 @@ export type MpMessage =
   | { t: 'modal:res'; id: string; value: unknown }
   | { t: 'ping' }
   | { t: 'pong' }
-  | { t: 'err'; e: string }
+  | { t: 'err'; e: string; message?: string }

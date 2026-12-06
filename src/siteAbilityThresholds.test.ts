@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   beginTurnForTest,
+  availableMana,
   forcePlaceSite,
   printedSiteAbilityThreshold,
   siteAbilitiesSuppressedAt,
@@ -90,12 +91,14 @@ describe('printed site ability thresholds', () => {
 
     expect(game.mana[1]).toBe(1);
     expect(siteAbilitiesSuppressedAt(game, 1, 1, city)).toBe(false);
+    expect(availableMana(game, 1)).toBe(3);
 
     game.mana[1] = 0;
     beginTurnForTest(game);
 
     expect(game.mana[1]).toBe(3);
-    expect(game.log).toContain('Shrine of the Dragonlord grants (1) mana to P1.');
+    game.artifacts = game.artifacts.filter(artifact => artifact.id !== shrine.id);
+    expect(availableMana(game, 1)).toBe(1);
   });
 
   it('does not resolve a threshold-gated Genesis ability until its affinity is met', () => {
@@ -120,6 +123,7 @@ describe('printed site ability thresholds', () => {
       1,
       siteCard('merlin-ready', "Merlin's Tower", ['Air'], "(A)(A)(A) – Genesis → This turn, gains Spellcaster and its next magic costs (3) less."),
     );
-    expect((sufficient as any)._spellDiscount?.[1]).toBe(3);
+    expect((sufficient.board[1][1].site as any)._merlinTurn).toBe(sufficient.turnNumber);
+    expect((sufficient as any)._spellDiscount?.[1]??0).toBe(0); // This is the site's discount, not the player's.
   });
 });

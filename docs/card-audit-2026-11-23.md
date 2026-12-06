@@ -1,0 +1,73 @@
+# DrawASpell card audit · November 23, 2026
+
+**Leyline Henge counted diagonals.** A normal Site play drew one spell with only a diagonal Henge present and two spells with one shared-edge Henge and one diagonal Henge. The expected counts were zero and one. An isolated Henge drew zero before the change. The fix checks shared edges, excludes the source square and rubble, and recognizes edges joined by Magellan Globe. The draw log reports how many spells were actually drawn, including when Garden of Eden restricts the draw. [Card](https://sorcerytcg.com/cards/leyline_henge) · [Adjacent](https://sorcerytcg.com/codex/1d3363e4-3b12-46fb-99d9-f4319967f484) · [Regression cases](../src/leylineHenge.test.ts)
+
+## Coverage
+
+The full [per-card index](card-audit-2026-11-23-index.json) covers 1,178 runtime entries. The regenerated [engine and artwork inventory](../public/cards.functionality.audit.json) includes source and test references for every entry.
+
+| Check | Result |
+| --- | --- |
+| Catalog conversion | 1,178 converted and zero rejected. 226 Sites, 533 minions, 213 Magic cards, 129 artifacts, 41 auras, and 36 Avatars. |
+| Magic routing | 212 registered Magic resolvers and one dedicated reaction path for Dodge Roll. |
+| Artwork files | All 1,178 cards have a declared artwork reference and a local file. CDN delivery is outside this inventory. |
+| Test references | 371 card names appear in at least one test file. 807 have no literal mention. Shared rules can affect cards either way. |
+| Behavior verification | This pass exercised the cases documented below. The inventory gives source links and test mentions for the remaining review. An empty finding list leaves that card’s individual behavior review open. |
+
+The comparison used the publisher’s November 23 API snapshot and the application’s actual `normalizePoolRows`, `buildPlayablePoolRows`, and `mapRowToCard` path. The API lists 1,169 identities. There are 1,168 name matches, ten local token aliases or variants, and one publisher-only Foot Soldier name represented by local variants. Of the matches, 1,013 agree on the compared fields and 155 have at least one raw difference. After excluding non-comparable animated or transformed power fields and accounting for Evil derived by the shared subtype resolver, **25 cards retain a field difference to review**. Formatting, damage diagrams transcribed from the card face, and differences between publisher sources are among those 25. [Publisher catalog and field definitions](https://api.sorcerytcg.com/)
+
+The comparison checks card type, reported costs and relevant power, defense or life, playable threshold or Site affinity, parsed subtypes, and normalized rules wording. It compares Spell or Site rarity where available. It leaves individual printings, backs, legality, effective element identity, art fidelity and delivery, and card behavior to separate checks. The index retains raw and filtered field differences so both views can be inspected.
+
+The index marks 19 cards with reproduced gameplay defects, five with confirmed printed-data discrepancies, and 14 with source findings. Some cards appear in more than one group. The index and the tables below record the initial observations. The follow-up records the fixes applied after that snapshot.
+
+## Fixes applied after the audit
+
+- **Combat.** A defender’s controller can keep the original unit in the fight or withdraw it. A defended Site leaves the fight automatically. Strike allocation offers only current participants. Selected interceptors share the same fight, and a participant assigned zero damage still counts as struck. Karkemish Chimera can declare up to three original targets, and each defender chooses one to protect. [Defend](https://sorcerytcg.com/codex/7bc7a52c-25dc-4c80-8608-89667ef5eed7) · [Intercept](https://sorcerytcg.com/codex/eb6018eb-554d-44af-9627-7c636cef7583) · [Combat cases](../src/basicCombatParticipation.test.ts)
+- **Infusion Factory.** The animated artifact can use its own bearer abilities. Meat Hook taps the Automaton, Wiccan Tools sacrifices itself and draws a spell, and Payload Trebuchet taps itself and a second ally at its location before it is discarded. [Publisher catalog](https://api.sorcerytcg.com/api/cards) · [Payload Trebuchet](https://sorcerytcg.com/cards/payload_trebuchet) · [Bearer cases](../src/infusionFactoryBearer.test.ts)
+- **Targeting and draws.** The five affected Magic cards use their printed adjacency limits. The audited unqualified draws offer Atlas or Spellbook. Flanking Maneuver can teleport selected allies across regions. Pact with the Devil pays life and resolves the sacrifice at the proper stages. Peasant Revolt destroys eligible cards through their regular destruction rules. Siege Ballista and Payload Trebuchet use step distance. [Flanking Maneuver](https://sorcerytcg.com/cards/flanking_maneuver) · [Magic and launcher cases](../src/auditMagicRepairs.test.ts)
+- **Sites and minions.** Corrected the reported range, region, trigger, Ward, and Silence discrepancies. Leyline Henge now recognizes shared edges across a Magellan Globe seam. Archangel Gabriel grants the spell to another allied minion in its private zone. Croaking Swamp and Four Fat Frogs use the shared 0-power Frog token. Winter Nymph follows the current publisher wording, which includes its own summon. [Winter Nymph](https://sorcerytcg.com/cards/winter_nymph) · [Site and minion cases](../src/cardAuditFollowup.test.ts) · [Leyline Henge cases](../src/leylineHenge.test.ts)
+- **Catalog.** The runtime conversion and deck loading apply the verified threshold, Site affinity, and Avatar power values shown below.
+
+## Confirmed gameplay findings
+
+| Card | Expected and observed in the engine | Source |
+| --- | --- | --- |
+| Joust!, Fire Harpoons!, Backstab, Duel, Shatter Strike | All five accepted a diagonal-only relationship through the normal hand cast and target flow. Joust! swapped and damaged the units. Fire Harpoons! pulled the target and drew. Backstab moved and struck. Duel dealt damage both ways. Shatter Strike destroyed the target’s artifact and dealt damage. Each scenario required a shared edge. | [Adjacent](https://sorcerytcg.com/codex/1d3363e4-3b12-46fb-99d9-f4319967f484) · [Magic resolvers](../src/abilities/spells.impl.generated.ts) |
+| Archangel Gabriel | Gabriel alone drew and bound Bless to itself. With another allied minion present, drawing Wild Boars sent it to the cemetery. The choice must be another allied minion, and the draw can be any Spellbook card. | [Card](https://sorcerytcg.com/cards/archangel_gabriel) · [Spell](https://sorcerytcg.com/codex/22382253-7c9b-4bca-a483-4d1942bf5e97) · [Genesis](../src/App.tsx#L43388) |
+| Archangel Samael | One Evil minion in play and an Undead Daperyll Vampire in the cemetery caused 1 life loss. Both qualify as Evil, so the loss should be 2. The cemetery count reads raw subtype labels. | [Card](https://sorcerytcg.com/cards/archangel_samael) · [Genesis](../src/App.tsx#L43085) |
+| Peasant Revolt | The spell left Unique Great Wall and Crusade in play. It took a Unique minion off the board without placing the card in its owner’s cemetery. The effect should use destruction for all eligible cards in the realm. | [Card](https://sorcerytcg.com/cards/peasant_revolt) · [Resolver](../src/abilities/spells.impl.generated.ts#L5448) |
+| Pact with the Devil | Paying life at 1 left the Avatar at 0 without entering Death’s Door. The same cast drew three spells automatically. A player should choose the Atlas and Spellbook split up front for an unqualified three-card draw. | [Card](https://sorcerytcg.com/cards/pact_with_the_devil) · [Draw](https://sorcerytcg.com/codex/c50821a8-cb00-4270-a252-25e5f9c077c1) · [Death’s Door](https://sorcerytcg.com/codex/8dd871eb-65ec-4f9a-be06-4e81e417d1a2) · [Resolver](../src/abilities/spells.impl.generated.ts#L4811) |
+| Cursed Land | Two nearby copies charged 2 life for a Steppe, where both triggers should total 4. An existing copy charged zero when a second Cursed Land was played. Smokestacks of Gnaak still triggered the loss even though its passive applies first and should stop it. Playing Postern Gate also charged the placer instead of the new Site’s controller. | [Card and FAQ](https://sorcerytcg.com/cards/cursed_land) · [Site play trigger](../src/App.tsx#L48028) |
+| Vast Desert, Bog | When played over rubble with the newly played Site as the only nearby Site, both reported no target. Vast Desert left the surface minion on that Site undamaged. Bog never offered that Site for the Immobile effect. Nearby includes the source square. | [Nearby](https://sorcerytcg.com/codex/7de60b0a-855c-4bab-95a7-7e6f172ba4a0) · [Vast Desert](../src/App.tsx#L48120) · [Bog](../src/App.tsx#L48902) |
+| Hunter’s Lodge | The Genesis stripped Stealth from a nearby surface enemy and left Stealth on both a far surface enemy and a nearby underground enemy. The card’s effect applies to enemies without a distance or region qualifier. | [Card](https://sorcerytcg.com/cards/hunters_lodge) · [Genesis](../src/App.tsx#L49312) |
+| Accursed Tower, Accursed Desert | Both broke a diagonal underground minion’s Ward from the surface. The Tower also left Ward on a surface minion at its own location. The Desert correctly broke Ward at its own location. Nearby units must share the source region, and the origin is in range. | [Nearby](https://sorcerytcg.com/codex/7de60b0a-855c-4bab-95a7-7e6f172ba4a0) · [Genesis resolvers](../src/App.tsx#L48745) |
+| Holy Ground | A nearby enemy Void Avatar healed from 12 to 15 after the Site was played. Nearby units must share the source region. | [Nearby](https://sorcerytcg.com/codex/7de60b0a-855c-4bab-95a7-7e6f172ba4a0) · [Genesis](../src/App.tsx#L49294) |
+| Winter Nymph | An explicitly silenced Nymph still tapped an entering Apprentice Wizard. The bundled printing also says the trigger applies to another minion, and the engine tapped the Nymph on her own entry. The publisher API omits that word from its version, so verify the intended wording before changing self-entry. | [October Silence rule](https://sorcerytcg.com/news/sorcery-contested-realm-october-2026-rules-update) · [Summon trigger](../src/App.tsx#L40866) |
+| Temple of Moloch | A Warded Apprentice Wizard lost Ward and survived, yet the ability still granted two mana. Sacrificing the minion is the cost. The current prompt also runs at turn start, while the card permits its once-per-turn use during a turn. | [Card](https://sorcerytcg.com/cards/temple_of_moloch) · [Trigger](../src/App.tsx#L34466) |
+| Blacksmith Family | Its printed Fire affinity remained available under explicit Silence and disable. The shared threshold calculation still used the printed provision. | [October Silence rule](https://sorcerytcg.com/news/sorcery-contested-realm-october-2026-rules-update) · [Threshold](../src/App.tsx#L19569) |
+
+## Confirmed catalog data errors
+
+These values differ from both the publisher’s record and the bundled printed face. The runtime column is what the game’s catalog conversion produces. [Publisher card catalog](https://api.sorcerytcg.com/api/cards) · [Local source data](../public/cards.sorcery.pool.json) · [Runtime conversion](../src/App.tsx#L15064)
+
+| Card | Printed | Runtime |
+| --- | --- | --- |
+| Armageddon | 2 threshold in each element | 1 in each element |
+| Winter Nymph | 2 Water threshold | 1 Water |
+| Temple of Moloch | Provides 1 Fire affinity | Provides zero Fire affinity |
+| Battlemage | Base power 3 | Base power 1 |
+| Templar | Base power 2 | Base power 1 |
+
+## Source findings for targeted runtime checks
+
+- **Megalurker** uses the eight-direction Nearby iterator when checking the killer’s adjacent Site. **Cloud City** uses four orthogonal directions for a nearby Void. **Floodplain** uses those four directions and omits the source Site. **Iceberg** excludes its own Site from the submerge and surface restriction. [Adjacent](https://sorcerytcg.com/codex/1d3363e4-3b12-46fb-99d9-f4319967f484) · [Nearby](https://sorcerytcg.com/codex/7de60b0a-855c-4bab-95a7-7e6f172ba4a0) · [Megalurker](../src/App.tsx#L42519) · [Cloud City](../src/App.tsx#L72073) · [Floodplain](../src/App.tsx#L72459) · [Iceberg](../src/App.tsx#L45785)
+- **Siege Ballista** and **Payload Trebuchet** permit targeting areas beyond their printed step limits. The examples from source are a 2-by-2 displacement for a two-step limit and a 3-by-3 displacement for a three-step limit. [Step and Payload Trebuchet ruling](https://sorcerytcg.com/codex/0f53b70d-d13a-4982-8c16-20bb4ab1aa9d) · [Siege Ballista target selection](../src/App.tsx#L55100) · [Payload Trebuchet target selection](../src/App.tsx#L75834)
+- **Magellan Globe** connects opposite edges for adjacency effects. The first Henge patch used a helper that discarded off-board coordinates. The follow-up adds seam handling to Henge, Infusion Factory, and the other range fixes in this audit. [Card and FAQ](https://sorcerytcg.com/cards/magellan_globe)
+- **Four Fat Frogs** and **Croaking Swamp** use a legacy 1-power Frog constructor. The separate Frog summon helper already uses the 0-power token. [Frog Token](../public/sorcery_codex.csv) · [Legacy constructor](../src/App.tsx#L28510) · [Shared Frog summoning](../src/App.tsx#L40353)
+- **Unqualified card draws** need the same Atlas or Spellbook choice check beyond Pact. Initial source leads include Fire Harpoons!, Riptide, Flanking Maneuver, Mad Dash and Geyser. Apply the distinction between drawing a card and drawing a spell in each case. [Draw](https://sorcerytcg.com/codex/c50821a8-cb00-4270-a252-25e5f9c077c1) · [Magic resolvers](../src/abilities/spells.impl.generated.ts)
+
+## Behavior review remaining
+
+A source-backed resolver should be tested at its regular entry point with a legal case and a near miss. The catalog has 101 cards that use “adjacent” and 183 that use “nearby.” These counts overlap. For geometry, pair edge-sharing and diagonal positions, the source square when relevant, and a different region. Add the edge seam where Magellan Globe changes the result. For Genesis and Deathrite, check trigger ownership, competing passives, duplicate sources, and declining optional effects. For draw, targeting, damage and destruction, assert final card zones, costs and replacement effects. Local and online play share several rules paths, and prompts and state sync still warrant separate verification. The per-card index records the confirmed findings and identifies the remaining evidence for each card.
+
+The follow-up passed 1,219 tests and TypeScript checks. The production web bundle built locally, and the regenerated catalog inventory passed its reproducibility check. The inventory now links 411 cards to literal mentions in test files.

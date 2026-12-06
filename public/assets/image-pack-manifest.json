@@ -1,10 +1,490 @@
 {
-  "version": "ad156b1e73d6008e614ec273917d30d5e2173279",
-  "generatedAt": "2026-08-01T19:03:19.122Z",
+  "version": "7a33ed92d94b636cb54d83980785c2b654f4e0e1",
+  "generatedAt": "2026-11-20T17:12:17.311Z",
   "root": "/assets/Images",
-  "fileCount": 3087,
-  "totalBytes": 3306370530,
+  "fileCount": 3236,
+  "totalBytes": 3523156909,
   "files": [
+    {
+      "path": "/assets/Images/008-a_yeti_so_shy-pd-s.png",
+      "size": 1639354
+    },
+    {
+      "path": "/assets/Images/008-active_volcano-pd-s.png",
+      "size": 2042907
+    },
+    {
+      "path": "/assets/Images/008-amazon_warriors-pd-s.png",
+      "size": 1692158
+    },
+    {
+      "path": "/assets/Images/008-ancient_thaw-pd-s.png",
+      "size": 2094491
+    },
+    {
+      "path": "/assets/Images/008-arc_lightning-pd-s.png",
+      "size": 1589267
+    },
+    {
+      "path": "/assets/Images/008-arctic_fox-pd-s.png",
+      "size": 1542604
+    },
+    {
+      "path": "/assets/Images/008-aria_wraith-pd-s.png",
+      "size": 1588070
+    },
+    {
+      "path": "/assets/Images/008-ash_of_effort-pd-s.png",
+      "size": 1566036
+    },
+    {
+      "path": "/assets/Images/008-avalanche-pd-s.png",
+      "size": 2174234
+    },
+    {
+      "path": "/assets/Images/008-bearserker-pd-s.png",
+      "size": 1315343
+    },
+    {
+      "path": "/assets/Images/008-blaze-pd-s.png",
+      "size": 1639364
+    },
+    {
+      "path": "/assets/Images/008-blizzard-pd-s.png",
+      "size": 1689535
+    },
+    {
+      "path": "/assets/Images/008-boil-pd-s.png",
+      "size": 1435478
+    },
+    {
+      "path": "/assets/Images/008-bouldermaw-pd-s.png",
+      "size": 2105224
+    },
+    {
+      "path": "/assets/Images/008-bury-pd-s.png",
+      "size": 1291368
+    },
+    {
+      "path": "/assets/Images/008-call_of_the_sea-pd-s.png",
+      "size": 1679795
+    },
+    {
+      "path": "/assets/Images/008-chart-pd-s.png",
+      "size": 1714108
+    },
+    {
+      "path": "/assets/Images/008-combusting_busts-pd-s.png",
+      "size": 2230673
+    },
+    {
+      "path": "/assets/Images/008-coy_nixie-pd-s.png",
+      "size": 1547639
+    },
+    {
+      "path": "/assets/Images/008-deep_sea-pd-s.png",
+      "size": 1886559
+    },
+    {
+      "path": "/assets/Images/008-deep_snow-pd-s.png",
+      "size": 2419388
+    },
+    {
+      "path": "/assets/Images/008-disenchant-pd-s.png",
+      "size": 1697646
+    },
+    {
+      "path": "/assets/Images/008-dispel-pd-s.png",
+      "size": 1745866
+    },
+    {
+      "path": "/assets/Images/008-displace-pd-s.png",
+      "size": 1630623
+    },
+    {
+      "path": "/assets/Images/008-drown-pd-s.png",
+      "size": 1204729
+    },
+    {
+      "path": "/assets/Images/008-dust_devil-pd-s.png",
+      "size": 1749872
+    },
+    {
+      "path": "/assets/Images/008-earthquake-pd-s.png",
+      "size": 1455195
+    },
+    {
+      "path": "/assets/Images/008-emberleaf_dryad-pd-s.png",
+      "size": 1534381
+    },
+    {
+      "path": "/assets/Images/008-failed_mutation-pd-s.png",
+      "size": 1401000
+    },
+    {
+      "path": "/assets/Images/008-fertile_earth-pd-s.png",
+      "size": 2036474
+    },
+    {
+      "path": "/assets/Images/008-fey_changeling-pd-s.png",
+      "size": 1247845
+    },
+    {
+      "path": "/assets/Images/008-fireball-pd-s.png",
+      "size": 1634928
+    },
+    {
+      "path": "/assets/Images/008-flame_wave-pd-s.png",
+      "size": 1454404
+    },
+    {
+      "path": "/assets/Images/008-flametongue_newt-pd-s.png",
+      "size": 1742111
+    },
+    {
+      "path": "/assets/Images/008-flat_realm_society-pd-s.png",
+      "size": 1808404
+    },
+    {
+      "path": "/assets/Images/008-flayer-pd-s.png",
+      "size": 1740294
+    },
+    {
+      "path": "/assets/Images/008-frost_breath-pd-s.png",
+      "size": 1576345
+    },
+    {
+      "path": "/assets/Images/008-frost_elemental-pd-s.png",
+      "size": 1533593
+    },
+    {
+      "path": "/assets/Images/008-frost_mage-pd-s.png",
+      "size": 1681068
+    },
+    {
+      "path": "/assets/Images/008-frostbolt-pd-s.png",
+      "size": 1663999
+    },
+    {
+      "path": "/assets/Images/008-frozen_horror-pd-s.png",
+      "size": 1590403
+    },
+    {
+      "path": "/assets/Images/008-full_tilt_goliaths-pd-s.png",
+      "size": 1607064
+    },
+    {
+      "path": "/assets/Images/008-gift_of_the_serpent-pd-s.png",
+      "size": 1634053
+    },
+    {
+      "path": "/assets/Images/008-gnarled_laborers-pd-s.png",
+      "size": 1687910
+    },
+    {
+      "path": "/assets/Images/008-ground_slam-pd-s.png",
+      "size": 1424127
+    },
+    {
+      "path": "/assets/Images/008-hailstriker-pd-s.png",
+      "size": 1587453
+    },
+    {
+      "path": "/assets/Images/008-hamlets_ablaze-pd-s.png",
+      "size": 1875222
+    },
+    {
+      "path": "/assets/Images/008-heat_ray-pd-s.png",
+      "size": 1541926
+    },
+    {
+      "path": "/assets/Images/008-hellhounds-pd-s.png",
+      "size": 1606987
+    },
+    {
+      "path": "/assets/Images/008-hibernal_legion-pd-s.png",
+      "size": 1566571
+    },
+    {
+      "path": "/assets/Images/008-highgate_guide-pd-s.png",
+      "size": 1489970
+    },
+    {
+      "path": "/assets/Images/008-highland_clansmen-pd-s.png",
+      "size": 1493744
+    },
+    {
+      "path": "/assets/Images/008-humming_hummocks-pd-s.png",
+      "size": 2418881
+    },
+    {
+      "path": "/assets/Images/008-ice_shards-pd-s.png",
+      "size": 1478468
+    },
+    {
+      "path": "/assets/Images/008-icicle_dome-pd-s.png",
+      "size": 2423220
+    },
+    {
+      "path": "/assets/Images/008-iron_man_talus-pd-s.png",
+      "size": 1771704
+    },
+    {
+      "path": "/assets/Images/008-jormungand-pd-s.png",
+      "size": 1422093
+    },
+    {
+      "path": "/assets/Images/008-jussi_puffins-pd-s.png",
+      "size": 1863961
+    },
+    {
+      "path": "/assets/Images/008-king_krakalak-pd-s.png",
+      "size": 1864876
+    },
+    {
+      "path": "/assets/Images/008-landmass-pd-s.png",
+      "size": 1519767
+    },
+    {
+      "path": "/assets/Images/008-landslide-pd-s.png",
+      "size": 2330203
+    },
+    {
+      "path": "/assets/Images/008-lava_elemental-pd-s.png",
+      "size": 1363215
+    },
+    {
+      "path": "/assets/Images/008-lava_flow-pd-s.png",
+      "size": 1600946
+    },
+    {
+      "path": "/assets/Images/008-lavamancer-pd-s.png",
+      "size": 1434280
+    },
+    {
+      "path": "/assets/Images/008-lighthouse-pd-s.png",
+      "size": 2206569
+    },
+    {
+      "path": "/assets/Images/008-lightning_bolt-pd-s.png",
+      "size": 1293895
+    },
+    {
+      "path": "/assets/Images/008-lone_wolf-pd-s.png",
+      "size": 1522184
+    },
+    {
+      "path": "/assets/Images/008-man_made_ice_age-pd-s.png",
+      "size": 1911971
+    },
+    {
+      "path": "/assets/Images/008-molten_maar-pd-s.png",
+      "size": 2110735
+    },
+    {
+      "path": "/assets/Images/008-mountain_pass-pd-s.png",
+      "size": 2159018
+    },
+    {
+      "path": "/assets/Images/008-mountain_peaks-pd-s.png",
+      "size": 2263000
+    },
+    {
+      "path": "/assets/Images/008-myrmidons-pd-s.png",
+      "size": 1588456
+    },
+    {
+      "path": "/assets/Images/008-namira_cheetah-pd-s.png",
+      "size": 1690969
+    },
+    {
+      "path": "/assets/Images/008-nanurluk-pd-s.png",
+      "size": 1551172
+    },
+    {
+      "path": "/assets/Images/008-none_survive_the_sun-pd-s.png",
+      "size": 1996940
+    },
+    {
+      "path": "/assets/Images/008-pass_plug_serpent-pd-s.png",
+      "size": 1536406
+    },
+    {
+      "path": "/assets/Images/008-permafrost-pd-s.png",
+      "size": 2238724
+    },
+    {
+      "path": "/assets/Images/008-plumed_pegasus-pd-s.png",
+      "size": 1743887
+    },
+    {
+      "path": "/assets/Images/008-polar_bears-pd-s.png",
+      "size": 1437148
+    },
+    {
+      "path": "/assets/Images/008-polar_shift-pd-s.png",
+      "size": 1681402
+    },
+    {
+      "path": "/assets/Images/008-reed_cord_measurer-pd-s.png",
+      "size": 1621618
+    },
+    {
+      "path": "/assets/Images/008-research-pd-s.png",
+      "size": 1584229
+    },
+    {
+      "path": "/assets/Images/008-rite_of_eruption-pd-s.png",
+      "size": 1442311
+    },
+    {
+      "path": "/assets/Images/008-river_rapids-pd-s.png",
+      "size": 2361359
+    },
+    {
+      "path": "/assets/Images/008-rolling_boulder-pd-s.png",
+      "size": 1761953
+    },
+    {
+      "path": "/assets/Images/008-rubble-pd-s.png",
+      "size": 1987962
+    },
+    {
+      "path": "/assets/Images/008-runeling-pd-s.png",
+      "size": 1664730
+    },
+    {
+      "path": "/assets/Images/008-scoria-pd-s.png",
+      "size": 2115208
+    },
+    {
+      "path": "/assets/Images/008-shatter-pd-s.png",
+      "size": 1871056
+    },
+    {
+      "path": "/assets/Images/008-sinkhole-pd-s.png",
+      "size": 2244514
+    },
+    {
+      "path": "/assets/Images/008-sinterfee-pd-s.png",
+      "size": 1826512
+    },
+    {
+      "path": "/assets/Images/008-sissi_marksmen-pd-s.png",
+      "size": 1460761
+    },
+    {
+      "path": "/assets/Images/008-slag_slug-pd-s.png",
+      "size": 1535481
+    },
+    {
+      "path": "/assets/Images/008-slide-pd-s.png",
+      "size": 1594487
+    },
+    {
+      "path": "/assets/Images/008-slumbering_giantess-pd-s.png",
+      "size": 1722692
+    },
+    {
+      "path": "/assets/Images/008-smoldering_hollow-pd-s.png",
+      "size": 2208083
+    },
+    {
+      "path": "/assets/Images/008-snapjaw_raptor-pd-s.png",
+      "size": 1487432
+    },
+    {
+      "path": "/assets/Images/008-snowball-pd-s.png",
+      "size": 1638561
+    },
+    {
+      "path": "/assets/Images/008-southpaw_dyrodor-pd-s.png",
+      "size": 1708215
+    },
+    {
+      "path": "/assets/Images/008-spike_trap-pd-s.png",
+      "size": 2260828
+    },
+    {
+      "path": "/assets/Images/008-springstem_meadow-pd-s.png",
+      "size": 2096525
+    },
+    {
+      "path": "/assets/Images/008-steppe-pd-s.png",
+      "size": 2367801
+    },
+    {
+      "path": "/assets/Images/008-stiff_pitch_witch-pd-s.png",
+      "size": 1513242
+    },
+    {
+      "path": "/assets/Images/008-stomping_mammoth-pd-s.png",
+      "size": 1749550
+    },
+    {
+      "path": "/assets/Images/008-sulfur_vents-pd-s.png",
+      "size": 2252385
+    },
+    {
+      "path": "/assets/Images/008-sunspear_tribe-pd-s.png",
+      "size": 1497499
+    },
+    {
+      "path": "/assets/Images/008-supervolcano-pd-s.png",
+      "size": 2145610
+    },
+    {
+      "path": "/assets/Images/008-swealand_longship-pd-s.png",
+      "size": 1643785
+    },
+    {
+      "path": "/assets/Images/008-terraform-pd-s.png",
+      "size": 1647330
+    },
+    {
+      "path": "/assets/Images/008-the_white_death-pd-s.png",
+      "size": 1583405
+    },
+    {
+      "path": "/assets/Images/008-thin_ice-pd-s.png",
+      "size": 2097973
+    },
+    {
+      "path": "/assets/Images/008-toolbox-pd-s.png",
+      "size": 1630726
+    },
+    {
+      "path": "/assets/Images/008-trappers_rest-pd-s.png",
+      "size": 2244190
+    },
+    {
+      "path": "/assets/Images/008-tufted_turtles-pd-s.png",
+      "size": 1691971
+    },
+    {
+      "path": "/assets/Images/008-tundra-pd-s.png",
+      "size": 2114771
+    },
+    {
+      "path": "/assets/Images/008-tusslin_trolls-pd-s.png",
+      "size": 1844516
+    },
+    {
+      "path": "/assets/Images/008-volcanic_eruption-pd-s.png",
+      "size": 2283940
+    },
+    {
+      "path": "/assets/Images/008-when_the_peaks_fell-pd-s.png",
+      "size": 1914657
+    },
+    {
+      "path": "/assets/Images/008-winter_river-pd-s.png",
+      "size": 2211138
+    },
+    {
+      "path": "/assets/Images/008-wuthering_heights-pd-s.png",
+      "size": 2057127
+    },
     {
       "path": "/assets/Images/999-court_of_equity-d-s.webp",
       "size": 162586
@@ -9774,6 +10254,10 @@
       "size": 1676490
     },
     {
+      "path": "/assets/Images/got-frog-bt-s.png",
+      "size": 1389808
+    },
+    {
       "path": "/assets/Images/got-frozen_horror-b-f.png",
       "size": 1588655
     },
@@ -11418,6 +11902,10 @@
       "size": 1562362
     },
     {
+      "path": "/assets/Images/got-skeleton-bt-s.png",
+      "size": 1591168
+    },
+    {
       "path": "/assets/Images/got-slimy_mutants-b-f.png",
       "size": 1688817
     },
@@ -12340,6 +12828,114 @@
     {
       "path": "/assets/Images/pro-witherwing_hero-ai-f.png",
       "size": 1452063
+    },
+    {
+      "path": "/assets/Images/prv-aria_wraith-p-s.jpg",
+      "size": 76359
+    },
+    {
+      "path": "/assets/Images/prv-bouldermaw-p-s.jpg",
+      "size": 54749
+    },
+    {
+      "path": "/assets/Images/prv-combusting_busts-p-s.jpg",
+      "size": 77773
+    },
+    {
+      "path": "/assets/Images/prv-deep_snow-p-s.jpg",
+      "size": 136463
+    },
+    {
+      "path": "/assets/Images/prv-fireball-p-s.jpg",
+      "size": 85057
+    },
+    {
+      "path": "/assets/Images/prv-flat_realm_society-p-s.jpg",
+      "size": 105460
+    },
+    {
+      "path": "/assets/Images/prv-frost_elemental-p-s.jpg",
+      "size": 80349
+    },
+    {
+      "path": "/assets/Images/prv-frost_mage-p-s.jpg",
+      "size": 84734
+    },
+    {
+      "path": "/assets/Images/prv-frostbolt-p-s.jpg",
+      "size": 108329
+    },
+    {
+      "path": "/assets/Images/prv-ground_slam-p-s.jpg",
+      "size": 75710
+    },
+    {
+      "path": "/assets/Images/prv-icicle_dome-p-s.jpg",
+      "size": 78175
+    },
+    {
+      "path": "/assets/Images/prv-lava_elemental-p-s.jpg",
+      "size": 71171
+    },
+    {
+      "path": "/assets/Images/prv-lavamancer-p-s.jpg",
+      "size": 72162
+    },
+    {
+      "path": "/assets/Images/prv-lone_wolf-p-s.jpg",
+      "size": 69893
+    },
+    {
+      "path": "/assets/Images/prv-namira_cheetah-p-s.jpg",
+      "size": 78803
+    },
+    {
+      "path": "/assets/Images/prv-pass_plug_serpent-p-s.jpg",
+      "size": 79675
+    },
+    {
+      "path": "/assets/Images/prv-polar_bears-p-s.jpg",
+      "size": 61565
+    },
+    {
+      "path": "/assets/Images/prv-shatter-p-s.jpg",
+      "size": 122382
+    },
+    {
+      "path": "/assets/Images/prv-smoldering_hollow-p-s.jpg",
+      "size": 67653
+    },
+    {
+      "path": "/assets/Images/prv-snapjaw_raptor-p-s.jpg",
+      "size": 67156
+    },
+    {
+      "path": "/assets/Images/prv-southpaw_dyrodor-p-s.jpg",
+      "size": 88313
+    },
+    {
+      "path": "/assets/Images/prv-spike_trap-p-s.jpg",
+      "size": 88357
+    },
+    {
+      "path": "/assets/Images/prv-springstem_meadow-p-s.jpg",
+      "size": 64159
+    },
+    {
+      "path": "/assets/Images/prv-supervolcano-p-s.jpg",
+      "size": 69179
+    },
+    {
+      "path": "/assets/Images/prv-the_white_death-p-s.jpg",
+      "size": 72806
+    },
+    {
+      "path": "/assets/Images/prv-trappers_rest-p-s.jpg",
+      "size": 59009
+    },
+    {
+      "path": "/assets/Images/prv-volcanic_eruption-p-s.jpg",
+      "size": 71937
     },
     {
       "path": "/assets/Images/skelly_1.png",

@@ -1,0 +1,1317 @@
+{
+  "asOf": "2026-10-29",
+  "set": "Frost Mage vs. Lavamancer",
+  "worldwideReleaseDate": "2026-11-13",
+  "eventReleaseDate": "2026-11-13",
+  "officialDecklistUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer",
+  "officialApiUrl": "https://api.sorcerytcg.com/api/cards",
+  "officialPublicSocialFeed": "https://bsky.app/profile/sorcerytcg.bsky.social",
+  "status": "Prerelease full faces only. Public API does not yet contain this set. Announced-only entries must not become playable.",
+  "cards": [
+    {
+      "definition": {
+        "name": "Bouldermaw", "type": "Site", "rarity": "Elite", "elements": "Earth",
+        "cost": null, "attack": null, "defence": null, "life": null, "subTypes": null,
+        "thresholds": { "earth": 1 },
+        "rulesText": "Trap (6) → Roll a Rolling Boulder in your collection from here.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "prv-bouldermaw-p-s", "imagePath": "/assets/Images/prv-bouldermaw-p-s.jpg"
+      },
+      "sourceUrl": "https://bsky.app/profile/sorcerytcg.bsky.social/post/3myfl67lcd42a",
+      "creatorUrl": "https://www.youtube.com/@teamcovenant",
+      "mirrorPageUrl": "https://www.collectorarthouse.com/sorcery-cards/baldassares-travels",
+      "sourceStatus": "full-face-visually-verified-public-mirror-officially-linked-creator",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_ac85354e86a84cefb741e753b267b730~mv2.png",
+      "sourceImageSize": { "width": 1943, "height": 1391 },
+      "cropRect": { "left": 0, "top": 0, "width": 1943, "height": 1391 },
+      "sourceOrientation": "landscape", "localSourceImage": "/tmp/sorcery-oct29-bouldermaw.png",
+      "galleryPublishedOn": "2026-10-21"
+    },
+    {
+      "definition": {
+        "name": "Sulfur Vents", "type": "Site", "rarity": "Ordinary", "elements": "Fire",
+        "cost": null, "attack": null, "defence": null, "life": null, "subTypes": null,
+        "thresholds": { "fire": 1 },
+        "rulesText": "Trap (1) → Deal 1 damage to each adjacent minion.",
+        "setName": "Frost Mage vs. Lavamancer", "imageSlug": null, "imagePath": null
+      },
+      "sourceUrl": "https://www.collectorarthouse.com/sorcery-cards/baldassares-travels",
+      "sourceStatus": "full-face-visually-verified-public-mirror",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_363c544a86634f29afbf62af914be810~mv2.png",
+      "sourceImageSize": { "width": 1943, "height": 1391 },
+      "cropRect": { "left": 0, "top": 0, "width": 1943, "height": 1391 },
+      "sourceOrientation": "landscape", "localSourceImage": "/tmp/sorcery-oct29-sulfur-vents.png",
+      "artStatus": "Awaiting clean art; verified source has a large UI overlay. Use readable text fallback.",
+      "galleryPublishedOn": "2026-10-19"
+    },
+    {
+      "definition": {
+        "name": "Supervolcano", "type": "Site", "rarity": "Unique", "elements": "Fire",
+        "cost": null, "attack": null, "defence": null, "life": null, "subTypes": null,
+        "thresholds": { "fire": 1 },
+        "rulesText": "(F)(F)(F) — Trap (7) → All minions on the surface take 20 damage.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "prv-supervolcano-p-s", "imagePath": "/assets/Images/prv-supervolcano-p-s.jpg"
+      },
+      "abilityThresholds": { "fire": 3 },
+      "sourceUrl": "https://bsky.app/profile/sorcerytcg.bsky.social/post/3mxz7hxptzd2y",
+      "creatorUrl": "https://www.youtube.com/watch?v=VlLe2j5xPd8",
+      "mirrorPageUrl": "https://www.collectorarthouse.com/sorcery-cards/baldassares-travels",
+      "sourceStatus": "full-face-visually-verified-public-mirror-officially-linked-creator",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_7852387dfe84484cbcdcf642e3020b29~mv2.png",
+      "sourceImageSize": { "width": 1943, "height": 1391 },
+      "cropRect": { "left": 0, "top": 0, "width": 1943, "height": 1391 },
+      "sourceOrientation": "landscape", "localSourceImage": "/tmp/sorcery-oct29-supervolcano.png",
+      "galleryPublishedOn": "2026-10-16"
+    },
+    {
+      "definition": {
+        "name": "Trapper's Rest", "type": "Site", "rarity": "Exceptional", "elements": "Earth",
+        "cost": null, "attack": null, "defence": null, "life": null, "subTypes": null,
+        "thresholds": { "earth": 1 },
+        "rulesText": "Genesis → You may reactivate an adjacent Trap for (1) less.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "prv-trappers_rest-p-s", "imagePath": "/assets/Images/prv-trappers_rest-p-s.jpg"
+      },
+      "sourceUrl": "https://bsky.app/profile/sorcerytcg.bsky.social/post/3myfl67lcd42a",
+      "creatorUrl": "https://www.youtube.com/@teamcovenant",
+      "mirrorPageUrl": "https://www.collectorarthouse.com/sorcery-cards/baldassares-travels",
+      "sourceStatus": "full-face-visually-verified-public-mirror-officially-linked-creator",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_e499584d5c4c40958fec0bc92afb0791~mv2.png",
+      "sourceImageSize": { "width": 1943, "height": 1391 },
+      "cropRect": { "left": 0, "top": 0, "width": 1943, "height": 1391 },
+      "sourceOrientation": "landscape", "localSourceImage": "/tmp/sorcery-oct29-trappers-rest.png",
+      "galleryPublishedOn": "2026-10-21"
+    },
+    {
+      "definition": {
+        "name": "Aria Wraith",
+        "type": "Minion",
+        "rarity": "Elite",
+        "elements": "Air",
+        "cost": 3,
+        "attack": 2,
+        "defence": 2,
+        "life": null,
+        "thresholds": {
+          "air": 1
+        },
+        "subTypes": "Spirit",
+        "rulesText": "Stealth\nBreak Stealth → Destroy all artifacts and disabled minions nearby.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "prv-aria_wraith-p-s",
+        "imagePath": "/assets/Images/prv-aria_wraith-p-s.jpg"
+      },
+      "sourceUrl": "https://sorcerytcg.com/product/frost-mage-vs-lavamancer",
+      "sourceStatus": "official-preview",
+      "sourceImageUrl": "https://sorcerytcg.com/_next/static/media/Aria_Wraith.2gd5o2j1txnu3.png",
+      "sourceImageSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "cropRect": {
+        "left": 0,
+        "top": 0,
+        "width": 744,
+        "height": 1039
+      },
+      "sourceOrientation": "portrait",
+      "localSourceImage": "/tmp/sorcery-preview-aria-wraith.png",
+      "mirrorImageUrl": "https://static.wixstatic.com/media/d292ab_3b59ff421d3148d48c3969858db9a1a6~mv2.png"
+    },
+    {
+      "definition": {
+        "name": "Combusting Busts",
+        "type": "Site",
+        "rarity": "Ordinary",
+        "elements": "Fire",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "fire": 1
+        },
+        "subTypes": null,
+        "rulesText": "Trap (4) → Deal 3 damage to each unit at another target adjacent location.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "prv-combusting_busts-p-s",
+        "imagePath": "/assets/Images/prv-combusting_busts-p-s.jpg"
+      },
+      "sourceUrl": "https://bsky.app/profile/sorcerytcg.bsky.social/post/3mxk2ztsvic2y",
+      "sourceStatus": "official-preview-or-officially-linked-creator",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_5a6e4988c1e640618de4a311761bfa0e~mv2.png",
+      "sourceImageSize": {
+        "width": 1943,
+        "height": 1391
+      },
+      "cropRect": {
+        "left": 0,
+        "top": 0,
+        "width": 1943,
+        "height": 1391
+      },
+      "sourceOrientation": "landscape",
+      "localSourceImage": "/tmp/sorcery-preview-combusting-busts.png"
+    },
+    {
+      "definition": {
+        "name": "Deep Snow",
+        "type": "Site",
+        "rarity": "Ordinary",
+        "elements": "Air",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 1
+        },
+        "subTypes": null,
+        "rulesText": "Trap (1) → Tap minions at target adjacent site. They don’t untap the next time they would.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "prv-deep_snow-p-s",
+        "imagePath": "/assets/Images/prv-deep_snow-p-s.jpg"
+      },
+      "sourceUrl": "https://bsky.app/profile/sorcerytcg.bsky.social/post/3mxjkdggzvi2l",
+      "sourceStatus": "official-preview-or-officially-linked-creator",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_5b30c0aa6bb946b1a80129df318ecf72~mv2.png",
+      "sourceImageSize": {
+        "width": 1943,
+        "height": 1391
+      },
+      "cropRect": {
+        "left": 0,
+        "top": 0,
+        "width": 1943,
+        "height": 1391
+      },
+      "sourceOrientation": "landscape",
+      "localSourceImage": "/tmp/sorcery-preview-deep-snow.png"
+    },
+    {
+      "definition": {
+        "name": "Flat Realm Society",
+        "type": "Minion",
+        "rarity": "Unique",
+        "elements": "Earth",
+        "cost": 3,
+        "attack": 3,
+        "defence": 3,
+        "life": null,
+        "thresholds": {
+          "earth": 2
+        },
+        "subTypes": "Mortal",
+        "rulesText": "Stealth\nEdges of the realm can’t be connected, crossed, or shifted.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "prv-flat_realm_society-p-s",
+        "imagePath": "/assets/Images/prv-flat_realm_society-p-s.jpg"
+      },
+      "sourceUrl": "https://sorcerytcg.com/news/the-realm-is-a-big-place",
+      "sourceStatus": "official-preview-or-officially-linked-creator",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_d409a02236d44f87b6c1363e268b54fa~mv2.png",
+      "sourceImageSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "cropRect": {
+        "left": 0,
+        "top": 0,
+        "width": 744,
+        "height": 1039
+      },
+      "sourceOrientation": "portrait",
+      "localSourceImage": "/tmp/sorcery-preview-flat-realm-society.png"
+    },
+    {
+      "definition": {
+        "name": "Frost Elemental",
+        "type": "Minion",
+        "rarity": "Exceptional",
+        "elements": "Air, Water",
+        "cost": 4,
+        "attack": 4,
+        "defence": 4,
+        "life": null,
+        "thresholds": {
+          "air": 2,
+          "water": 2
+        },
+        "subTypes": "Spirit",
+        "rulesText": "Air and Water Spellcaster\nGenesis → Disable target adjacent unit until your next turn.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "prv-frost_elemental-p-s",
+        "imagePath": "/assets/Images/prv-frost_elemental-p-s.jpg",
+        "element": "Air"
+      },
+      "sourceUrl": "https://sorcerytcg.com/product/frost-mage-vs-lavamancer",
+      "sourceStatus": "official-preview",
+      "sourceImageUrl": "https://sorcerytcg.com/_next/static/media/Frost_Elemental.24u_gjr2zye2r.png",
+      "sourceImageSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "cropRect": {
+        "left": 0,
+        "top": 0,
+        "width": 744,
+        "height": 1039
+      },
+      "sourceOrientation": "portrait",
+      "localSourceImage": "/tmp/sorcery-preview-frost-elemental.png",
+      "mirrorImageUrl": "https://static.wixstatic.com/media/d292ab_33e318bd099149e3b3abbac27db6478a~mv2.png"
+    },
+    {
+      "definition": {
+        "name": "Frost Mage",
+        "type": "Avatar",
+        "rarity": null,
+        "elements": "",
+        "cost": null,
+        "attack": 1,
+        "defence": 1,
+        "life": 20,
+        "thresholds": {},
+        "subTypes": "Avatar",
+        "rulesText": "Tap → Play or draw a site.\n(A)(A)(W)(W), (2), Once on your turn → Encase target nearby minion in ice. It is disabled and takes no damage until your next turn.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "prv-frost_mage-p-s",
+        "imagePath": "/assets/Images/prv-frost_mage-p-s.jpg",
+        "element": "Air"
+      },
+      "abilityThresholds": {
+        "air": 2,
+        "water": 2
+      },
+      "sourceUrl": "https://sorcerytcg.com/product/frost-mage-vs-lavamancer",
+      "sourceStatus": "official-preview",
+      "sourceImageUrl": "https://sorcerytcg.com/_next/static/media/Frost_Mage.1zi6ocect4v__.png",
+      "sourceImageSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "cropRect": {
+        "left": 0,
+        "top": 0,
+        "width": 744,
+        "height": 1039
+      },
+      "sourceOrientation": "portrait",
+      "localSourceImage": "/tmp/sorcery-preview-frost-mage.png",
+      "mirrorImageUrl": "https://static.wixstatic.com/media/d292ab_0cc04b8218dc45aeaf924e4a47f450a1~mv2.png"
+    },
+    {
+      "definition": {
+        "name": "Frostbolt",
+        "type": "Magic",
+        "rarity": "Exceptional",
+        "elements": "Air, Water",
+        "cost": 3,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 1,
+          "water": 1
+        },
+        "subTypes": null,
+        "rulesText": "Shoot a 3-damage projectile. On impact, all adjacent units are disabled until your next turn.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "prv-frostbolt-p-s",
+        "imagePath": "/assets/Images/prv-frostbolt-p-s.jpg",
+        "element": "Air"
+      },
+      "sourceUrl": "https://sorcerytcg.com/product/frost-mage-vs-lavamancer",
+      "sourceStatus": "official-preview",
+      "sourceImageUrl": "https://sorcerytcg.com/_next/static/media/Frostbolt.1uynuta5m-m71.png",
+      "sourceImageSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "cropRect": {
+        "left": 0,
+        "top": 0,
+        "width": 744,
+        "height": 1039
+      },
+      "sourceOrientation": "portrait",
+      "localSourceImage": "/tmp/sorcery-preview-frostbolt.png",
+      "mirrorImageUrl": "https://static.wixstatic.com/media/d292ab_7ebf0ac24f7a4d2a84a3d854d4e862ef~mv2.png"
+    },
+    {
+      "definition": {
+        "name": "Ground Slam",
+        "type": "Magic",
+        "rarity": "Exceptional",
+        "elements": "Fire, Earth",
+        "cost": 4,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "earth": 1,
+          "fire": 1
+        },
+        "subTypes": null,
+        "rulesText": "An ally strikes its site. Deal 2 damage to other units at nearby sites.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "prv-ground_slam-p-s",
+        "imagePath": "/assets/Images/prv-ground_slam-p-s.jpg",
+        "element": "Fire"
+      },
+      "sourceUrl": "https://sorcerytcg.com/product/frost-mage-vs-lavamancer",
+      "sourceStatus": "official-preview",
+      "sourceImageUrl": "https://sorcerytcg.com/_next/static/media/Ground_Slam.2ey4kxo-ip9sv.png",
+      "sourceImageSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "cropRect": {
+        "left": 0,
+        "top": 0,
+        "width": 744,
+        "height": 1039
+      },
+      "sourceOrientation": "portrait",
+      "localSourceImage": "/tmp/sorcery-preview-ground-slam.png",
+      "mirrorImageUrl": "https://static.wixstatic.com/media/d292ab_b35a2f8ad5f14ea79463c0b47af609ec~mv2.png"
+    },
+    {
+      "definition": {
+        "name": "Icicle Dome",
+        "type": "Site",
+        "rarity": "Elite",
+        "elements": "Air",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 1
+        },
+        "subTypes": null,
+        "rulesText": "Trap (1) → Destroy target adjacent disabled or immobile minion.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "prv-icicle_dome-p-s",
+        "imagePath": "/assets/Images/prv-icicle_dome-p-s.jpg"
+      },
+      "sourceUrl": "https://allthingssorcery.com/2026/10/02/icicle-dome-by-brian-smith/",
+      "sourceStatus": "official-preview-or-officially-linked-creator",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_145e04a0f1624f9fbdf418d76accc9c2~mv2.png",
+      "sourceImageSize": {
+        "width": 1943,
+        "height": 1391
+      },
+      "cropRect": {
+        "left": 0,
+        "top": 0,
+        "width": 1943,
+        "height": 1391
+      },
+      "sourceOrientation": "landscape",
+      "localSourceImage": "/tmp/sorcery-preview-icicle-dome.png"
+    },
+    {
+      "definition": {
+        "name": "Lava Elemental",
+        "type": "Minion",
+        "rarity": "Exceptional",
+        "elements": "Fire, Earth",
+        "cost": 4,
+        "attack": 4,
+        "defence": 4,
+        "life": null,
+        "thresholds": {
+          "earth": 2,
+          "fire": 2
+        },
+        "subTypes": "Spirit",
+        "rulesText": "Earth and Fire Spellcaster\nGenesis → Deal 2 damage to target adjacent unit.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "prv-lava_elemental-p-s",
+        "imagePath": "/assets/Images/prv-lava_elemental-p-s.jpg",
+        "element": "Fire"
+      },
+      "sourceUrl": "https://sorcerytcg.com/product/frost-mage-vs-lavamancer",
+      "sourceStatus": "official-preview",
+      "sourceImageUrl": "https://sorcerytcg.com/_next/static/media/Lava_Elemental.3-k-ywyy1-ipb.png",
+      "sourceImageSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "cropRect": {
+        "left": 0,
+        "top": 0,
+        "width": 744,
+        "height": 1039
+      },
+      "sourceOrientation": "portrait",
+      "localSourceImage": "/tmp/sorcery-preview-lava-elemental.png",
+      "mirrorImageUrl": "https://static.wixstatic.com/media/d292ab_546718021d0a4f4cba1fc69bdaefcf1a~mv2.png"
+    },
+    {
+      "definition": {
+        "name": "Lavamancer",
+        "type": "Avatar",
+        "rarity": null,
+        "elements": "",
+        "cost": null,
+        "attack": 1,
+        "defence": 1,
+        "life": 20,
+        "thresholds": {},
+        "subTypes": "Avatar",
+        "rulesText": "Tap → Play or draw a site.\n(E)(E)(F)(F), (3) → Pull apart a partial row or column, filling the resulting void with Rubble that deals 1 damage to minions near it.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "prv-lavamancer-p-s",
+        "imagePath": "/assets/Images/prv-lavamancer-p-s.jpg",
+        "element": "Fire"
+      },
+      "abilityThresholds": {
+        "earth": 2,
+        "fire": 2
+      },
+      "sourceUrl": "https://sorcerytcg.com/product/frost-mage-vs-lavamancer",
+      "sourceStatus": "official-preview",
+      "sourceImageUrl": "https://sorcerytcg.com/_next/static/media/Lavamancer.24s3w98k5qd3p.png",
+      "sourceImageSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "cropRect": {
+        "left": 0,
+        "top": 0,
+        "width": 744,
+        "height": 1039
+      },
+      "sourceOrientation": "portrait",
+      "localSourceImage": "/tmp/sorcery-preview-lavamancer.png",
+      "mirrorImageUrl": "https://static.wixstatic.com/media/d292ab_ba5b870dea0449a8b268214bd45da004~mv2.png"
+    },
+    {
+      "definition": {
+        "name": "Lone Wolf",
+        "type": "Minion",
+        "rarity": "Exceptional",
+        "elements": "Air",
+        "cost": 3,
+        "attack": 3,
+        "defence": 3,
+        "life": null,
+        "thresholds": {
+          "air": 1
+        },
+        "subTypes": "Beast",
+        "rulesText": "Stealth\nCan and must be cast to any location without allies nearby.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "prv-lone_wolf-p-s",
+        "imagePath": "/assets/Images/prv-lone_wolf-p-s.jpg"
+      },
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer",
+      "sourceStatus": "official-preview-or-officially-linked-creator",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_72f8db15cf6a430a8ff2f9190af18aa4~mv2.png",
+      "sourceImageSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "cropRect": {
+        "left": 0,
+        "top": 0,
+        "width": 744,
+        "height": 1039
+      },
+      "sourceOrientation": "portrait",
+      "localSourceImage": "/tmp/sorcery-preview-lone-wolf.png"
+    },
+    {
+      "definition": {
+        "name": "Namira Cheetah",
+        "type": "Minion",
+        "rarity": "Ordinary",
+        "elements": "Fire",
+        "cost": 2,
+        "attack": 2,
+        "defence": 2,
+        "life": null,
+        "thresholds": {
+          "fire": 1
+        },
+        "subTypes": "Beast",
+        "rulesText": "Movement +3",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "prv-namira_cheetah-p-s",
+        "imagePath": "/assets/Images/prv-namira_cheetah-p-s.jpg"
+      },
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer",
+      "sourceStatus": "official-preview-or-officially-linked-creator",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_eb7f6c9d1f384d21a8d263e8ab5c912f~mv2.png",
+      "sourceImageSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "cropRect": {
+        "left": 0,
+        "top": 0,
+        "width": 744,
+        "height": 1039
+      },
+      "sourceOrientation": "portrait",
+      "localSourceImage": "/tmp/sorcery-preview-namira-cheetah.png"
+    },
+    {
+      "definition": {
+        "name": "Pass-plug Serpent",
+        "type": "Minion",
+        "rarity": "Elite",
+        "elements": "Earth",
+        "cost": 4,
+        "attack": 4,
+        "defence": 4,
+        "life": null,
+        "thresholds": {
+          "earth": 2
+        },
+        "subTypes": "Beast",
+        "rulesText": "Burrowing\nWhenever an enemy enters the surface of a nearby allied site, if the Serpent is underground, it may unburrow there.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "prv-pass_plug_serpent-p-s",
+        "imagePath": "/assets/Images/prv-pass_plug_serpent-p-s.jpg"
+      },
+      "sourceUrl": "https://sorcerytcg.com/news/the-realm-is-a-big-place",
+      "sourceStatus": "official-preview-or-officially-linked-creator",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_8612dc8a58af4e4aac3a4ad65e2599f9~mv2.png",
+      "sourceImageSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "cropRect": {
+        "left": 0,
+        "top": 0,
+        "width": 744,
+        "height": 1039
+      },
+      "sourceOrientation": "portrait",
+      "localSourceImage": "/tmp/sorcery-preview-pass-plug-serpent.png"
+    },
+    {
+      "definition": {
+        "name": "Shatter",
+        "type": "Magic",
+        "rarity": "Exceptional",
+        "elements": "Air",
+        "cost": 1,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 1
+        },
+        "subTypes": null,
+        "rulesText": "Destroy a nearby target artifact or disabled minion.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "prv-shatter-p-s",
+        "imagePath": "/assets/Images/prv-shatter-p-s.jpg"
+      },
+      "sourceUrl": "https://sorcerytcg.com/product/frost-mage-vs-lavamancer",
+      "sourceStatus": "official-preview",
+      "sourceImageUrl": "https://sorcerytcg.com/_next/static/media/Shatter.1_867lvg1iylj.png",
+      "sourceImageSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "cropRect": {
+        "left": 0,
+        "top": 0,
+        "width": 744,
+        "height": 1039
+      },
+      "sourceOrientation": "portrait",
+      "localSourceImage": "/tmp/sorcery-preview-shatter.png",
+      "mirrorImageUrl": "https://static.wixstatic.com/media/d292ab_129ea9925dd14c80be3badf231064b5e~mv2.png"
+    },
+    {
+      "definition": {
+        "name": "Smoldering Hollow",
+        "type": "Site",
+        "rarity": "Elite",
+        "elements": "Fire",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "fire": 1
+        },
+        "subTypes": null,
+        "rulesText": "Genesis → Damage dealt to nearby units is increased by 1 this turn.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "prv-smoldering_hollow-p-s",
+        "imagePath": "/assets/Images/prv-smoldering_hollow-p-s.jpg"
+      },
+      "sourceUrl": "https://sorcerytcg.com/news/meet-the-lavamancer",
+      "sourceStatus": "official-preview-or-officially-linked-creator",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_37e3adcddcd84123bb2317b6bc8296e0~mv2.png",
+      "sourceImageSize": {
+        "width": 1943,
+        "height": 1391
+      },
+      "cropRect": {
+        "left": 0,
+        "top": 0,
+        "width": 1943,
+        "height": 1391
+      },
+      "sourceOrientation": "landscape",
+      "localSourceImage": "/tmp/sorcery-preview-smoldering-hollow.png"
+    },
+    {
+      "definition": {
+        "name": "Snapjaw Raptor",
+        "type": "Minion",
+        "rarity": "Exceptional",
+        "elements": "Fire",
+        "cost": 2,
+        "attack": 2,
+        "defence": 2,
+        "life": null,
+        "thresholds": {
+          "fire": 2
+        },
+        "subTypes": "Beast",
+        "rulesText": "Charge, Stealth",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "prv-snapjaw_raptor-p-s",
+        "imagePath": "/assets/Images/prv-snapjaw_raptor-p-s.jpg"
+      },
+      "sourceUrl": "https://sorcerytcg.com/news/the-realm-is-a-big-place",
+      "sourceStatus": "official-preview-or-officially-linked-creator",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_1b8be8852d114769ba1bbc4adeabbe0c~mv2.png",
+      "sourceImageSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "cropRect": {
+        "left": 0,
+        "top": 0,
+        "width": 744,
+        "height": 1039
+      },
+      "sourceOrientation": "portrait",
+      "localSourceImage": "/tmp/sorcery-preview-snapjaw-raptor.png"
+    },
+    {
+      "definition": {
+        "name": "Southpaw Dyrodor",
+        "type": "Minion",
+        "rarity": "Exceptional",
+        "elements": "Earth",
+        "cost": 4,
+        "attack": 4,
+        "defence": 4,
+        "life": null,
+        "thresholds": {
+          "earth": 2
+        },
+        "subTypes": "Beast",
+        "rulesText": "Tap → Dyrodor swings its tail left to right, dealing damage to each unit at affected locations:",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "prv-southpaw_dyrodor-p-s",
+        "imagePath": "/assets/Images/prv-southpaw_dyrodor-p-s.jpg"
+      },
+      "damagePattern": [
+        {
+          "dx": -1,
+          "dy": -1,
+          "damage": 3
+        },
+        {
+          "dx": 0,
+          "dy": -1,
+          "damage": 2
+        },
+        {
+          "dx": 1,
+          "dy": -1,
+          "damage": 1
+        },
+        {
+          "dx": -1,
+          "dy": 0,
+          "damage": 4
+        }
+      ],
+      "sourceUrl": "https://sorcerytcg.com/news/the-realm-is-a-big-place",
+      "sourceStatus": "official-preview-or-officially-linked-creator",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_93450c5b208540f0844781ee6cec612e~mv2.png",
+      "sourceImageSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "cropRect": {
+        "left": 0,
+        "top": 0,
+        "width": 744,
+        "height": 1039
+      },
+      "sourceOrientation": "portrait",
+      "localSourceImage": "/tmp/sorcery-preview-southpaw-dyrodor.png"
+    },
+    {
+      "definition": {
+        "name": "Spike Trap",
+        "type": "Site",
+        "rarity": "Ordinary",
+        "elements": "Earth",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "earth": 1
+        },
+        "subTypes": null,
+        "rulesText": "Trap (1) → Deal 3 damage to a unit here.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "prv-spike_trap-p-s",
+        "imagePath": "/assets/Images/prv-spike_trap-p-s.jpg"
+      },
+      "sourceUrl": "https://sorcerytcg.com/news/it-s-a-trap-introducing-a-new-mechanic-to-sorcery",
+      "sourceStatus": "official-preview-or-officially-linked-creator",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_abcc97493f994c249655ea1d0a211cae~mv2.png",
+      "sourceImageSize": {
+        "width": 1943,
+        "height": 1391
+      },
+      "cropRect": {
+        "left": 0,
+        "top": 0,
+        "width": 1943,
+        "height": 1391
+      },
+      "sourceOrientation": "landscape",
+      "localSourceImage": "/tmp/sorcery-preview-spike-trap.png"
+    },
+    {
+      "definition": {
+        "name": "Springstem Meadow",
+        "type": "Site",
+        "rarity": "Ordinary",
+        "elements": "Air",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 1
+        },
+        "subTypes": null,
+        "rulesText": "Trap (1) → Fling a unit atop this site onto a nearby site.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "prv-springstem_meadow-p-s",
+        "imagePath": "/assets/Images/prv-springstem_meadow-p-s.jpg"
+      },
+      "sourceUrl": "https://bsky.app/profile/sorcerytcg.bsky.social/post/3mwvzv65dsw2d",
+      "sourceStatus": "official-preview-or-officially-linked-creator",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_a91d901f85dd4d1da46e735e826aaece~mv2.png",
+      "sourceImageSize": {
+        "width": 1943,
+        "height": 1391
+      },
+      "cropRect": {
+        "left": 0,
+        "top": 0,
+        "width": 1943,
+        "height": 1391
+      },
+      "sourceOrientation": "landscape",
+      "localSourceImage": "/tmp/sorcery-preview-springstem-meadow.png"
+    },
+    {
+      "definition": {
+        "name": "The White Death",
+        "type": "Minion",
+        "rarity": "Unique",
+        "elements": "Air",
+        "cost": 2,
+        "attack": 2,
+        "defence": 2,
+        "life": null,
+        "thresholds": {
+          "air": 2
+        },
+        "subTypes": "Mortal",
+        "rulesText": "Ranged 3, Stealth\nLethal while Stealthed.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "prv-the_white_death-p-s",
+        "imagePath": "/assets/Images/prv-the_white_death-p-s.jpg"
+      },
+      "sourceUrl": "https://sorcerytcg.com/news/meet-the-frost-mage",
+      "sourceStatus": "official-preview-or-officially-linked-creator",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_7345ab3e1d0746c7b937087b06267650~mv2.png",
+      "sourceImageSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "cropRect": {
+        "left": 0,
+        "top": 0,
+        "width": 744,
+        "height": 1039
+      },
+      "sourceOrientation": "portrait",
+      "localSourceImage": "/tmp/sorcery-preview-the-white-death.png"
+    },
+    {
+      "definition": {
+        "name": "Volcanic Eruption",
+        "type": "Site",
+        "rarity": "Exceptional",
+        "elements": "Fire",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "fire": 1
+        },
+        "subTypes": null,
+        "rulesText": "Trap (2) → Shoot three 1-damage projectiles in different cardinal directions.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "prv-volcanic_eruption-p-s",
+        "imagePath": "/assets/Images/prv-volcanic_eruption-p-s.jpg"
+      },
+      "sourceUrl": "https://sorcerytcg.com/news/it-s-a-trap-introducing-a-new-mechanic-to-sorcery",
+      "sourceStatus": "official-preview-or-officially-linked-creator",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_46a731d2597a47669f25d699bd588cf6~mv2.png",
+      "sourceImageSize": {
+        "width": 1943,
+        "height": 1391
+      },
+      "cropRect": {
+        "left": 0,
+        "top": 0,
+        "width": 1943,
+        "height": 1391
+      },
+      "sourceOrientation": "landscape",
+      "localSourceImage": "/tmp/sorcery-preview-volcanic-eruption.png"
+    }
+  ],
+  "revealedPendingImplementation": [
+    {
+      "name": "Avalanche",
+      "type": "Site",
+      "rarity": "Elite",
+      "thresholds": { "air": 1 },
+      "rulesText": "Trap (2) → Snow flows forward, carrying and disabling surface units until your next turn.",
+      "status": "Full face verified; not playable pending clarification of snow flow distance, extent and carrying behavior.",
+      "sourceUrl": "https://bsky.app/profile/sorcerytcg.bsky.social/post/3mxyp2c47ly2u",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_7933d245ea854ea2bb49b586e0d54dad~mv2.png",
+      "galleryPublishedOn": "2026-10-16"
+    }
+  ],
+  "announcedOnly": [
+    {
+      "name": "Rite of Eruption",
+      "type": "Aura",
+      "deck": "Lavamancer",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "None Survive the Sun",
+      "type": "Aura",
+      "deck": "Lavamancer",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Terraform",
+      "type": "Magic",
+      "deck": "Lavamancer",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Ash of Effort",
+      "type": "Magic",
+      "deck": "Lavamancer",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Chart",
+      "type": "Magic",
+      "deck": "Lavamancer",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Emberleaf Dryad",
+      "type": "Minion",
+      "deck": "Lavamancer",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Flametongue Newt",
+      "type": "Minion",
+      "deck": "Lavamancer",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Reed-cord Measurer",
+      "type": "Minion",
+      "deck": "Lavamancer",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Dust Devil",
+      "type": "Minion",
+      "deck": "Lavamancer",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Gnarled Laborers",
+      "type": "Minion",
+      "deck": "Lavamancer",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Sunspear Tribe",
+      "type": "Minion",
+      "deck": "Lavamancer",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Slag Slug",
+      "type": "Minion",
+      "deck": "Lavamancer",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Stiff-pitch Witch",
+      "type": "Minion",
+      "deck": "Lavamancer",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Tusslin' Trolls",
+      "type": "Minion",
+      "deck": "Lavamancer",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Myrmidons",
+      "type": "Minion",
+      "deck": "Lavamancer",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "King Krakalak",
+      "type": "Minion",
+      "deck": "Lavamancer",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Humming Hummocks",
+      "type": "Site",
+      "deck": "Lavamancer",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Landslide",
+      "type": "Site",
+      "deck": "Lavamancer",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Scoria",
+      "type": "Site",
+      "deck": "Lavamancer",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Man-made Ice Age",
+      "type": "Aura",
+      "deck": "Frost Mage",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Slide",
+      "type": "Magic",
+      "deck": "Frost Mage",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Polar Shift",
+      "type": "Magic",
+      "deck": "Frost Mage",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Research",
+      "type": "Magic",
+      "deck": "Frost Mage",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Frost Breath",
+      "type": "Magic",
+      "deck": "Frost Mage",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "When the Peaks Fell",
+      "type": "Magic",
+      "deck": "Frost Mage",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Arctic Fox",
+      "type": "Minion",
+      "deck": "Frost Mage",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Runeling",
+      "type": "Minion",
+      "deck": "Frost Mage",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Highgate Guide",
+      "type": "Minion",
+      "deck": "Frost Mage",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Jussi Puffins",
+      "type": "Minion",
+      "deck": "Frost Mage",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Sissi Marksmen",
+      "type": "Minion",
+      "deck": "Frost Mage",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Hailstriker",
+      "type": "Minion",
+      "deck": "Frost Mage",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Swealand Longship",
+      "type": "Minion",
+      "deck": "Frost Mage",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Stomping Mammoth",
+      "type": "Minion",
+      "deck": "Frost Mage",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "A Yeti So Shy",
+      "type": "Minion",
+      "deck": "Frost Mage",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Bearserker",
+      "type": "Minion",
+      "deck": "Frost Mage",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Hibernal Legion",
+      "type": "Minion",
+      "deck": "Frost Mage",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Nanurluk",
+      "type": "Minion",
+      "deck": "Frost Mage",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Full-tilt Goliaths",
+      "type": "Minion",
+      "deck": "Frost Mage",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Jormungand",
+      "type": "Minion",
+      "deck": "Frost Mage",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Ancient Thaw",
+      "type": "Site",
+      "deck": "Frost Mage",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Permafrost",
+      "type": "Site",
+      "deck": "Frost Mage",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    },
+    {
+      "name": "Tundra",
+      "type": "Site",
+      "deck": "Frost Mage",
+      "status": "Name and type only; rules, cost, thresholds, power and artwork not publicly verified.",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer"
+    }
+  ],
+  "reprints": [
+    {
+      "definition": {
+        "name": "Fireball",
+        "type": "Magic",
+        "rarity": "Exceptional",
+        "elements": "Fire",
+        "cost": 4,
+        "thresholds": {
+          "fire": 2
+        },
+        "rulesText": "Shoot a projectile. It explodes on impact, dealing damage to each unit at affected locations:",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "prv-fireball-p-s",
+        "imagePath": "/assets/Images/prv-fireball-p-s.jpg"
+      },
+      "damagePattern": [
+        {
+          "dx": 0,
+          "dy": 0,
+          "damage": 4
+        },
+        {
+          "dx": 0,
+          "dy": -1,
+          "damage": 2
+        },
+        {
+          "dx": 1,
+          "dy": 0,
+          "damage": 2
+        },
+        {
+          "dx": 0,
+          "dy": 1,
+          "damage": 2
+        },
+        {
+          "dx": -1,
+          "dy": 0,
+          "damage": 2
+        }
+      ],
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer",
+      "sourceImageUrl": "https://assets.moxfield.net/sorcery/images/spoilers/22.png",
+      "officialCompositeImageUrl": "https://cdn.sanity.io/images/vg9ve3gy/production/0f0b59da9944f7c2cdc18eff5cb8904d310ac53c-2560x1440.png",
+      "sourceImageSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "cropRect": {
+        "left": 0,
+        "top": 0,
+        "width": 744,
+        "height": 1039
+      },
+      "sourceOrientation": "portrait",
+      "sourceStatus": "full-card-face-mirror-matches-official-news-composite",
+      "localSourceImage": "/tmp/sorcery-preview-fireball.png"
+    },
+    {
+      "definition": {
+        "name": "Polar Bears",
+        "type": "Minion",
+        "rarity": "Ordinary",
+        "elements": "Water",
+        "cost": 3,
+        "attack": 3,
+        "defence": 3,
+        "thresholds": {
+          "water": 1
+        },
+        "subTypes": "Beast",
+        "rulesText": "Can move as if the top and bottom edges of the realm were connected.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "prv-polar_bears-p-s",
+        "imagePath": "/assets/Images/prv-polar_bears-p-s.jpg"
+      },
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer",
+      "sourceImageUrl": "https://assets.moxfield.net/sorcery/images/spoilers/23.png",
+      "officialCompositeImageUrl": "https://cdn.sanity.io/images/vg9ve3gy/production/0f0b59da9944f7c2cdc18eff5cb8904d310ac53c-2560x1440.png",
+      "sourceImageSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "cropRect": {
+        "left": 0,
+        "top": 0,
+        "width": 744,
+        "height": 1039
+      },
+      "sourceOrientation": "portrait",
+      "sourceStatus": "full-card-face-mirror-matches-official-news-composite",
+      "localSourceImage": "/tmp/sorcery-preview-polar-bears-candidate.png"
+    }
+  ],
+  "notes": [
+    "27 complete new card faces verified visually: 26 implemented and Avalanche held pending rules clarification. 42 further names remain unverified, totaling the announced 69.",
+    "Four creator Trap reveals are linked by Sorcery official public social posts: Springstem Meadow, Icicle Dome, Deep Snow, Combusting Busts. Cardboard Guide and Lord of Itza reveals were only teased as of October 14.",
+    "Flat source artwork is mirrored by Collector Arthouse; sourceUrl records official news or officially linked creator provenance where located.",
+    "Site source images are landscape; legacy engine image convention stores Site faces rotated to portrait, so art pipeline must normalize orientation.",
+    "Avatar printed elemental symbols are activated-ability requirements, not innate threshold production; stored separately in abilityThresholds.",
+    "Southpaw Dyrodor damage pattern transcribed as printed relative coordinates; controller-facing rotation is a rules integration choice, not encoded by the diagram.",
+    "Current product page states November 13 launch; release dates are announcement context and not used to gate availability.",
+    "Sulfur Vents has verified rules but uses the text fallback until clean card art without the source UI overlay is available.",
+    "October 29 catch-up includes full faces for Avalanche and Supervolcano published October 16, Sulfur Vents October 19, Bouldermaw and Trapper's Rest October 21."
+  ]
+}

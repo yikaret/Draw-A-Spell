@@ -41,7 +41,11 @@ let runtimeKnownPaths = new Set<string>();
 let runtimeVersion = '';
 
 function hasLocalStorage(): boolean {
-  return typeof window !== 'undefined' && !!window.localStorage;
+  try {
+    return typeof window !== 'undefined' && !!window.localStorage;
+  } catch {
+    return false;
+  }
 }
 
 function normalizeAssetPath(assetPath?: string | null): string | undefined {

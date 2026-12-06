@@ -4,13 +4,21 @@ export interface Env {
 }
 
 type Role = 'host' | 'join' | 'spectator';
+type RoomVisibility = 'public' | 'invite-only';
 type SocketMeta = { room: string | null; role: Role | null; chatRoom: string | null };
-type RoomSeatMeta = { avatarName: string; handle?: string; userId?: string };
+type RoomSeatMeta = { avatarName: string; handle?: string };
 type RoomState = {
   host?: WebSocket;
   join?: WebSocket;
   spectators: Set<WebSocket>;
   chat: Set<WebSocket>;
+  visibility: RoomVisibility;
+  allowSpectators: boolean;
+  configured: boolean;
+  closed: boolean;
+  hostResumeKey?: string;
+  joinResumeKey?: string;
+  vacantUntil?: number;
   inGame: boolean;
   startedAt: number | null;
   updatedAt: number;
@@ -43,6 +51,8 @@ const MAX_SAVED_DECKS = 100;
 const MAX_SHELF_JSON_BYTES = 10 * 1024 * 1024;
 const CURIOSA_ORIGIN = 'https://curiosa.io';
 const CURIOSA_DECK_ID_PATTERN = /^[A-Za-z0-9_-]{8,80}$/;
+const ROOM_RECONNECT_GRACE_MS = 60_000;
+const MAX_PUBLIC_ROOMS = 100;
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), { status, headers: JSON_HEADERS });
@@ -155,11 +165,13 @@ function makeRoomCode(len = 6): string {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let out = '';
   for (let i = 0; i < len; i++) {
-    out += alphabet[Math.floor(Math.random() * alphabet.length)];
+    out += alphabet[secureRandomInt(alphabet.length)];
   }
   return out;
 }
 
+// MANUAL GUIDE: Route deck imports, saved player profiles, the public room
+// list, and WebSocket connections to their respective handlers.
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -222,6 +234,8 @@ export default {
   },
 };
 
+// MANUAL GUIDE: Saved Player IDs, recovery-key verification, and synced deck
+// shelves are stored here. This storage is separate from live match rooms.
 export class IdentityDO {
   private readonly sql: SqlStorage;
   private schemaReady = false;
@@ -481,6 +495,9 @@ export class IdentityDO {
   }
 }
 
+// MANUAL GUIDE: This service keeps live rooms and connections, not game
+// rules. onMessage handles joining and chat and forwards match messages.
+// The host browser runs the rules and sends separate updates to spectators.
 export class LobbyDO {
   private readonly rooms = new Map<string, RoomState>();
   private readonly meta = new Map<WebSocket, SocketMeta>();
@@ -488,32 +505,33 @@ export class LobbyDO {
   constructor(_state: DurableObjectState, _env: Env) {}
 
   private liveRoomsPayload() {
+    this.pruneVacantRooms();
     const rooms = Array.from(this.rooms.entries())
-      .filter(([, room]) => room.inGame && !!room.host && !!room.join)
+      .filter(([, room]) => room.visibility === 'public' && !room.closed && !!room.host
+        && (room.inGame ? !!room.join : !room.join))
       .map(([roomCode, room]) => ({
         room: roomCode,
+        status: room.inGame ? 'playing' : 'waiting',
+        canJoin: !room.inGame,
+        canWatch: room.inGame && room.allowSpectators,
         spectators: room.spectators.size,
         startedAt: room.startedAt,
         updatedAt: room.updatedAt,
         host: room.hostMeta,
         join: room.joinMeta,
       }))
-      .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
+      .sort((a, b) => Number(b.canJoin) - Number(a.canJoin) || b.updatedAt - a.updatedAt)
+      .slice(0, MAX_PUBLIC_ROOMS);
     return { ok: true, rooms, ts: Date.now() };
   }
 
   private extractSetupMeta(msg: any): RoomSeatMeta | null {
     const setup = msg?.setup;
     if (!setup || typeof setup !== 'object') return null;
-    const avatarName = String((setup as any).avatarName ?? '').trim();
+    const avatarName = typeof setup.avatarName === 'string' ? setup.avatarName.trim().slice(0, 100) : '';
     if (!avatarName) return null;
-    const handleRaw = String((setup as any).handle ?? '').trim();
-    const userIdRaw = String((setup as any).userId ?? '').trim();
-    return {
-      avatarName,
-      handle: handleRaw ? handleRaw.slice(0, 24) : undefined,
-      userId: userIdRaw ? userIdRaw.slice(0, 64) : undefined,
-    };
+    const handle = typeof setup.handle === 'string' ? setup.handle.trim().slice(0, 24) : '';
+    return { avatarName, handle: handle || undefined };
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -559,18 +577,10 @@ export class LobbyDO {
   }
 
   private allocRoom(): string | null {
+    this.pruneVacantRooms();
     for (let i = 0; i < 1000; i++) {
       const code = makeRoomCode(6);
       if (!this.rooms.has(code)) {
-        this.rooms.set(code, {
-          spectators: new Set<WebSocket>(),
-          chat: new Set<WebSocket>(),
-          inGame: false,
-          startedAt: null,
-          updatedAt: Date.now(),
-          hostMeta: null,
-          joinMeta: null,
-        });
         return code;
       }
     }
@@ -578,15 +588,19 @@ export class LobbyDO {
   }
 
   private normalizeRoomCode(input: unknown): string {
-    return String(input ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    return typeof input === 'string' ? input.trim().toUpperCase().replace(/[^A-Z0-9]/g, '') : '';
   }
 
   private ensureRoom(code: string): RoomState {
-    let room = this.rooms.get(code);
+    let room = this.findRoom(code);
     if (!room) {
       room = {
         spectators: new Set<WebSocket>(),
         chat: new Set<WebSocket>(),
+        configured: false,
+        visibility: 'invite-only',
+        allowSpectators: false,
+        closed: false,
         inGame: false,
         startedAt: null,
         updatedAt: Date.now(),
@@ -595,14 +609,39 @@ export class LobbyDO {
       };
       this.rooms.set(code, room);
     }
-    if (!room.spectators) room.spectators = new Set<WebSocket>();
-    if (!room.chat) room.chat = new Set<WebSocket>();
-    if (typeof room.inGame !== 'boolean') room.inGame = false;
-    if (room.startedAt === undefined) room.startedAt = null;
-    if (room.updatedAt === undefined) room.updatedAt = Date.now();
-    if (room.hostMeta === undefined) room.hostMeta = null;
-    if (room.joinMeta === undefined) room.joinMeta = null;
     return room;
+  }
+
+  private findRoom(code: string): RoomState | undefined {
+    const room = this.rooms.get(code);
+    if (room?.vacantUntil !== undefined && room.vacantUntil <= Date.now()) {
+      if (!room.chat.size) {
+        this.rooms.delete(code);
+        return undefined;
+      }
+      // A legacy chat connection can outlive the match room without pinning
+      // the public seat reservation or stopping chat at its expiration.
+      Object.assign(room, {
+        configured: false, visibility: 'invite-only', allowSpectators: false, closed: false,
+        hostResumeKey: undefined, joinResumeKey: undefined, vacantUntil: undefined,
+        inGame: false, startedAt: null, hostMeta: null, joinMeta: null,
+      });
+    }
+    return room;
+  }
+
+  private pruneVacantRooms() {
+    for (const code of this.rooms.keys()) this.findRoom(code);
+  }
+
+  private releaseEmptyRoom(code: string, room: RoomState) {
+    if (room.host || room.join || room.spectators.size) return;
+    if (room.visibility === 'public' && !room.closed && room.hostResumeKey) {
+      // Keep seat ownership during a brief outage without advertising the room.
+      room.vacantUntil ??= Date.now() + ROOM_RECONNECT_GRACE_MS;
+    } else if (!room.chat.size) {
+      this.rooms.delete(code);
+    }
   }
 
   private roomMembers(room: RoomState): WebSocket[] {
@@ -630,16 +669,21 @@ export class LobbyDO {
       if (room) {
         if (sender.role === 'host' && room.host === ws) {
           room.host = undefined;
-          room.hostMeta = null;
-          room.inGame = false;
-          room.startedAt = null;
+          if (room.visibility !== 'public') {
+            room.hostMeta = null;
+            room.inGame = false;
+            room.startedAt = null;
+          }
           room.updatedAt = Date.now();
         }
         if (sender.role === 'join' && room.join === ws) {
           room.join = undefined;
-          room.joinMeta = null;
-          room.inGame = false;
-          room.startedAt = null;
+          if (room.visibility !== 'public' || !room.inGame) {
+            // A player who leaves before play starts frees the waiting seat.
+            room.joinMeta = null;
+            room.inGame = false;
+            room.startedAt = null;
+          }
           room.updatedAt = Date.now();
         }
         if (sender.role === 'spectator') {
@@ -659,9 +703,7 @@ export class LobbyDO {
             }
           }
         }
-        if (!room.host && !room.join && room.spectators.size === 0 && room.chat.size === 0) {
-          this.rooms.delete(sender.room);
-        }
+        this.releaseEmptyRoom(sender.room, room);
       }
     }
     if (sender.chatRoom) {
@@ -669,9 +711,7 @@ export class LobbyDO {
       if (room) {
         room.chat.delete(ws);
         this.broadcastChatPresence(sender.chatRoom, room);
-        if (!room.host && !room.join && room.spectators.size === 0 && room.chat.size === 0) {
-          this.rooms.delete(sender.chatRoom);
-        }
+        this.releaseEmptyRoom(sender.chatRoom, room);
       }
     }
     this.meta.set(ws, { room: null, role: null, chatRoom: null });
@@ -693,12 +733,12 @@ export class LobbyDO {
       return;
     }
 
-    if (!msg || typeof msg !== 'object') {
+    if (!msg || typeof msg !== 'object' || typeof msg.t !== 'string' || !msg.t) {
       this.sendErr(ws, 'invalid_message', 'Invalid message payload.');
       return;
     }
 
-    const t = String(msg.t || '');
+    const t = msg.t;
 
     if (t === 'ping') {
       jsonSend(ws, { t: 'pong' });
@@ -720,24 +760,52 @@ export class LobbyDO {
         this.sendErr(ws, 'invalid_room', 'Room code must be 4-12 letters/numbers.');
         return;
       }
-      const room = this.ensureRoom(roomCode);
+      const existingRoom = this.findRoom(roomCode);
+      if (typeof msg.resumeKey === 'string' && !existingRoom?.configured) {
+        this.sendErr(ws, 'room_expired', 'This match room is no longer available.');
+        return;
+      }
+      const room = existingRoom ?? this.ensureRoom(roomCode);
+      if (room.closed) {
+        this.sendErr(ws, 'room_closed', 'This match room has closed.');
+        return;
+      }
       if (room.host && room.host !== ws) {
         this.sendErr(ws, 'room_taken', 'That room code is already hosted.');
         return;
       }
+      if (room.host !== ws && (room.hostResumeKey || typeof msg.resumeKey === 'string')
+        && msg.resumeKey !== room.hostResumeKey) {
+        this.sendErr(ws, 'seat_reserved', 'Only the original host can reconnect to this room.');
+        return;
+      }
+      if (room.join === ws) {
+        this.sendErr(ws, 'seat_conflict', 'You already occupy the other seat in this room.');
+        return;
+      }
       const prev = this.meta.get(ws) ?? { room: null, role: null, chatRoom: null };
-      if (prev.room && (prev.role === 'host' || prev.role === 'join' || prev.role === 'spectator')) {
+      const alreadyHost = room.host === ws;
+      if (!alreadyHost && (prev.room || prev.chatRoom)) {
         this.clearRoomMembership(ws);
       }
+      if (!room.configured) {
+        room.configured = true;
+        room.visibility = msg.visibility === 'public' ? 'public' : 'invite-only';
+        room.allowSpectators = typeof msg.allowSpectators === 'boolean'
+          ? msg.allowSpectators
+          : room.visibility === 'public';
+        if (room.visibility === 'public') room.hostResumeKey = crypto.randomUUID();
+      }
       room.host = ws;
-      room.inGame = false;
-      room.startedAt = null;
+      room.vacantUntil = undefined;
       room.updatedAt = Date.now();
-      room.hostMeta = null;
-      room.joinMeta = null;
-      this.meta.set(ws, { room: roomCode, role: 'host', chatRoom: null });
-      jsonSend(ws, { t: 'room:created', room: roomCode, seat: 'host' });
-      if (room.join && room.join !== ws) {
+      this.rooms.set(roomCode, room);
+      this.meta.set(ws, { room: roomCode, role: 'host', chatRoom: alreadyHost ? prev.chatRoom : null });
+      jsonSend(ws, {
+        t: 'room:created', room: roomCode, seat: 'host', visibility: room.visibility,
+        allowSpectators: room.allowSpectators, resumeKey: room.hostResumeKey,
+      });
+      if (!alreadyHost && room.join) {
         jsonSend(room.join, { t: 'peer:joined', room: roomCode });
         jsonSend(ws, { t: 'peer:joined', room: roomCode });
       }
@@ -746,44 +814,69 @@ export class LobbyDO {
 
     if (t === 'room:join') {
       const roomCode = this.normalizeRoomCode(msg.room);
-      const room = this.rooms.get(roomCode);
+      const room = this.findRoom(roomCode);
 
-      if (!roomCode || !room) {
+      if (!room?.configured || (msg.publicOnly === true && room.visibility !== 'public')) {
         this.sendErr(ws, 'room_not_found', 'Room not found.');
         return;
       }
-      if (!room.host) {
+      if (room.closed) {
+        this.sendErr(ws, 'room_closed', 'This match room has closed.');
+        return;
+      }
+      const alreadyJoined = room.join === ws;
+      const resumingSeat = !!room.joinResumeKey && msg.resumeKey === room.joinResumeKey;
+      if (!room.host && !resumingSeat && !alreadyJoined) {
         this.sendErr(ws, 'room_not_hosted', 'Host has not joined this room yet.');
         return;
       }
-      if (room.join && room.join !== ws) {
+      if (room.join && !alreadyJoined) {
         this.sendErr(ws, 'room_full', 'Room is full.');
+        return;
+      }
+      if (!resumingSeat && !alreadyJoined && (typeof msg.resumeKey === 'string'
+        || (room.visibility === 'public' && room.inGame))) {
+        this.sendErr(ws, 'seat_reserved', 'Only the original player can reconnect to this seat.');
+        return;
+      }
+      if (room.host === ws) {
+        this.sendErr(ws, 'seat_conflict', 'You already host this room.');
         return;
       }
 
       const prev = this.meta.get(ws) ?? { room: null, role: null, chatRoom: null };
-      if (prev.room && (prev.role === 'host' || prev.role === 'join' || prev.role === 'spectator')) {
+      if (!alreadyJoined && (prev.room || prev.chatRoom)) {
         this.clearRoomMembership(ws);
       }
 
       room.join = ws;
-      room.inGame = false;
-      room.startedAt = null;
+      room.vacantUntil = undefined;
       room.updatedAt = Date.now();
-      room.joinMeta = null;
-      this.meta.set(ws, { room: roomCode, role: 'join', chatRoom: null });
-      jsonSend(ws, { t: 'room:joined', room: roomCode, seat: 'join', peers: 2 });
+      if (room.visibility === 'public' && !alreadyJoined && !resumingSeat) {
+        room.joinResumeKey = crypto.randomUUID();
+      }
+      this.meta.set(ws, { room: roomCode, role: 'join', chatRoom: alreadyJoined ? prev.chatRoom : null });
+      jsonSend(ws, {
+        t: 'room:joined', room: roomCode, seat: 'join', peers: room.host ? 2 : 1,
+        visibility: room.visibility, allowSpectators: room.allowSpectators, resumeKey: room.joinResumeKey,
+      });
 
-      jsonSend(room.host, { t: 'peer:joined', room: roomCode });
-      jsonSend(ws, { t: 'peer:joined', room: roomCode });
+      if (!alreadyJoined && room.host) {
+        jsonSend(room.host, { t: 'peer:joined', room: roomCode });
+        jsonSend(ws, { t: 'peer:joined', room: roomCode });
+      }
       return;
     }
 
     if (t === 'room:spectate') {
       const roomCode = this.normalizeRoomCode(msg.room);
-      const room = this.rooms.get(roomCode);
-      if (!roomCode || !room) {
+      const room = this.findRoom(roomCode);
+      if (!room?.configured || (msg.publicOnly === true && room.visibility !== 'public')) {
         this.sendErr(ws, 'room_not_found', 'Room not found.');
+        return;
+      }
+      if (room.closed || !room.allowSpectators || (msg.publicOnly === true && (!room.inGame || !room.join))) {
+        this.sendErr(ws, 'spectating_disabled', 'This room is not open to spectators.');
         return;
       }
       if (!room.host) {
@@ -792,7 +885,11 @@ export class LobbyDO {
       }
 
       const prev = this.meta.get(ws) ?? { room: null, role: null, chatRoom: null };
-      if (prev.room && (prev.role === 'host' || prev.role === 'join' || prev.role === 'spectator')) {
+      if (room.host === ws || room.join === ws) {
+        this.sendErr(ws, 'seat_conflict', 'You are already a player in this room.');
+        return;
+      }
+      if (prev.room || prev.chatRoom) {
         this.clearRoomMembership(ws);
       }
 
@@ -821,9 +918,7 @@ export class LobbyDO {
         if (oldRoom) {
           oldRoom.chat.delete(ws);
           this.broadcastChatPresence(prev.chatRoom, oldRoom);
-          if (!oldRoom.host && !oldRoom.join && oldRoom.spectators.size === 0 && oldRoom.chat.size === 0) {
-            this.rooms.delete(prev.chatRoom);
-          }
+          this.releaseEmptyRoom(prev.chatRoom, oldRoom);
         }
       }
       const room = this.ensureRoom(roomCode);
@@ -871,7 +966,11 @@ export class LobbyDO {
     }
 
     const room = this.rooms.get(sender.room);
-    if (room && t === 'setup' && (sender.role === 'host' || sender.role === 'join')) {
+    if (!room || (sender.role === 'host' && room.host !== ws) || (sender.role === 'join' && room.join !== ws)) {
+      this.sendErr(ws, 'not_in_room', 'Not in a room yet.');
+      return;
+    }
+    if (t === 'setup' && (sender.role === 'host' || sender.role === 'join')) {
       const meta = this.extractSetupMeta(msg);
       if (meta) {
         if (sender.role === 'host') room.hostMeta = meta;
@@ -879,14 +978,14 @@ export class LobbyDO {
         room.updatedAt = Date.now();
       }
     }
-    if (room && t === 'match:start' && sender.role === 'host') {
+    if (t === 'match:start' && sender.role === 'host' && room.join && !room.closed) {
       room.inGame = true;
       room.startedAt = Date.now();
       room.updatedAt = room.startedAt;
     }
 
     if (sender.role === 'host' && (t === 'spectator:start' || t === 'spectator:sync')) {
-      if (!room) return;
+      if (room.closed || !room.allowSpectators) return;
       for (const viewer of room.spectators) jsonSend(viewer, { ...msg, room: sender.room });
       return;
     }
@@ -896,13 +995,14 @@ export class LobbyDO {
       return;
     }
 
-    const peer = this.getPeer(room, sender.role);
-    if (!peer) {
-      // Match host behavior from existing relay: silently ignore before peer joins.
-      return;
+    if (t === 'match:left' && room.inGame) {
+      // Intentional departure is different from a dropped network connection.
+      room.closed = true;
+      room.updatedAt = Date.now();
     }
-
-    jsonSend(peer, { ...msg, room: sender.room });
+    if (!room.closed || t === 'match:left') {
+      jsonSend(this.getPeer(room, sender.role), { ...msg, room: sender.room });
+    }
   }
 
   private onDisconnect(ws: WebSocket) {

@@ -1,0 +1,3657 @@
+{
+  "asOf": "2026-11-20",
+  "set": "Frost Mage vs. Lavamancer",
+  "setCode": "008",
+  "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+  "imageSource": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+  "cards": [
+    {
+      "officialId": "cmwf94ojx006m08il8i6b9280",
+      "definition": {
+        "name": "Ancient Thaw",
+        "type": "Site",
+        "rarity": "Elite",
+        "element": "Air",
+        "elements": "None",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {},
+        "subTypes": [],
+        "rulesText": "Genesis → Cast an @ Beast from your collection here, disabled until your next turn.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-ancient_thaw-pd-s",
+        "imagePath": "/assets/Images/008-ancient_thaw-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1ikoGKQMsM_lvlvrwo4UpQjbttCReCfYP",
+      "printingSlug": "008-ancient_thaw-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94ow1009208ilm72tl989",
+      "definition": {
+        "name": "Arctic Fox",
+        "type": "Minion",
+        "rarity": "Exceptional",
+        "element": "Air",
+        "elements": "Air",
+        "cost": 1,
+        "attack": 1,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 1
+        },
+        "subTypes": [
+          "Beast"
+        ],
+        "rulesText": "Stealth, Can't be disabled\n\n(1), Banish this from your cemetery → An ally gains \"Stealth, Can't be disabled.\"",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-arctic_fox-pd-s",
+        "imagePath": "/assets/Images/008-arctic_fox-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1kT4R5DHsfpSRgzUpZiYMwgN6RqLiNW05",
+      "printingSlug": "008-arctic_fox-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94na8000508ilczogumwz",
+      "definition": {
+        "name": "Aria Wraith",
+        "type": "Minion",
+        "rarity": "Elite",
+        "element": "Air",
+        "elements": "Air",
+        "cost": 3,
+        "attack": 2,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 1
+        },
+        "subTypes": [
+          "Spirit"
+        ],
+        "rulesText": "Stealth\n\nBreak Stealth → Destroy all artifacts and disabled minions nearby.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-aria_wraith-pd-s",
+        "imagePath": "/assets/Images/008-aria_wraith-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1po9PDUOeRrJr_y8qR4Yprio7uEWibSnp",
+      "printingSlug": "008-aria_wraith-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94oaq004m08ilxbpaec3l",
+      "definition": {
+        "name": "Ash of Effort",
+        "type": "Magic",
+        "rarity": "Elite",
+        "element": "Fire",
+        "elements": "Fire",
+        "cost": 2,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "fire": 2
+        },
+        "subTypes": [],
+        "rulesText": "Sacrifice a site to draw three sites.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-ash_of_effort-pd-s",
+        "imagePath": "/assets/Images/008-ash_of_effort-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=14qMpvsokUqYNC7w51sDj-wfA_dXVgz46",
+      "printingSlug": "008-ash_of_effort-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94om6007608il9xulzc4e",
+      "definition": {
+        "name": "Avalanche",
+        "type": "Site",
+        "rarity": "Elite",
+        "element": "Air",
+        "elements": "Air",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 1
+        },
+        "subTypes": [],
+        "rulesText": "Trap (2) → Snow flows forward, carrying and disabling surface units until your next turn.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-avalanche-pd-s",
+        "imagePath": "/assets/Images/008-avalanche-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1JMCt81Af980LirZN2ZaZ5WasQdpoadfg",
+      "printingSlug": "008-avalanche-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94oto008c08ilpjpnfob7",
+      "definition": {
+        "name": "A Yeti So Shy",
+        "type": "Minion",
+        "rarity": "Elite",
+        "element": "Air",
+        "elements": "Air",
+        "cost": 3,
+        "attack": 4,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 2
+        },
+        "subTypes": [
+          "Giant"
+        ],
+        "rulesText": "Stealth, Outerbound",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-a_yeti_so_shy-pd-s",
+        "imagePath": "/assets/Images/008-a_yeti_so_shy-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1fKXWiLwDLGckbrutEZzefdQZ3klVJG6L",
+      "printingSlug": "008-a_yeti_so_shy-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94na4000208ilgax06oln",
+      "definition": {
+        "name": "Bearserker",
+        "type": "Minion",
+        "rarity": "Exceptional",
+        "element": "Water",
+        "elements": "Water",
+        "cost": 5,
+        "attack": 4,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "water": 1
+        },
+        "subTypes": [
+          "Beast",
+          "Mortal"
+        ],
+        "rulesText": "(W)(W) -- You may pay the difference in cost to transform a Mortal or Bear into Bearserker from hand, untapped.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-bearserker-pd-s",
+        "imagePath": "/assets/Images/008-bearserker-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=18idz2tZjMNnbOE4fite8sbUMEAsP1cHK",
+      "printingSlug": "008-bearserker-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94oi1006308ilcnbi0sr3",
+      "definition": {
+        "name": "Bouldermaw",
+        "type": "Site",
+        "rarity": "Elite",
+        "element": "Earth",
+        "elements": "Earth",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "earth": 1
+        },
+        "subTypes": [],
+        "rulesText": "Trap (6) → Roll a Rolling Boulder in your collection from here.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-bouldermaw-pd-s",
+        "imagePath": "/assets/Images/008-bouldermaw-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1hydOZaeYvfXM_hrjCTBMG1nBkkwaFr_X",
+      "printingSlug": "008-bouldermaw-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94ok0006o08ilmmz66vbl",
+      "definition": {
+        "name": "Chart",
+        "type": "Magic",
+        "rarity": "Ordinary",
+        "element": "Earth",
+        "elements": "Earth",
+        "cost": 2,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "earth": 2
+        },
+        "subTypes": [],
+        "rulesText": "Draw two sites.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-chart-pd-s",
+        "imagePath": "/assets/Images/008-chart-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=16vCDSt9harzSSkrpp-gqITMzTJlI6itw",
+      "printingSlug": "008-chart-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94na6000308ilp3weduz3",
+      "definition": {
+        "name": "Combusting Busts",
+        "type": "Site",
+        "rarity": "Ordinary",
+        "element": "Fire",
+        "elements": "Fire",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "fire": 1
+        },
+        "subTypes": [],
+        "rulesText": "Trap (4) → Deal 3 damage to each unit at another target adjacent location.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-combusting_busts-pd-s",
+        "imagePath": "/assets/Images/008-combusting_busts-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1UP7lyfXJ6Kr_DTZkn4BYpoW0IJCUVubh",
+      "printingSlug": "008-combusting_busts-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94na7000408ilsefolnvl",
+      "definition": {
+        "name": "Deep Snow",
+        "type": "Site",
+        "rarity": "Ordinary",
+        "element": "Air",
+        "elements": "Air",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 1
+        },
+        "subTypes": [],
+        "rulesText": "Trap (1) → Tap minions at target adjacent site. They don't untap the next time they would.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-deep_snow-pd-s",
+        "imagePath": "/assets/Images/008-deep_snow-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=10lYgjMJ6nV22jrobWBCfyrUcuizqpAnw",
+      "printingSlug": "008-deep_snow-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "sourceDiscrepancy": {
+        "apiRulesText": "Trap (1) → Tap minions at one adjacent site. They don't untap the next time they would.",
+        "apiRarity": "Ordinary",
+        "resolution": "The released face says target adjacent site; retain targeting and Ward interaction pending an explicit ruling."
+      },
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94omo007a08iljpllq6ns",
+      "definition": {
+        "name": "Dust Devil",
+        "type": "Minion",
+        "rarity": "Exceptional",
+        "element": "Fire",
+        "elements": "Fire",
+        "cost": 3,
+        "attack": 2,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "fire": 2
+        },
+        "subTypes": [
+          "Demon",
+          "Evil"
+        ],
+        "rulesText": "Movement +1\n\nTakes no damage while attacking.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-dust_devil-pd-s",
+        "imagePath": "/assets/Images/008-dust_devil-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1NcRLwxeJT2gNlwY86ZbJDfa_pWNvo4HG",
+      "printingSlug": "008-dust_devil-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94ocu005208ilojjp1r4v",
+      "definition": {
+        "name": "Emberleaf Dryad",
+        "type": "Minion",
+        "rarity": "Elite",
+        "element": "Earth",
+        "elements": "Earth, Fire",
+        "cost": 2,
+        "attack": 2,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "earth": 1,
+          "fire": 1
+        },
+        "subTypes": [
+          "Spirit"
+        ],
+        "rulesText": "Genesis → Play a site from the top of your atlas to an adjacent Rubble.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-emberleaf_dryad-pd-s",
+        "imagePath": "/assets/Images/008-emberleaf_dryad-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=14lHRWD4eI1hRO6hoMXXme7lXUj1GCtXF",
+      "printingSlug": "008-emberleaf_dryad-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94oz4009y08illbrbu13g",
+      "definition": {
+        "name": "Flametongue Newt",
+        "type": "Minion",
+        "rarity": "Ordinary",
+        "element": "Fire",
+        "elements": "Fire",
+        "cost": 2,
+        "attack": 1,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "fire": 2
+        },
+        "subTypes": [
+          "Beast"
+        ],
+        "rulesText": "Once on your turn, may just for fun, shoot a projectile that deals damage 1.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-flametongue_newt-pd-s",
+        "imagePath": "/assets/Images/008-flametongue_newt-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1no30Lc8-uVsGqP8R-v-CG4p1OYMyZmiy",
+      "printingSlug": "008-flametongue_newt-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94p0q00ak08ilk8spbcb8",
+      "definition": {
+        "name": "Flat Realm Society",
+        "type": "Minion",
+        "rarity": "Unique",
+        "element": "Earth",
+        "elements": "Earth",
+        "cost": 3,
+        "attack": 3,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "earth": 2
+        },
+        "subTypes": [
+          "Mortal"
+        ],
+        "rulesText": "Stealth\n\nEdges of the realm can't be connected, crossed, or shifted.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-flat_realm_society-pd-s",
+        "imagePath": "/assets/Images/008-flat_realm_society-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1c084lrfKI0iKZtN1bCaTUxICDLuGZAd4",
+      "printingSlug": "008-flat_realm_society-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94og6005n08ilwiih7wpj",
+      "definition": {
+        "name": "Frostbolt",
+        "type": "Magic",
+        "rarity": "Exceptional",
+        "element": "Air",
+        "elements": "Air, Water",
+        "cost": 3,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 1,
+          "water": 1
+        },
+        "subTypes": [],
+        "rulesText": "Shoot a 3-damage projectile. On impact, all adjacent units are disabled until your next turn.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-frostbolt-pd-s",
+        "imagePath": "/assets/Images/008-frostbolt-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1aZ_PmCtODAIpyjNM7wqWfJriTXXAiSIb",
+      "printingSlug": "008-frostbolt-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94o1q003i08ilfzj1kkdl",
+      "definition": {
+        "name": "Frost Breath",
+        "type": "Magic",
+        "rarity": "Exceptional",
+        "element": "Water",
+        "elements": "Water",
+        "cost": 4,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "water": 2
+        },
+        "subTypes": [],
+        "rulesText": "May be cast by a Beast or Spirit. Each unit at affected locations takes damage and is disabled until your next turn.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-frost_breath-pd-s",
+        "imagePath": "/assets/Images/008-frost_breath-pd-s.png"
+      },
+      "damagePattern": [
+        {
+          "dx": 0,
+          "dy": -2,
+          "damage": 1
+        },
+        {
+          "dx": -1,
+          "dy": -1,
+          "damage": 1
+        },
+        {
+          "dx": 0,
+          "dy": -1,
+          "damage": 2
+        },
+        {
+          "dx": 1,
+          "dy": -1,
+          "damage": 1
+        }
+      ],
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1wmm9tWC0QxZ3df46kdayRxJfU3qTB155",
+      "printingSlug": "008-frost_breath-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94npl001z08il68116yin",
+      "definition": {
+        "name": "Frost Elemental",
+        "type": "Minion",
+        "rarity": "Exceptional",
+        "element": "Air",
+        "elements": "Air, Water",
+        "cost": 4,
+        "attack": 4,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 2,
+          "water": 2
+        },
+        "subTypes": [
+          "Spirit"
+        ],
+        "rulesText": "Air and Water Spellcaster\n\nGenesis → Disable target adjacent unit until your next turn.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-frost_elemental-pd-s",
+        "imagePath": "/assets/Images/008-frost_elemental-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1sf9Rp7Jbs-toVhE-1YFbxFfUYNBZi2rY",
+      "printingSlug": "008-frost_elemental-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94nhp000r08illej6s6qr",
+      "definition": {
+        "name": "Frost Mage",
+        "type": "Avatar",
+        "rarity": "Elite",
+        "element": "Air",
+        "elements": "None",
+        "cost": null,
+        "attack": 1,
+        "defence": null,
+        "life": 20,
+        "thresholds": {},
+        "subTypes": [],
+        "rulesText": "Tap → Play or draw a site.\n\n(A)(A)(W)(W), (2), Once on your turn → Encase target nearby minion in ice. It is disabled and takes no damage until your next turn.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-frost_mage-pd-s",
+        "imagePath": "/assets/Images/008-frost_mage-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1zJ7Xb4BUPei4rprgnyD0M8rMvitw8HGR",
+      "printingSlug": "008-frost_mage-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94oz7009z08ilhw14ybti",
+      "definition": {
+        "name": "Full-tilt Goliaths",
+        "type": "Minion",
+        "rarity": "Elite",
+        "element": "Air",
+        "elements": "Air",
+        "cost": 7,
+        "attack": 5,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 2
+        },
+        "subTypes": [
+          "Giant"
+        ],
+        "rulesText": "Charge\n\nGenesis → Cover nearby sites with silencing snow until your next turn.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-full_tilt_goliaths-pd-s",
+        "imagePath": "/assets/Images/008-full_tilt_goliaths-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1zDVaGVQMQSDkXS3lnDpHTcmw9fPNe5nk",
+      "printingSlug": "008-full_tilt_goliaths-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94oth008908ilger87vqg",
+      "definition": {
+        "name": "Gnarled Laborers",
+        "type": "Minion",
+        "rarity": "Exceptional",
+        "element": "Fire",
+        "elements": "Fire",
+        "cost": 3,
+        "attack": 3,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "fire": 1
+        },
+        "subTypes": [
+          "Mortal"
+        ],
+        "rulesText": "Untaps the first time they take damage each turn.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-gnarled_laborers-pd-s",
+        "imagePath": "/assets/Images/008-gnarled_laborers-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1f7rHfSd0PR3A5uIeyP12LUdv52VovPTb",
+      "printingSlug": "008-gnarled_laborers-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94nt8002j08ilg3yf3jsx",
+      "definition": {
+        "name": "Ground Slam",
+        "type": "Magic",
+        "rarity": "Exceptional",
+        "element": "Earth",
+        "elements": "Earth, Fire",
+        "cost": 4,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "earth": 1,
+          "fire": 1
+        },
+        "subTypes": [],
+        "rulesText": "An ally strikes its site. Deal 2 damage to other units at nearby sites.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-ground_slam-pd-s",
+        "imagePath": "/assets/Images/008-ground_slam-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1Rxmi0s-t9b-H3ej_mOOdgFr0plT7Nd0I",
+      "printingSlug": "008-ground_slam-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94ozb00a008ilxwkgfvu3",
+      "definition": {
+        "name": "Hailstriker",
+        "type": "Minion",
+        "rarity": "Elite",
+        "element": "Air",
+        "elements": "Air, Water",
+        "cost": 4,
+        "attack": 3,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 1,
+          "water": 1
+        },
+        "subTypes": [
+          "Demon",
+          "Evil"
+        ],
+        "rulesText": "Ranged\n\nGenesis → Target an adjacent location. Each minion there takes 1 damage and is disabled until your next turn.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-hailstriker-pd-s",
+        "imagePath": "/assets/Images/008-hailstriker-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1_gn43c4iXCn6eqn0awdvbKgRUlROggl3",
+      "printingSlug": "008-hailstriker-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94om7007708ilbrcdzt9b",
+      "definition": {
+        "name": "Hibernal Legion",
+        "type": "Minion",
+        "rarity": "Elite",
+        "element": "Water",
+        "elements": "Water",
+        "cost": 6,
+        "attack": 5,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "water": 3
+        },
+        "subTypes": [
+          "Spirit"
+        ],
+        "rulesText": "At the end of your turn, freeze this site and other minions here. They're disabled until the Legion leaves the realm.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-hibernal_legion-pd-s",
+        "imagePath": "/assets/Images/008-hibernal_legion-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1RgMsWjBaKed1o_fkiDa6o97asH7QajVV",
+      "printingSlug": "008-hibernal_legion-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94ova008v08ilrpn3c59w",
+      "definition": {
+        "name": "Highgate Guide",
+        "type": "Minion",
+        "rarity": "Ordinary",
+        "element": "Air",
+        "elements": "Air",
+        "cost": 2,
+        "attack": 2,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 1
+        },
+        "subTypes": [
+          "Mortal"
+        ],
+        "rulesText": "Nearby allies are Protected from sites.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-highgate_guide-pd-s",
+        "imagePath": "/assets/Images/008-highgate_guide-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1ChCzsoJitjbS5X8dtqxjfEr41_g9WXKo",
+      "printingSlug": "008-highgate_guide-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94ozh00a108ilgiozsl1f",
+      "definition": {
+        "name": "Humming Hummocks",
+        "type": "Site",
+        "rarity": "Elite",
+        "element": "Earth",
+        "elements": "Earth",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "earth": 1
+        },
+        "subTypes": [],
+        "rulesText": "Genesis → Until your next turn, nearby allies are Protected from all but units.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-humming_hummocks-pd-s",
+        "imagePath": "/assets/Images/008-humming_hummocks-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1f8CHkAkhOlvhvXpoGUQ-2mDWgmH6J3JY",
+      "printingSlug": "008-humming_hummocks-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94nwf002y08il951dqg5v",
+      "definition": {
+        "name": "Icicle Dome",
+        "type": "Site",
+        "rarity": "Elite",
+        "element": "Air",
+        "elements": "Air",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 1
+        },
+        "subTypes": [],
+        "rulesText": "Trap (1) → Destroy target adjacent disabled or immobile minion.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-icicle_dome-pd-s",
+        "imagePath": "/assets/Images/008-icicle_dome-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1jefK1W5WX39E51HxREXL4-rAEMVlwf8c",
+      "printingSlug": "008-icicle_dome-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94oa9004l08ilpvkytv1g",
+      "definition": {
+        "name": "Jormungand",
+        "type": "Minion",
+        "rarity": "Unique",
+        "element": "Water",
+        "elements": "Water",
+        "cost": 7,
+        "attack": 10,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "water": 3
+        },
+        "subTypes": [
+          "Monster",
+          "Evil"
+        ],
+        "rulesText": "Occupies all outer locations safely, and can't be modified.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-jormungand-pd-s",
+        "imagePath": "/assets/Images/008-jormungand-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1vUr0uYOPiPgU7ZJy9TCVvtvgsQv7HLQJ",
+      "printingSlug": "008-jormungand-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94nnd001n08il4m7pm5lo",
+      "definition": {
+        "name": "Jussi Puffins",
+        "type": "Minion",
+        "rarity": "Exceptional",
+        "element": "Air",
+        "elements": "Air, Water",
+        "cost": 2,
+        "attack": 2,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 1,
+          "water": 1
+        },
+        "subTypes": [
+          "Beast"
+        ],
+        "rulesText": "Airborne, Submerge\n\nCan move as if the opposite edges of the realm were connected.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-jussi_puffins-pd-s",
+        "imagePath": "/assets/Images/008-jussi_puffins-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1-VlO-Duod7Gh-vb2LPnJfSZKxQgpGgYN",
+      "printingSlug": "008-jussi_puffins-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94om7007808ilwjxqq3j6",
+      "definition": {
+        "name": "King Krakalak",
+        "type": "Minion",
+        "rarity": "Unique",
+        "element": "Fire",
+        "elements": "Fire",
+        "cost": 8,
+        "attack": 8,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "fire": 3
+        },
+        "subTypes": [
+          "Demon",
+          "Royalty",
+          "Evil"
+        ],
+        "rulesText": "Genesis → Sacrifice this site to deal damage to each other unit at affected sites:",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-king_krakalak-pd-s",
+        "imagePath": "/assets/Images/008-king_krakalak-pd-s.png"
+      },
+      "damagePattern": [
+        {
+          "dx": -1,
+          "dy": -1,
+          "damage": 3
+        },
+        {
+          "dx": 0,
+          "dy": -1,
+          "damage": 3
+        },
+        {
+          "dx": 1,
+          "dy": -1,
+          "damage": 3
+        },
+        {
+          "dx": -1,
+          "dy": 0,
+          "damage": 3
+        },
+        {
+          "dx": 0,
+          "dy": 0,
+          "damage": 5
+        },
+        {
+          "dx": 1,
+          "dy": 0,
+          "damage": 3
+        },
+        {
+          "dx": -1,
+          "dy": 1,
+          "damage": 3
+        },
+        {
+          "dx": 0,
+          "dy": 1,
+          "damage": 3
+        },
+        {
+          "dx": 1,
+          "dy": 1,
+          "damage": 3
+        }
+      ],
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1T2V29j4xSwQeQvsYT1eh0k8bIL3Ws9pD",
+      "printingSlug": "008-king_krakalak-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94nna001m08ilwa6q7m5n",
+      "definition": {
+        "name": "Landslide",
+        "type": "Site",
+        "rarity": "Ordinary",
+        "element": "Earth",
+        "elements": "Earth",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "earth": 1
+        },
+        "subTypes": [],
+        "rulesText": "Trap (2) → Swap this site with another adjacent site.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-landslide-pd-s",
+        "imagePath": "/assets/Images/008-landslide-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1NpqmGvWa_zFmMEJP-3-66vF5qU_lxarU",
+      "printingSlug": "008-landslide-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94o5r003y08iluwr10phw",
+      "definition": {
+        "name": "Lava Elemental",
+        "type": "Minion",
+        "rarity": "Exceptional",
+        "element": "Earth",
+        "elements": "Earth, Fire",
+        "cost": 4,
+        "attack": 4,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "earth": 2,
+          "fire": 2
+        },
+        "subTypes": [
+          "Spirit"
+        ],
+        "rulesText": "Earth and Fire Spellcaster\n\nGenesis → Deal 2 damage to target adjacent unit.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-lava_elemental-pd-s",
+        "imagePath": "/assets/Images/008-lava_elemental-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1EQ5KYov20qftkPig6m-apJods1epWAd4",
+      "printingSlug": "008-lava_elemental-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94nne001o08ilop34gsty",
+      "definition": {
+        "name": "Lavamancer",
+        "type": "Avatar",
+        "rarity": "Elite",
+        "element": "Fire",
+        "elements": "None",
+        "cost": null,
+        "attack": 1,
+        "defence": null,
+        "life": 20,
+        "thresholds": {},
+        "subTypes": [],
+        "rulesText": "Tap → Play or draw a site.\n\n(E)(E)(F)(F), (3) → Pull apart a partial row or column, filling the resulting void with Rubble that deals 1 damage to minions near it.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-lavamancer-pd-s",
+        "imagePath": "/assets/Images/008-lavamancer-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1U9En0fI0gR5-OLxE43tjE7CC25YTKH9f",
+      "printingSlug": "008-lavamancer-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94ocr005108il7xkuzlgx",
+      "definition": {
+        "name": "Lone Wolf",
+        "type": "Minion",
+        "rarity": "Exceptional",
+        "element": "Air",
+        "elements": "Air",
+        "cost": 3,
+        "attack": 3,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 1
+        },
+        "subTypes": [
+          "Beast"
+        ],
+        "rulesText": "Stealth\n\nCan and must be cast to any location without allies nearby.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-lone_wolf-pd-s",
+        "imagePath": "/assets/Images/008-lone_wolf-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1S9cg-HmWzsirOxHHjcoi7qaJYYplowhf",
+      "printingSlug": "008-lone_wolf-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94nr8002608ilrsn39942",
+      "definition": {
+        "name": "Man-made Ice Age",
+        "type": "Aura",
+        "rarity": "Unique",
+        "element": "Water",
+        "elements": "Water",
+        "cost": 6,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "water": 3
+        },
+        "subTypes": [],
+        "rulesText": "Minions and artifacts atop affected sites are disabled.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-man_made_ice_age-pd-s",
+        "imagePath": "/assets/Images/008-man_made_ice_age-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1QWfI3roGavw3obTddpxpt7Uey1QIZgOD",
+      "printingSlug": "008-man_made_ice_age-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94oro007r08il68lhyb4i",
+      "definition": {
+        "name": "Myrmidons",
+        "type": "Minion",
+        "rarity": "Elite",
+        "element": "Earth",
+        "elements": "Earth",
+        "cost": 6,
+        "attack": 0,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "earth": 3
+        },
+        "subTypes": [
+          "Beast"
+        ],
+        "rulesText": "Burrowing\n\nHas +1 power for each site in their span of land.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-myrmidons-pd-s",
+        "imagePath": "/assets/Images/008-myrmidons-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=19d4sX88ZZbuVx598csUpuSyVricGa4SC",
+      "printingSlug": "008-myrmidons-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94oem005e08il1bkfvvtn",
+      "definition": {
+        "name": "Namira Cheetah",
+        "type": "Minion",
+        "rarity": "Ordinary",
+        "element": "Fire",
+        "elements": "Fire",
+        "cost": 2,
+        "attack": 2,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "fire": 1
+        },
+        "subTypes": [
+          "Beast"
+        ],
+        "rulesText": "Movement +3",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-namira_cheetah-pd-s",
+        "imagePath": "/assets/Images/008-namira_cheetah-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1ZALSsB6g8gPIl5tMsImFQb7X_rQ6GI-j",
+      "printingSlug": "008-namira_cheetah-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94oco005008ilvil7q6jy",
+      "definition": {
+        "name": "Nanurluk",
+        "type": "Minion",
+        "rarity": "Unique",
+        "element": "Water",
+        "elements": "Water",
+        "cost": 6,
+        "attack": 6,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "water": 3
+        },
+        "subTypes": [
+          "Spirit",
+          "Beast"
+        ],
+        "rulesText": "Has Charge if there are Bears or sites in your cemetery.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-nanurluk-pd-s",
+        "imagePath": "/assets/Images/008-nanurluk-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1teAmaUVVrzfLeMAFbQC5aEGaDkMJ48u6",
+      "printingSlug": "008-nanurluk-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "sourceDiscrepancy": {
+        "apiSubTypes": [
+          "Spirit"
+        ],
+        "resolution": "Printing 008-nanurluk-pd-s says Spirit Beast; restore the printed Beast subtype omitted by the API."
+      },
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94nud002n08ilxfrhzcvu",
+      "definition": {
+        "name": "None Survive the Sun",
+        "type": "Aura",
+        "rarity": "Unique",
+        "element": "Fire",
+        "elements": "Fire",
+        "cost": 6,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "fire": 3
+        },
+        "subTypes": [],
+        "rulesText": "At the end of each turn, minions on the surface burn. Those here take 20 damage, those elsewhere take 1. Then the sun moves one step westward, or it is dispelled.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-none_survive_the_sun-pd-s",
+        "imagePath": "/assets/Images/008-none_survive_the_sun-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1f2IMZMZ64JXDSPqAqpuxMaWrMmxMYVUl",
+      "printingSlug": "008-none_survive_the_sun-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94p0z00am08ilm9q8lfaw",
+      "definition": {
+        "name": "Pass-plug Serpent",
+        "type": "Minion",
+        "rarity": "Elite",
+        "element": "Earth",
+        "elements": "Earth",
+        "cost": 4,
+        "attack": 4,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "earth": 2
+        },
+        "subTypes": [
+          "Beast"
+        ],
+        "rulesText": "Burrowing\n\nWhenever an enemy enters the surface of a nearby allied site, if the Serpent is underground, it may unburrow there.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-pass_plug_serpent-pd-s",
+        "imagePath": "/assets/Images/008-pass_plug_serpent-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=16cHy_gTjVov1UB9yNehasHQcZ6iiNwrr",
+      "printingSlug": "008-pass_plug_serpent-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94p1000an08ilrdigs4xa",
+      "definition": {
+        "name": "Permafrost",
+        "type": "Site",
+        "rarity": "Elite",
+        "element": "Water",
+        "elements": "Water",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "water": 1
+        },
+        "subTypes": [],
+        "rulesText": "Disable effects on minions here are permanent, but are removed if they leave.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-permafrost-pd-s",
+        "imagePath": "/assets/Images/008-permafrost-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=12ed6SX_TgI2SSkYk5X8a4wnMVA6TQdPa",
+      "printingSlug": "008-permafrost-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94oti008a08ilf87xvs2w",
+      "definition": {
+        "name": "Polar Shift",
+        "type": "Magic",
+        "rarity": "Unique",
+        "element": "Air",
+        "elements": "Air, Water",
+        "cost": 3,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 2,
+          "water": 2
+        },
+        "subTypes": [],
+        "rulesText": "Shift the realm north or south, moving all sites one step as if the top and bottom edges were connected. Draw a spell.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-polar_shift-pd-s",
+        "imagePath": "/assets/Images/008-polar_shift-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1Eim4tHGjTNXOS-RdtdMd-jqXOqURgsyv",
+      "printingSlug": "008-polar_shift-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94oma007908ilbcyolpjm",
+      "definition": {
+        "name": "Reed Cord Measurer",
+        "type": "Minion",
+        "rarity": "Ordinary",
+        "element": "Earth",
+        "elements": "Earth",
+        "cost": 3,
+        "attack": 1,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "earth": 1
+        },
+        "subTypes": [
+          "Mortal"
+        ],
+        "rulesText": "Genesis → Play or draw a site.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-reed_cord_measurer-pd-s",
+        "imagePath": "/assets/Images/008-reed_cord_measurer-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1TN_bofoAUSOQG_dmVZcEyIqA1WbT2Llu",
+      "printingSlug": "008-reed_cord_measurer-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94os8007u08ilom8ahps0",
+      "definition": {
+        "name": "Research",
+        "type": "Magic",
+        "rarity": "Ordinary",
+        "element": "Air",
+        "elements": "Air",
+        "cost": 3,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 2
+        },
+        "subTypes": [],
+        "rulesText": "Draw two spells.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-research-pd-s",
+        "imagePath": "/assets/Images/008-research-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1uIkXyPAx691mD9yC1dWxFhiVHCNl4gZn",
+      "printingSlug": "008-research-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94oxc009g08il4sa9vihw",
+      "definition": {
+        "name": "Rite of Eruption",
+        "type": "Aura",
+        "rarity": "Unique",
+        "element": "Earth",
+        "elements": "Earth, Fire",
+        "cost": 5,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "earth": 2,
+          "fire": 2
+        },
+        "subTypes": [],
+        "rulesText": "Conjure to a single site. At the start of your turn, deal damage to each unit at affected sites, then destroy everything in this square.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-rite_of_eruption-pd-s",
+        "imagePath": "/assets/Images/008-rite_of_eruption-pd-s.png"
+      },
+      "damagePattern": [
+        {
+          "dx": -1,
+          "dy": -1,
+          "damage": 1
+        },
+        {
+          "dx": 0,
+          "dy": -1,
+          "damage": 3
+        },
+        {
+          "dx": 1,
+          "dy": -1,
+          "damage": 1
+        },
+        {
+          "dx": -1,
+          "dy": 0,
+          "damage": 3
+        },
+        {
+          "dx": 0,
+          "dy": 0,
+          "damage": 5
+        },
+        {
+          "dx": 1,
+          "dy": 0,
+          "damage": 3
+        },
+        {
+          "dx": -1,
+          "dy": 1,
+          "damage": 1
+        },
+        {
+          "dx": 0,
+          "dy": 1,
+          "damage": 3
+        },
+        {
+          "dx": 1,
+          "dy": 1,
+          "damage": 1
+        }
+      ],
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=129CfIS778TNVlK_c8wxE_ns5XPU58IHa",
+      "printingSlug": "008-rite_of_eruption-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94ou5008f08il1a3ycz0a",
+      "definition": {
+        "name": "Runeling",
+        "type": "Minion",
+        "rarity": "Exceptional",
+        "element": "Air",
+        "elements": "Air",
+        "cost": 2,
+        "attack": 1,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 1
+        },
+        "subTypes": [
+          "Mortal"
+        ],
+        "rulesText": "Spellcaster\n\nGenesis → Draws his own spell, which only he can cast.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-runeling-pd-s",
+        "imagePath": "/assets/Images/008-runeling-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1X7qNRvbtO-UKj9Y2A5c-UzlIb81tvQZ9",
+      "printingSlug": "008-runeling-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "sourceDiscrepancy": {
+        "apiRulesText": "Spellcaster\n\nGenesis → Draws his own spell, which only he can cast.",
+        "apiRarity": "Ordinary",
+        "resolution": "The released face and printing slot are Exceptional; retain that rarity rather than the conflicting API Ordinary field."
+      },
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94p2l00b308il7x17xep5",
+      "definition": {
+        "name": "Scoria",
+        "type": "Site",
+        "rarity": "Elite",
+        "element": "Air",
+        "elements": "None",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {},
+        "subTypes": [],
+        "rulesText": "Your (E) and (F) are equal to the higher of the two.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-scoria-pd-s",
+        "imagePath": "/assets/Images/008-scoria-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1XY-SdzBmIyGtgbFuL6RG6riWWYNSvUdH",
+      "printingSlug": "008-scoria-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94o2j003j08ilgizends7",
+      "definition": {
+        "name": "Shatter",
+        "type": "Magic",
+        "rarity": "Exceptional",
+        "element": "Air",
+        "elements": "Air",
+        "cost": 1,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 1
+        },
+        "subTypes": [],
+        "rulesText": "Destroy a nearby target artifact or disabled minion.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-shatter-pd-s",
+        "imagePath": "/assets/Images/008-shatter-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1XPogpW1eHAzpGZ06w5pxOXh0CYkqGpng",
+      "printingSlug": "008-shatter-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94og6005m08il816nlkdb",
+      "definition": {
+        "name": "Sissi Marksmen",
+        "type": "Minion",
+        "rarity": "Exceptional",
+        "element": "Air",
+        "elements": "Air",
+        "cost": 2,
+        "attack": 2,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 2
+        },
+        "subTypes": [
+          "Mortal"
+        ],
+        "rulesText": "Ranged\n\nMay shoot across the top and bottom edges of the realm.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-sissi_marksmen-pd-s",
+        "imagePath": "/assets/Images/008-sissi_marksmen-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1uvoTExho7ZjZW_WILTw-08yQc8XJGvlN",
+      "printingSlug": "008-sissi_marksmen-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94os3007t08ilekronept",
+      "definition": {
+        "name": "Slag Slug",
+        "type": "Minion",
+        "rarity": "Exceptional",
+        "element": "Earth",
+        "elements": "Earth, Fire",
+        "cost": 4,
+        "attack": 4,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "earth": 1,
+          "fire": 1
+        },
+        "subTypes": [
+          "Beast"
+        ],
+        "rulesText": "Whenever the Slug leaves a site, it deals 2 damage to units there.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-slag_slug-pd-s",
+        "imagePath": "/assets/Images/008-slag_slug-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=11eAWD8V_ziyA4nPINV5HlizdZ_DKpVFR",
+      "printingSlug": "008-slag_slug-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94ovd008x08ilkyhjpqj4",
+      "definition": {
+        "name": "Slide",
+        "type": "Magic",
+        "rarity": "Exceptional",
+        "element": "Air",
+        "elements": "Air",
+        "cost": 2,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 2
+        },
+        "subTypes": [],
+        "rulesText": "Slide an ally or disabled enemy as far as possible in a cardinal direction. Draw a spell.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-slide-pd-s",
+        "imagePath": "/assets/Images/008-slide-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=12Ezm1qs9N6zGNieebSyXowRjYM9BCQ9X",
+      "printingSlug": "008-slide-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94ofr005j08ildkouaczf",
+      "definition": {
+        "name": "Smoldering Hollow",
+        "type": "Site",
+        "rarity": "Elite",
+        "element": "Fire",
+        "elements": "Fire",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "fire": 1
+        },
+        "subTypes": [],
+        "rulesText": "Genesis → Damage dealt to nearby units is increased by 1 this turn.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-smoldering_hollow-pd-s",
+        "imagePath": "/assets/Images/008-smoldering_hollow-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1nQ2aIknSbf5HZpvSg9WXgGmh_kTdMk96",
+      "printingSlug": "008-smoldering_hollow-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94o0q003g08ill52k8222",
+      "definition": {
+        "name": "Snapjaw Raptor",
+        "type": "Minion",
+        "rarity": "Exceptional",
+        "element": "Fire",
+        "elements": "Fire",
+        "cost": 2,
+        "attack": 2,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "fire": 2
+        },
+        "subTypes": [
+          "Beast"
+        ],
+        "rulesText": "Charge, Stealth",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-snapjaw_raptor-pd-s",
+        "imagePath": "/assets/Images/008-snapjaw_raptor-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1xqzcRkWo-ZYd9RdrxKHkDlpjrjxnICx6",
+      "printingSlug": "008-snapjaw_raptor-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94nzi003608ilrrudbktr",
+      "definition": {
+        "name": "Southpaw Dyrodor",
+        "type": "Minion",
+        "rarity": "Exceptional",
+        "element": "Earth",
+        "elements": "Earth",
+        "cost": 4,
+        "attack": 4,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "earth": 2
+        },
+        "subTypes": [
+          "Beast"
+        ],
+        "rulesText": "Tap → Dyrodor swings its tail left to right, dealing damage to each unit at affected locations.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-southpaw_dyrodor-pd-s",
+        "imagePath": "/assets/Images/008-southpaw_dyrodor-pd-s.png"
+      },
+      "damagePattern": [
+        {
+          "dx": -1,
+          "dy": -1,
+          "damage": 3
+        },
+        {
+          "dx": 0,
+          "dy": -1,
+          "damage": 2
+        },
+        {
+          "dx": 1,
+          "dy": -1,
+          "damage": 1
+        },
+        {
+          "dx": -1,
+          "dy": 0,
+          "damage": 4
+        }
+      ],
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=11Ni8jcJgori6xcZhJv4j3USo9JY0nXTE",
+      "printingSlug": "008-southpaw_dyrodor-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94p6e00c808ilupdpkcfa",
+      "definition": {
+        "name": "Spike Trap",
+        "type": "Site",
+        "rarity": "Ordinary",
+        "element": "Earth",
+        "elements": "Earth",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "earth": 1
+        },
+        "subTypes": [],
+        "rulesText": "Trap (1) → Deal 3 damage to a unit here.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-spike_trap-pd-s",
+        "imagePath": "/assets/Images/008-spike_trap-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1vGOEL5elk92R6tjVxvA7963Yv393GtWd",
+      "printingSlug": "008-spike_trap-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94od0005408ilyvpcaniv",
+      "definition": {
+        "name": "Springstem Meadow",
+        "type": "Site",
+        "rarity": "Ordinary",
+        "element": "Air",
+        "elements": "Air",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 1
+        },
+        "subTypes": [],
+        "rulesText": "Trap (1) → Fling a unit atop this site onto a nearby site.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-springstem_meadow-pd-s",
+        "imagePath": "/assets/Images/008-springstem_meadow-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1zYHgXBcKAdrMegk8STC3LUSOL9yyhA8s",
+      "printingSlug": "008-springstem_meadow-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94ofz005l08il3mygv6ie",
+      "definition": {
+        "name": "Stiff-pitch Witch",
+        "type": "Minion",
+        "rarity": "Elite",
+        "element": "Earth",
+        "elements": "Earth",
+        "cost": 4,
+        "attack": 4,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "earth": 1
+        },
+        "subTypes": [
+          "Spirit"
+        ],
+        "rulesText": "Tap, Banish a dead minion → Target a location up to three steps away. Each unit there takes 2 damage.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-stiff_pitch_witch-pd-s",
+        "imagePath": "/assets/Images/008-stiff_pitch_witch-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1IgPGCmgZeIhtMUCl2WIff1J9ftnLTyxE",
+      "printingSlug": "008-stiff_pitch_witch-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94p7m00co08ils53p8v2s",
+      "definition": {
+        "name": "Stomping Mammoth",
+        "type": "Minion",
+        "rarity": "Exceptional",
+        "element": "Water",
+        "elements": "Water",
+        "cost": 4,
+        "attack": 4,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "water": 1
+        },
+        "subTypes": [
+          "Beast"
+        ],
+        "rulesText": "While attacking, the Mammoth's excess damage is dealt to its site.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-stomping_mammoth-pd-s",
+        "imagePath": "/assets/Images/008-stomping_mammoth-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1K6V7_LnHBFZXqUixQqj9E1exGzyJUxeV",
+      "printingSlug": "008-stomping_mammoth-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94ort007s08ilc0iu0j3l",
+      "definition": {
+        "name": "Sulfur Vents",
+        "type": "Site",
+        "rarity": "Ordinary",
+        "element": "Fire",
+        "elements": "Fire",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "fire": 1
+        },
+        "subTypes": [],
+        "rulesText": "Trap (1) → Deal 1 damage to each adjacent minion.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-sulfur_vents-pd-s",
+        "imagePath": "/assets/Images/008-sulfur_vents-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1oUPaXqzUMZutw1sMLlY6Ic7frtaQOUGw",
+      "printingSlug": "008-sulfur_vents-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94oic006508iloe9m3gog",
+      "definition": {
+        "name": "Sunspear Tribe",
+        "type": "Minion",
+        "rarity": "Ordinary",
+        "element": "Earth",
+        "elements": "Earth",
+        "cost": 3,
+        "attack": 3,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "earth": 2
+        },
+        "subTypes": [
+          "Mortal"
+        ],
+        "rulesText": "Once per game → Throw a projectile that deals 1 damage.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-sunspear_tribe-pd-s",
+        "imagePath": "/assets/Images/008-sunspear_tribe-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1ge-2ZtIJCi3suQImBDyr53nQ5tuqzYbM",
+      "printingSlug": "008-sunspear_tribe-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94ovk008y08ilszcssan1",
+      "definition": {
+        "name": "Supervolcano",
+        "type": "Site",
+        "rarity": "Unique",
+        "element": "Fire",
+        "elements": "Fire",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "fire": 1
+        },
+        "subTypes": [],
+        "rulesText": "(F)(F)(F) -- Trap (7) → All minions on the surface take 20 damage.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-supervolcano-pd-s",
+        "imagePath": "/assets/Images/008-supervolcano-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1rkde2erGmHsUWjnE0xZOLSxcIS3tEUBV",
+      "printingSlug": "008-supervolcano-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94o4r003r08ilwlwzt0hc",
+      "definition": {
+        "name": "Swealand Longship",
+        "type": "Minion",
+        "rarity": "Exceptional",
+        "element": "Water",
+        "elements": "Water",
+        "cost": 4,
+        "attack": 4,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "water": 2
+        },
+        "subTypes": [
+          "Mortal"
+        ],
+        "rulesText": "Once on your turn, may move to an adjacent water site.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-swealand_longship-pd-s",
+        "imagePath": "/assets/Images/008-swealand_longship-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1TFfYWLUQtdUk1dhUDe1YvYSP0HzvjFv8",
+      "printingSlug": "008-swealand_longship-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94ohx006108ilqudmhd8d",
+      "definition": {
+        "name": "Terraform",
+        "type": "Magic",
+        "rarity": "Unique",
+        "element": "Earth",
+        "elements": "Earth",
+        "cost": 1,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "earth": 3
+        },
+        "subTypes": [],
+        "rulesText": "Replace sites in this column with ones from the top of their controller's atlas, starting at your back row going forwards.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-terraform-pd-s",
+        "imagePath": "/assets/Images/008-terraform-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1C15LaDewGrsbFVVl6Z7ubYHgc14aHs1U",
+      "printingSlug": "008-terraform-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94ox8009f08iljm4r0px3",
+      "definition": {
+        "name": "The White Death",
+        "type": "Minion",
+        "rarity": "Unique",
+        "element": "Air",
+        "elements": "Air",
+        "cost": 2,
+        "attack": 2,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 2
+        },
+        "subTypes": [
+          "Mortal"
+        ],
+        "rulesText": "Ranged 3, Stealth\n\nLethal while Stealthed.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-the_white_death-pd-s",
+        "imagePath": "/assets/Images/008-the_white_death-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1M7vyKe20k4Z_cnZhgd3fep1niJf08ipl",
+      "printingSlug": "008-the_white_death-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94p1y00av08ilnuu74jev",
+      "definition": {
+        "name": "Trapper's Rest",
+        "type": "Site",
+        "rarity": "Exceptional",
+        "element": "Earth",
+        "elements": "Earth",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "earth": 1
+        },
+        "subTypes": [],
+        "rulesText": "Genesis → You may reactivate an adjacent Trap for (1) less.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-trappers_rest-pd-s",
+        "imagePath": "/assets/Images/008-trappers_rest-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1VXwfNXf-UWoUckZgO1etiFqEpn9qt_Dy",
+      "printingSlug": "008-trappers_rest-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94p4d00bm08il4uba0i3a",
+      "definition": {
+        "name": "Tundra",
+        "type": "Site",
+        "rarity": "Elite",
+        "element": "Air",
+        "elements": "None",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {},
+        "subTypes": [],
+        "rulesText": "Your (A) and (W) are equal to the higher of the two.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-tundra-pd-s",
+        "imagePath": "/assets/Images/008-tundra-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1xir1c1KCTIlmk0htePt3zhZIhvE8BwJM",
+      "printingSlug": "008-tundra-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94oxi009i08ilmuirwbnn",
+      "definition": {
+        "name": "Tusslin' Trolls",
+        "type": "Minion",
+        "rarity": "Elite",
+        "element": "Earth",
+        "elements": "Earth",
+        "cost": 5,
+        "attack": 4,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "earth": 2
+        },
+        "subTypes": [
+          "Giant"
+        ],
+        "rulesText": "At the end of your turn, strike target adjacent minion for D6 damage.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-tusslin_trolls-pd-s",
+        "imagePath": "/assets/Images/008-tusslin_trolls-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1mpuwpCQ_P1f-dQ_MdllocfxYHOJtm4WZ",
+      "printingSlug": "008-tusslin_trolls-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94p7q00cq08il5sh6qiy4",
+      "definition": {
+        "name": "Volcanic Eruption",
+        "type": "Site",
+        "rarity": "Exceptional",
+        "element": "Fire",
+        "elements": "Fire",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "fire": 1
+        },
+        "subTypes": [],
+        "rulesText": "Trap (2) → Shoot three 1-damage projectiles in different cardinal directions.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-volcanic_eruption-pd-s",
+        "imagePath": "/assets/Images/008-volcanic_eruption-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1r20iWlLIo3pr10FyxyNKzKn-XFO7ahvn",
+      "printingSlug": "008-volcanic_eruption-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    },
+    {
+      "officialId": "cmwf94o84004408ila16n6wd6",
+      "definition": {
+        "name": "When the Peaks Fell",
+        "type": "Magic",
+        "rarity": "Unique",
+        "element": "Air",
+        "elements": "Air",
+        "cost": 5,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 3
+        },
+        "subTypes": [],
+        "rulesText": "Choose any number of allied sites. Snow rolls forward from them, picking up surface units in its path and carrying them as far as possible. When it stops, they take 3 damage and are disabled until your next turn.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-when_the_peaks_fell-pd-s",
+        "imagePath": "/assets/Images/008-when_the_peaks_fell-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1NAjBWdZHXkUGL9HwtbipgCbh2dObRX61",
+      "printingSlug": "008-when_the_peaks_fell-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": true
+    }
+  ],
+  "reprints": [
+    {
+      "officialId": "cmt8680h305h7nwcysyt5ut6m",
+      "definition": {
+        "name": "Active Volcano",
+        "type": "Site",
+        "rarity": "Exceptional",
+        "element": "Fire",
+        "elements": "Fire, Fire",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "fire": 2
+        },
+        "subTypes": [],
+        "rulesText": "",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-active_volcano-pd-s",
+        "imagePath": "/assets/Images/008-active_volcano-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1snXPFZPB5e1vAa_3O20oBhaddNEjnPeZ",
+      "printingSlug": "008-active_volcano-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt85x1xv0018nwcyiqskwodh",
+      "definition": {
+        "name": "Amazon Warriors",
+        "type": "Minion",
+        "rarity": "Ordinary",
+        "element": "Earth",
+        "elements": "Earth",
+        "cost": 5,
+        "attack": 5,
+        "defence": 5,
+        "life": null,
+        "thresholds": {
+          "earth": 1
+        },
+        "subTypes": [
+          "Mortal"
+        ],
+        "rulesText": "",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-amazon_warriors-pd-s",
+        "imagePath": "/assets/Images/008-amazon_warriors-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1_mPn4P0aXIoHAI28WJ9pwGO9uD2VWFjq",
+      "printingSlug": "008-amazon_warriors-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt8650ly045anwcyx5r78ec6",
+      "definition": {
+        "name": "Arc Lightning",
+        "type": "Magic",
+        "rarity": "Ordinary",
+        "element": "Air",
+        "elements": "Air",
+        "cost": 4,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 2
+        },
+        "subTypes": [],
+        "rulesText": "Deal 4 damage to target nearby unit.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-arc_lightning-pd-s",
+        "imagePath": "/assets/Images/008-arc_lightning-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1_Ea9tXq4PsmA-bWShQcZKMFD0bILRPIK",
+      "printingSlug": "008-arc_lightning-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt85x3pj0028nwcy3k3ky9sa",
+      "definition": {
+        "name": "Blaze",
+        "type": "Magic",
+        "rarity": "Exceptional",
+        "element": "Fire",
+        "elements": "Fire",
+        "cost": 3,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "fire": 1
+        },
+        "subTypes": [],
+        "rulesText": "This turn, give an ally Movement +2, it can't be intercepted, and it leaves a trail of fire at departed locations. When it stops, each unit along the trail takes 2 damage.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-blaze-pd-s",
+        "imagePath": "/assets/Images/008-blaze-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1SyoImoHW-OeaezcG7mMhqFfhhnjD5Y8v",
+      "printingSlug": "008-blaze-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt85ydbk00rinwcy4cm1oruo",
+      "definition": {
+        "name": "Blizzard",
+        "type": "Aura",
+        "rarity": "Ordinary",
+        "element": "Water",
+        "elements": "Water",
+        "cost": 1,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "water": 1
+        },
+        "subTypes": [],
+        "rulesText": "Affected sites and units atop them can't be attacked or intercepted.\n\nAt the start of your turn, dispel Blizzard.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-blizzard-pd-s",
+        "imagePath": "/assets/Images/008-blizzard-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=12yQjgimo25aZS45J8GZiLmjyrCysa44q",
+      "printingSlug": "008-blizzard-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt85y6tw00nwnwcyrbm594jv",
+      "definition": {
+        "name": "Boil",
+        "type": "Magic",
+        "rarity": "Ordinary",
+        "element": "Fire",
+        "elements": "Fire",
+        "cost": 3,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "fire": 2
+        },
+        "subTypes": [],
+        "rulesText": "Destroy all minions occupying target water site up to two steps away.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-boil-pd-s",
+        "imagePath": "/assets/Images/008-boil-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1L1fle2ho4dEvYre45nmZXcg-SjoUhsPu",
+      "printingSlug": "008-boil-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt85x8y60054nwcyj7cco5p1",
+      "definition": {
+        "name": "Bury",
+        "type": "Magic",
+        "rarity": "Ordinary",
+        "element": "Earth",
+        "elements": "Earth",
+        "cost": 3,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "earth": 1
+        },
+        "subTypes": [],
+        "rulesText": "Burrow target minion or artifact, if able.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-bury-pd-s",
+        "imagePath": "/assets/Images/008-bury-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=12r_h8Qsxa5ur22C4aHlT7SMVkrW2KOHV",
+      "printingSlug": "008-bury-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt8697ds064unwcyhoi7o4gw",
+      "definition": {
+        "name": "Call of the Sea",
+        "type": "Magic",
+        "rarity": "Elite",
+        "element": "Water",
+        "elements": "Water",
+        "cost": 6,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "water": 3
+        },
+        "subTypes": [],
+        "rulesText": "Minions adjacent to target Water site step towards it. Then submerge all minions there.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-call_of_the_sea-pd-s",
+        "imagePath": "/assets/Images/008-call_of_the_sea-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=19UrnS4YpR8RrOS9dvauwNY1G0tUDUaFa",
+      "printingSlug": "008-call_of_the_sea-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt866f0s04xinwcykok8cux2",
+      "definition": {
+        "name": "Coy Nixie",
+        "type": "Minion",
+        "rarity": "Exceptional",
+        "element": "Water",
+        "elements": "Water",
+        "cost": 3,
+        "attack": 2,
+        "defence": 2,
+        "life": null,
+        "thresholds": {
+          "water": 2
+        },
+        "subTypes": [
+          "Merfolk"
+        ],
+        "rulesText": "Submerge\n\nOnce on your turn, Coy Nixie may force target nearby enemy to take a step towards her. Tap that enemy if it is untapped.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-coy_nixie-pd-s",
+        "imagePath": "/assets/Images/008-coy_nixie-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1EQq0W5mkYPDe-vCMrtXQozXLxMyDsH8D",
+      "printingSlug": "008-coy_nixie-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt869iz406b6nwcyur5fiwoc",
+      "definition": {
+        "name": "Deep Sea",
+        "type": "Site",
+        "rarity": "Exceptional",
+        "element": "Water",
+        "elements": "Water, Water",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "water": 2
+        },
+        "subTypes": [],
+        "rulesText": "",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-deep_sea-pd-s",
+        "imagePath": "/assets/Images/008-deep_sea-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1g287cKQ902gx9eqvesnSa0i41A0xf1zv",
+      "printingSlug": "008-deep_sea-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt85yya00136nwcyb6x6pcjp",
+      "definition": {
+        "name": "Disenchant",
+        "type": "Magic",
+        "rarity": "Ordinary",
+        "element": "Air",
+        "elements": "Air",
+        "cost": 2,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 1
+        },
+        "subTypes": [],
+        "rulesText": "Destroy all auras and artifacts at target location up to two steps away.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-disenchant-pd-s",
+        "imagePath": "/assets/Images/008-disenchant-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1soYu5QTr3JjQAEOWUqGcuu7-kwdUK5AE",
+      "printingSlug": "008-disenchant-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt85z00a0147nwcyffq0z5kv",
+      "definition": {
+        "name": "Dispel",
+        "type": "Magic",
+        "rarity": "Ordinary",
+        "element": "Earth",
+        "elements": "Earth",
+        "cost": 2,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "earth": 1
+        },
+        "subTypes": [],
+        "rulesText": "Destroy all auras and artifacts at target location up to two steps away.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-dispel-pd-s",
+        "imagePath": "/assets/Images/008-dispel-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1jma9QDcnM8X_1rOzD3_BlQpUo7vaFN-3",
+      "printingSlug": "008-dispel-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt86blpu07genwcy8c4aodj5",
+      "definition": {
+        "name": "Displace",
+        "type": "Magic",
+        "rarity": "Ordinary",
+        "element": "Air",
+        "elements": "Air",
+        "cost": 2,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 2
+        },
+        "subTypes": [],
+        "rulesText": "Teleport target minion, artifact, or aura one diagonal step.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-displace-pd-s",
+        "imagePath": "/assets/Images/008-displace-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=10biLeaBeDdxy1V4Y7d18smMX_XXgHXSw",
+      "printingSlug": "008-displace-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt85y8g000osnwcypcfdseom",
+      "definition": {
+        "name": "Drown",
+        "type": "Magic",
+        "rarity": "Ordinary",
+        "element": "Water",
+        "elements": "Water",
+        "cost": 3,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "water": 1
+        },
+        "subTypes": [],
+        "rulesText": "Submerge target minion or artifact, if able.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-drown-pd-s",
+        "imagePath": "/assets/Images/008-drown-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1p2RSKQ3D_wNLNGt7KwUjtj0zrkGdJun8",
+      "printingSlug": "008-drown-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt85ydr200rpnwcyqa6ou1lw",
+      "definition": {
+        "name": "Earthquake",
+        "type": "Magic",
+        "rarity": "Elite",
+        "element": "Earth",
+        "elements": "Earth",
+        "cost": 5,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "earth": 2
+        },
+        "subTypes": [],
+        "rulesText": "You may rearrange sites within a two-by-two area, carrying along everything of normal size. Then burrow all minions and artifacts on those sites.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-earthquake-pd-s",
+        "imagePath": "/assets/Images/008-earthquake-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1lpSfkWSNOLqlLqFEuyQjX3OBn1GAzCeO",
+      "printingSlug": "008-earthquake-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt8699ta0666nwcy3dr336o1",
+      "definition": {
+        "name": "Failed Mutation",
+        "type": "Minion",
+        "rarity": "Exceptional",
+        "element": "Water",
+        "elements": "Water",
+        "cost": 4,
+        "attack": 4,
+        "defence": 4,
+        "life": null,
+        "thresholds": {
+          "water": 2
+        },
+        "subTypes": [
+          "Monster",
+          "Evil"
+        ],
+        "rulesText": "Can't be targeted or damaged by magic.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-failed_mutation-pd-s",
+        "imagePath": "/assets/Images/008-failed_mutation-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1ykO3P5XRdOIdB2WA-r7mT9_nDfOUy1JE",
+      "printingSlug": "008-failed_mutation-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt86a99h06pmnwcys2ng1eg2",
+      "definition": {
+        "name": "Fertile Earth",
+        "type": "Site",
+        "rarity": "Exceptional",
+        "element": "Earth",
+        "elements": "Earth, Earth",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "earth": 2
+        },
+        "subTypes": [],
+        "rulesText": "",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-fertile_earth-pd-s",
+        "imagePath": "/assets/Images/008-fertile_earth-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1HLGtK_1wcG3hNY9ja-iGem-8NP8YH0RK",
+      "printingSlug": "008-fertile_earth-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt85y8xw00p4nwcyv0g3trh4",
+      "definition": {
+        "name": "Fey Changeling",
+        "type": "Minion",
+        "rarity": "Exceptional",
+        "element": "Water",
+        "elements": "Water",
+        "cost": 3,
+        "attack": 1,
+        "defence": 1,
+        "life": null,
+        "thresholds": {
+          "water": 1
+        },
+        "subTypes": [
+          "Faerie"
+        ],
+        "rulesText": "May be summoned to any site.\n\nGenesis → You may return a minion here to its owner’s hand.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-fey_changeling-pd-s",
+        "imagePath": "/assets/Images/008-fey_changeling-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1HMwLxX5PRENXObQqRrqYSpIeckCXDB44",
+      "printingSlug": "008-fey_changeling-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt860wkj026jnwcyv7y0hsry",
+      "definition": {
+        "name": "Fireball",
+        "type": "Magic",
+        "rarity": "Exceptional",
+        "element": "Fire",
+        "elements": "Fire",
+        "cost": 4,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "fire": 2
+        },
+        "subTypes": [],
+        "rulesText": "Shoot a projectile. It explodes on impact, dealing damage to each unit at affected locations.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-fireball-pd-s",
+        "imagePath": "/assets/Images/008-fireball-pd-s.png"
+      },
+      "damagePattern": [
+        {
+          "dx": 0,
+          "dy": 0,
+          "damage": 4
+        },
+        {
+          "dx": 0,
+          "dy": -1,
+          "damage": 2
+        },
+        {
+          "dx": 1,
+          "dy": 0,
+          "damage": 2
+        },
+        {
+          "dx": 0,
+          "dy": 1,
+          "damage": 2
+        },
+        {
+          "dx": -1,
+          "dy": 0,
+          "damage": 2
+        }
+      ],
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1vjlIno8c4UebLvfU3Q6sNL2uwkJLUkGE",
+      "printingSlug": "008-fireball-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt85yfiw00sqnwcy9daid9ju",
+      "definition": {
+        "name": "Flame Wave",
+        "type": "Magic",
+        "rarity": "Elite",
+        "element": "Fire",
+        "elements": "Fire",
+        "cost": 6,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "fire": 2
+        },
+        "subTypes": [],
+        "rulesText": "Flame Wave flows horizontally, from one edge of the realm to the other. Deal damage to each unit atop sites in the area of effect:",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-flame_wave-pd-s",
+        "imagePath": "/assets/Images/008-flame_wave-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=16S6B03aeRlyNmDt0jWfA505QGs8lYm3b",
+      "printingSlug": "008-flame_wave-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt86amu706x6nwcy03ziuapf",
+      "definition": {
+        "name": "Flayer",
+        "type": "Minion",
+        "rarity": "Ordinary",
+        "element": "Fire",
+        "elements": "Fire",
+        "cost": 4,
+        "attack": 3,
+        "defence": 3,
+        "life": null,
+        "thresholds": {
+          "fire": 2
+        },
+        "subTypes": [
+          "Demon",
+          "Evil"
+        ],
+        "rulesText": "Genesis → Deal 1 damage to each other nearby unit.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-flayer-pd-s",
+        "imagePath": "/assets/Images/008-flayer-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=12UBk8Lp7oGVXVDo2WY0-FXfWP63Wou-_",
+      "printingSlug": "008-flayer-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt86b2n8075tnwcyvryxg4uh",
+      "definition": {
+        "name": "Frozen Horror",
+        "type": "Minion",
+        "rarity": "Exceptional",
+        "element": "Water",
+        "elements": "Water",
+        "cost": 5,
+        "attack": 3,
+        "defence": 3,
+        "life": null,
+        "thresholds": {
+          "water": 2
+        },
+        "subTypes": [
+          "Undead",
+          "Evil"
+        ],
+        "rulesText": "Stealth\n\nBreak Stealth → Disable other nearby minions until your next turn.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-frozen_horror-pd-s",
+        "imagePath": "/assets/Images/008-frozen_horror-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1CPelhspSrpu8RL-hMdw3pM7fQE8mPD31",
+      "printingSlug": "008-frozen_horror-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt86ag9o06tgnwcyixqdew9g",
+      "definition": {
+        "name": "Gift of the Serpent",
+        "type": "Magic",
+        "rarity": "Ordinary",
+        "element": "Fire",
+        "elements": "Fire",
+        "cost": 2,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "fire": 2
+        },
+        "subTypes": [],
+        "rulesText": "Give an allied minion Lethal this turn. Draw a spell.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-gift_of_the_serpent-pd-s",
+        "imagePath": "/assets/Images/008-gift_of_the_serpent-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1_ser5jVY6BZ6lfnKCMsRVUXhL0Y1FUpO",
+      "printingSlug": "008-gift_of_the_serpent-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt865yf504o9nwcy6xepy2mn",
+      "definition": {
+        "name": "Hamlet's Ablaze!",
+        "type": "Aura",
+        "rarity": "Ordinary",
+        "element": "Fire",
+        "elements": "Fire",
+        "cost": 3,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "fire": 2
+        },
+        "subTypes": [],
+        "rulesText": "Conjure atop an Ordinary or Exceptional site.\n\nAt the start of your turn, destroy this site, and minions atop it, and Hamlet's Ablaze.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-hamlets_ablaze-pd-s",
+        "imagePath": "/assets/Images/008-hamlets_ablaze-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1aOdwroYXzEyfJHqxu6NKl0tz3N7AU5q3",
+      "printingSlug": "008-hamlets_ablaze-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt85xquk00eznwcygwkgw6et",
+      "definition": {
+        "name": "Heat Ray",
+        "type": "Magic",
+        "rarity": "Ordinary",
+        "element": "Fire",
+        "elements": "Fire",
+        "cost": 3,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "fire": 1
+        },
+        "subTypes": [],
+        "rulesText": "Shoot a piercing projectile. Deal 2 damage to each hit unit.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-heat_ray-pd-s",
+        "imagePath": "/assets/Images/008-heat_ray-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1hJ6lmlhTD7SQad7oerXsNqo-DGEkgci-",
+      "printingSlug": "008-heat_ray-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt868h5105qenwcyjb73tujf",
+      "definition": {
+        "name": "Hellhounds",
+        "type": "Minion",
+        "rarity": "Ordinary",
+        "element": "Fire",
+        "elements": "Fire",
+        "cost": 3,
+        "attack": 3,
+        "defence": 3,
+        "life": null,
+        "thresholds": {
+          "fire": 1
+        },
+        "subTypes": [
+          "Demon",
+          "Evil"
+        ],
+        "rulesText": "",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-hellhounds-pd-s",
+        "imagePath": "/assets/Images/008-hellhounds-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1_xhv2tWJ1mWAaXBeS7OHLboMA2Siz2U0",
+      "printingSlug": "008-hellhounds-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt860pps022onwcy1hqtq8sk",
+      "definition": {
+        "name": "Highland Clansmen",
+        "type": "Minion",
+        "rarity": "Ordinary",
+        "element": "Air",
+        "elements": "Air",
+        "cost": 7,
+        "attack": 5,
+        "defence": 5,
+        "life": null,
+        "thresholds": {
+          "air": 1
+        },
+        "subTypes": [
+          "Mortal"
+        ],
+        "rulesText": "Charge",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-highland_clansmen-pd-s",
+        "imagePath": "/assets/Images/008-highland_clansmen-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1tlzwjdaWpmEeBvFVqrGf4I45P4qL3-o7",
+      "printingSlug": "008-highland_clansmen-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt86b0ea074inwcyjqok2ih0",
+      "definition": {
+        "name": "Ice Shards",
+        "type": "Magic",
+        "rarity": "Ordinary",
+        "element": "Water",
+        "elements": "Water",
+        "cost": 3,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "water": 1
+        },
+        "subTypes": [],
+        "rulesText": "Shoot three projectiles, one at a time. Each deals 1 damage but melts before the third step.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-ice_shards-pd-s",
+        "imagePath": "/assets/Images/008-ice_shards-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1l82gJMXw1il7DN52iWVvo8off_rfcK10",
+      "printingSlug": "008-ice_shards-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt86607o04p8nwcygl3vc65f",
+      "definition": {
+        "name": "Iron Man Talus",
+        "type": "Artifact",
+        "rarity": "Exceptional",
+        "element": "Air",
+        "elements": "None",
+        "cost": 4,
+        "attack": 3,
+        "defence": 3,
+        "life": null,
+        "thresholds": {},
+        "subTypes": [
+          "Automaton"
+        ],
+        "rulesText": "Can't be disabled or moved by force.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-iron_man_talus-pd-s",
+        "imagePath": "/assets/Images/008-iron_man_talus-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1B3dHlWBncTb89cAWLriLMcyyBCFlinA_",
+      "printingSlug": "008-iron_man_talus-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt86b958079enwcytct8dffg",
+      "definition": {
+        "name": "Landmass",
+        "type": "Magic",
+        "rarity": "Ordinary",
+        "element": "Earth",
+        "elements": "Earth",
+        "cost": 3,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "earth": 2
+        },
+        "subTypes": [],
+        "rulesText": "Draw a site. You may play a land site.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-landmass-pd-s",
+        "imagePath": "/assets/Images/008-landmass-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1ApMqcVyw1vSwbFiLrenHPaBYYwSCTC91",
+      "printingSlug": "008-landmass-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt866uim0568nwcy8o4040c7",
+      "definition": {
+        "name": "Lava Flow",
+        "type": "Magic",
+        "rarity": "Exceptional",
+        "element": "Fire",
+        "elements": "Fire",
+        "cost": 5,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "fire": 2
+        },
+        "subTypes": [],
+        "rulesText": "Lava flows from the caster's site in a cardinal direction. Deal damage to each other unit occupying a site in the area of effect:",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-lava_flow-pd-s",
+        "imagePath": "/assets/Images/008-lava_flow-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=10cFaYYaR2-fFDnyYghUREoztApkvaZqf",
+      "printingSlug": "008-lava_flow-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt85ztxc01kunwcy2p4llbxj",
+      "definition": {
+        "name": "Lighthouse",
+        "type": "Site",
+        "rarity": "Exceptional",
+        "element": "Air",
+        "elements": "Air, Water",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 1,
+          "water": 1
+        },
+        "subTypes": [],
+        "rulesText": "",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-lighthouse-pd-s",
+        "imagePath": "/assets/Images/008-lighthouse-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=14dhsOwXshn2F_33FDg4gQd3np5-2eJ-W",
+      "printingSlug": "008-lighthouse-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt85zyjg01ndnwcy09rijv6j",
+      "definition": {
+        "name": "Lightning Bolt",
+        "type": "Magic",
+        "rarity": "Ordinary",
+        "element": "Air",
+        "elements": "Air",
+        "cost": 2,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 1
+        },
+        "subTypes": [],
+        "rulesText": "Deal 3 damage to a random unit at target location.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-lightning_bolt-pd-s",
+        "imagePath": "/assets/Images/008-lightning_bolt-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1qeLDCgTQ7UaVuT4bRmkXuhsiJQ4yMn0F",
+      "printingSlug": "008-lightning_bolt-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt868k9005s2nwcyks6phvij",
+      "definition": {
+        "name": "Molten Maar",
+        "type": "Site",
+        "rarity": "Exceptional",
+        "element": "Fire",
+        "elements": "Fire",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "fire": 1
+        },
+        "subTypes": [],
+        "rulesText": "(F)(F) — Genesis → You may cast a Hellhounds from your collection to this site.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-molten_maar-pd-s",
+        "imagePath": "/assets/Images/008-molten_maar-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1hlqDg0M9o5xy65jeTsfGoESDcTyXqoE8",
+      "printingSlug": "008-molten_maar-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt85zxfa01msnwcyu92cqej5",
+      "definition": {
+        "name": "Mountain Pass",
+        "type": "Site",
+        "rarity": "Exceptional",
+        "element": "Air",
+        "elements": "Air",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 1
+        },
+        "subTypes": [],
+        "rulesText": "Minions can't enter this site on the ground if there's already a minion atop.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-mountain_pass-pd-s",
+        "imagePath": "/assets/Images/008-mountain_pass-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1pioFtsgSS59-llqGesq-m9nx2tq0GVo6",
+      "printingSlug": "008-mountain_pass-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt86blf707ganwcyiwg3ajpf",
+      "definition": {
+        "name": "Mountain Peaks",
+        "type": "Site",
+        "rarity": "Exceptional",
+        "element": "Air",
+        "elements": "Air, Air",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 2
+        },
+        "subTypes": [],
+        "rulesText": "",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-mountain_peaks-pd-s",
+        "imagePath": "/assets/Images/008-mountain_peaks-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1ut_HpiUid85A3cyvWrvKctXd7VCypHDs",
+      "printingSlug": "008-mountain_peaks-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt85xjpu00b1nwcyx93occ3v",
+      "definition": {
+        "name": "Plumed Pegasus",
+        "type": "Minion",
+        "rarity": "Ordinary",
+        "element": "Air",
+        "elements": "Air",
+        "cost": 3,
+        "attack": 3,
+        "defence": 3,
+        "life": null,
+        "thresholds": {
+          "air": 1
+        },
+        "subTypes": [
+          "Beast"
+        ],
+        "rulesText": "Airborne",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-plumed_pegasus-pd-s",
+        "imagePath": "/assets/Images/008-plumed_pegasus-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1JL0k4cc8vhVXZ5YwdpMo5eS08XN9tKCQ",
+      "printingSlug": "008-plumed_pegasus-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt85xlhk00c1nwcydzg9d01b",
+      "definition": {
+        "name": "Polar Bears",
+        "type": "Minion",
+        "rarity": "Ordinary",
+        "element": "Water",
+        "elements": "Water",
+        "cost": 3,
+        "attack": 3,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "water": 1
+        },
+        "subTypes": [
+          "Beast"
+        ],
+        "rulesText": "Can move as if the top and bottom edges of the realm were connected.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-polar_bears-pd-s",
+        "imagePath": "/assets/Images/008-polar_bears-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=18cp9Ctt6oWTxVc9aibTq1ysszLfu-v9H",
+      "printingSlug": "008-polar_bears-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt86augc071bnwcyptjepscm",
+      "definition": {
+        "name": "River Rapids",
+        "type": "Site",
+        "rarity": "Elite",
+        "element": "Water",
+        "elements": "Water",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "water": 1
+        },
+        "subTypes": [],
+        "rulesText": "Once on your turn, you may push a minion on connected Rivers one step.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-river_rapids-pd-s",
+        "imagePath": "/assets/Images/008-river_rapids-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1fAVXhUoDGY3wUISO87HfgdJ5mxgwyDwP",
+      "printingSlug": "008-river_rapids-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt85zh1201dmnwcyhxyp276k",
+      "definition": {
+        "name": "Rolling Boulder",
+        "type": "Artifact",
+        "rarity": "Exceptional",
+        "element": "Air",
+        "elements": "None",
+        "cost": 4,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {},
+        "subTypes": [
+          "Relic"
+        ],
+        "rulesText": "Units here have “Tap → Give Rolling Boulder a push. It rolls as far as possible and deals 4 damage to each other unit along its path.”",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-rolling_boulder-pd-s",
+        "imagePath": "/assets/Images/008-rolling_boulder-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1GAzip6AKXhFjcZJsLmi3nIv2NrBACqYh",
+      "printingSlug": "008-rolling_boulder-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt85yuu80119nwcyuqvj1hqh",
+      "definition": {
+        "name": "Rubble",
+        "type": "Site",
+        "rarity": "Ordinary",
+        "element": "Air",
+        "elements": "None",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {},
+        "subTypes": [],
+        "rulesText": "Provides no mana.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-rubble-pd-s",
+        "imagePath": "/assets/Images/008-rubble-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1of7OpxcSb0ZxO4zONDDvVpalW8PY576A",
+      "printingSlug": "008-rubble-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt85xrdl00fanwcygz6u06rn",
+      "definition": {
+        "name": "Sinkhole",
+        "type": "Site",
+        "rarity": "Elite",
+        "element": "Air",
+        "elements": "None",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {},
+        "subTypes": [],
+        "rulesText": "Sacrifice Sinkhole → Destroy a nearby site.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-sinkhole-pd-s",
+        "imagePath": "/assets/Images/008-sinkhole-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1kSXIttB63oEfaZL6BkDEZ0ced8YLf022",
+      "printingSlug": "008-sinkhole-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt869lh606cjnwcyrgk54tce",
+      "definition": {
+        "name": "Sinterfee",
+        "type": "Minion",
+        "rarity": "Exceptional",
+        "element": "Fire",
+        "elements": "Fire",
+        "cost": 2,
+        "attack": 2,
+        "defence": 2,
+        "life": null,
+        "thresholds": {
+          "fire": 1
+        },
+        "subTypes": [
+          "Faerie"
+        ],
+        "rulesText": "Genesis -> Target adjacent site is silenced and provides no threshold while Sinterfee is in the realm.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-sinterfee-pd-s",
+        "imagePath": "/assets/Images/008-sinterfee-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1LZILtKwWMOb3bIiJLMAnG91tQC86FcpX",
+      "printingSlug": "008-sinterfee-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt860l440201nwcypj2g4l1m",
+      "definition": {
+        "name": "Slumbering Giantess",
+        "type": "Minion",
+        "rarity": "Exceptional",
+        "element": "Earth",
+        "elements": "Earth",
+        "cost": 3,
+        "attack": 5,
+        "defence": 5,
+        "life": null,
+        "thresholds": {
+          "earth": 1
+        },
+        "subTypes": [
+          "Giant"
+        ],
+        "rulesText": "Genesis → Fall asleep. Slumbering Giantess is disabled until hurt.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-slumbering_giantess-pd-s",
+        "imagePath": "/assets/Images/008-slumbering_giantess-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=154nX6SkXIPtXiyVPrZOlCvbWRab3T1Di",
+      "printingSlug": "008-slumbering_giantess-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt865lxr04h8nwcy6pukwl5a",
+      "definition": {
+        "name": "Snowball",
+        "type": "Magic",
+        "rarity": "Exceptional",
+        "element": "Water",
+        "elements": "Water",
+        "cost": 5,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "water": 2
+        },
+        "subTypes": [],
+        "rulesText": "Shoot a piercing projectile. It picks up all other units along its path and carries them with it. When it stops, units there take damage equal to the number of units in the snowball.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-snowball-pd-s",
+        "imagePath": "/assets/Images/008-snowball-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1JZGb5yD9xmWcd4psfg5Omb95S9Wv080h",
+      "printingSlug": "008-snowball-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt85zomq01hvnwcya3twiyia",
+      "definition": {
+        "name": "Steppe",
+        "type": "Site",
+        "rarity": "Exceptional",
+        "element": "Earth",
+        "elements": "Earth, Fire",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "earth": 1,
+          "fire": 1
+        },
+        "subTypes": [],
+        "rulesText": "",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-steppe-pd-s",
+        "imagePath": "/assets/Images/008-steppe-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1-NYT35qhPPyvvs_nMeEA8clFYQoCx2ZY",
+      "printingSlug": "008-steppe-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt86bmdv07gsnwcyiwe6uis0",
+      "definition": {
+        "name": "Thin Ice",
+        "type": "Site",
+        "rarity": "Exceptional",
+        "element": "Water",
+        "elements": "Water",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "water": 1
+        },
+        "subTypes": [],
+        "rulesText": "At the end of your turn, if minions atop this site total 5 or more power, submerge them.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-thin_ice-pd-s",
+        "imagePath": "/assets/Images/008-thin_ice-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1zyhhNcL8BlO83XHCj3vEzgkZMN7SRX2e",
+      "printingSlug": "008-thin_ice-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt86az94073wnwcyamigllwq",
+      "definition": {
+        "name": "Toolbox",
+        "type": "Artifact",
+        "rarity": "Exceptional",
+        "element": "Air",
+        "elements": "None",
+        "cost": 2,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {},
+        "subTypes": [
+          "Relic"
+        ],
+        "rulesText": "Sacrifice → Bearer may cast an Ordinary spell from your collection.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-toolbox-pd-s",
+        "imagePath": "/assets/Images/008-toolbox-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1xVJw0k8IjEwZoqac0tINBhYi-udn6y5b",
+      "printingSlug": "008-toolbox-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt8602of01pqnwcy9tbwuih8",
+      "definition": {
+        "name": "Tufted Turtles",
+        "type": "Minion",
+        "rarity": "Ordinary",
+        "element": "Water",
+        "elements": "Water",
+        "cost": 3,
+        "attack": 2,
+        "defence": 2,
+        "life": null,
+        "thresholds": {
+          "water": 1
+        },
+        "subTypes": [
+          "Beast"
+        ],
+        "rulesText": "The first time Tuft Turtles would take damage each turn, prevent that damage.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-tufted_turtles-pd-s",
+        "imagePath": "/assets/Images/008-tufted_turtles-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1LQ4KW9pwgMzMA-2kefiNM494GQrBRZf-",
+      "printingSlug": "008-tufted_turtles-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt8609o401tlnwcyrodi14iy",
+      "definition": {
+        "name": "Winter River",
+        "type": "Site",
+        "rarity": "Ordinary",
+        "element": "Water",
+        "elements": "Water",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "water": 1
+        },
+        "subTypes": [],
+        "rulesText": "Genesis → Look at your next spell. You may put it on the bottom of your spellbook.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-winter_river-pd-s",
+        "imagePath": "/assets/Images/008-winter_river-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1ZcxD7GO960C9Zv8tcCbLC3-HJputx0nv",
+      "printingSlug": "008-winter_river-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    },
+    {
+      "officialId": "cmt86b114074vnwcysof80328",
+      "definition": {
+        "name": "Wuthering Heights",
+        "type": "Site",
+        "rarity": "Elite",
+        "element": "Air",
+        "elements": "Air",
+        "cost": null,
+        "attack": null,
+        "defence": null,
+        "life": null,
+        "thresholds": {
+          "air": 1
+        },
+        "subTypes": [],
+        "rulesText": "Once on your turn, you may fly a minion atop here onto a nearby site.",
+        "setName": "Frost Mage vs. Lavamancer",
+        "imageSlug": "008-wuthering_heights-pd-s",
+        "imagePath": "/assets/Images/008-wuthering_heights-pd-s.png"
+      },
+      "sourceUrl": "https://api.sorcerytcg.com/api/cards",
+      "sourceImageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ",
+      "sourceImageUrl": "https://drive.google.com/uc?export=download&id=1BczgkU3b-fYAnqPKFpmD9YlhmQF-sNSq",
+      "printingSlug": "008-wuthering_heights-pd-s",
+      "releasedAt": "2026-11-13T00:00:00.000Z",
+      "newCard": false
+    }
+  ]
+}

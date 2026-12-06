@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   activateAvatarSecondaryForTest,
   endTurnForTest,
+  isSiteWater,
   startGameForTest,
+  withModalQueueForTest,
   type Artifact,
   type Card,
 } from './App';
@@ -54,6 +56,7 @@ describe('Replication', () => {
   it('repairs one-sided carrier links and creates a carried artifact copy', async () => {
     const game = setupGame();
     const caster = game.avatars[1];
+    game.board[caster.y][caster.x].site=site('home','River',1,['Water'],true);
     const artifact: Artifact = {
       id: 'carried-dagger',
       kind: 'Artifact',
@@ -127,13 +130,16 @@ describe('Waveshaper', () => {
     game.board[avatar.y][avatar.x].site = site('elder-ruins', 'Elder Ruins', 1, ['Water']);
     game.board[avatar.y][avatar.x - 1].site = site('lone-tower', 'Lone Tower', 1, ['Air'], false);
 
-    activateAvatarSecondaryForTest(game, 1);
-    await Promise.resolve();
+    await withModalQueueForTest(request => {
+      if (request.kind === 'single') request.resolve('lone-tower');
+    }, async () => {
+      activateAvatarSecondaryForTest(game, 1);
+      await Promise.resolve();
+    });
 
     const flooded = game.board[avatar.y][avatar.x - 1].site!;
-    expect(flooded.isWater).toBe(true);
-    expect(flooded.floodedByPid).toBe(1);
-    expect(game.waveshaperFlood[1]).toEqual({ x: avatar.x - 1, y: avatar.y });
+    expect(isSiteWater(game, flooded, avatar.x - 1, avatar.y)).toBe(true);
+    expect(Object.values(flooded.avatarFloodSources ?? {})).toEqual([1]);
     expect(game.log[0]).toContain('Waveshaper floods Lone Tower');
   });
 });

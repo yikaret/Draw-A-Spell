@@ -1,0 +1,45 @@
+:root {
+  color-scheme: dark;
+  font: 16px/1.55 system-ui, sans-serif;
+  background: #161b18;
+  color: #f1ecdf;
+  --panel: #212822;
+  --line: #596656;
+  --accent: #e3c089;
+  --muted: #c1c9bb;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.wrap { width: min(74rem, calc(100% - 2.5rem)); margin-inline: auto; }
+.masthead { border-bottom: 1px solid var(--line); }
+.masthead-inner, .heading, .actions { display: flex; align-items: center; gap: .65rem; }
+.masthead-inner, .heading { justify-content: space-between; }
+.masthead-inner { padding-block: .85rem; }
+a { color: var(--accent); text-underline-offset: .2em; }
+.brand { font: 700 1.2rem/1.2 Georgia, serif; text-decoration: none; }
+.heading { margin-block: 2rem 1.1rem; }
+h1 { margin: 0; font: 600 clamp(2rem, 6vw, 3.6rem)/1.1 Georgia, serif; }
+.workspace { display: grid; grid-template-columns: minmax(13rem, 1fr) minmax(0, 3fr); gap: 1rem; padding-bottom: 2rem; }
+aside, section { background: var(--panel); border: 1px solid var(--line); border-radius: .75rem; padding: clamp(.9rem, 3vw, 1.5rem); }
+aside { align-self: start; }
+label { display: block; margin-bottom: .35rem; font-weight: 650; }
+input, textarea, button { font: inherit; border: 1px solid var(--line); border-radius: .35rem; }
+input, textarea { width: 100%; padding: .55rem .65rem; background: #171e19; color: inherit; }
+textarea { resize: vertical; }
+#list { font-family: ui-monospace, monospace; }
+#name, #notes { margin-bottom: .95rem; }
+button { background: var(--accent); color: #21180c; padding: .48rem .8rem; cursor: pointer; font-weight: 650; }
+button:hover { filter: brightness(1.12); }
+button:disabled { opacity: .6; cursor: default; }
+.secondary, .deck-link { background: transparent; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.actions { flex-wrap: wrap; }
+#decks { list-style: none; padding: 0; margin: .75rem 0 0; display: grid; gap: .4rem; }
+.deck-link { text-align: left; width: 100%; }
+.deck-link[aria-current="true"] { border-color: var(--accent); color: var(--accent); }
+.help, #empty, #status { color: var(--muted); margin-block: .55rem .9rem; }
+.help { font-size: .9rem; }
+#status:empty { display: none; }
+@media (max-width: 43rem) {
+  .workspace { grid-template-columns: 1fr; }
+}

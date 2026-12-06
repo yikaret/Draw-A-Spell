@@ -1,0 +1,2 @@
+*.pdf binary
+output/card-audit/*.tsv whitespace=-blank-at-eol

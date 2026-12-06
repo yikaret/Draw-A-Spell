@@ -1,0 +1,27 @@
+/* The tile picker supplies the frame and action colors. Keep form geometry
+   separate: a long card search needs more room than a tile's quick actions. */
+.lab-mover {color-scheme:dark;border-style:solid;border-width:1px;border-radius:9px;padding:0;width:min(30rem,calc(100vw - 20px));max-width:100%;box-sizing:border-box;box-shadow:0 8px 20px #0009;}
+.lab-mover.so-board-action-form {max-height:85vh;max-height:85dvh;overflow:auto;overscroll-behavior:contain;}
+.lab-mover::backdrop { background:#03080bbd; }
+.lab-mover header,.lab-mover-selection,.lab-pick-notice { display:flex; gap:.65rem; align-items:center; justify-content:space-between; }
+.lab-mover.so-board-action-form > header { position:sticky; top:0; z-index:1; background:inherit; padding:.65rem .8rem; border-bottom:1px solid #465058; }
+.lab-mover header small { font-size:.68rem; letter-spacing:.12em; color:#e2c385; }
+.lab-mover h2 { margin:.15rem 0 0; font-size:1.25rem; line-height:1.25; overflow-wrap:anywhere; }
+.lab-mover-body { padding:.8rem; display:grid; gap:.6rem; }
+.lab-mover-body label { display:grid; gap:4px; font-size:.84rem; color:#d5d4cb; }
+.lab-mover :is(select,input[type=search]) { min-width:0; width:100%; min-height:44px; padding:6px 9px; font:inherit; font-size:1rem; background:#091119; border:1px solid #526471; color:#f9f4e9; border-radius:7px; }
+.lab-mover :is(input,select):focus-visible {outline:2px solid #f8c471;outline-offset:-2px;}
+.lab-mover.so-board-action-form button.so-target-magnet-intent {min-height:44px;white-space:normal;overflow-wrap:anywhere;font-size:.82rem;}
+.lab-mover-list { display:grid; gap:4px; max-height:min(36dvh,19rem); overflow-y:auto; overscroll-behavior:contain; }
+.lab-mover-list button { display:flex; align-items:center; justify-content:space-between; gap:.65rem; text-align:start; padding:.55rem .65rem; }
+.lab-mover-list small,.lab-mover-selection,.lab-mover-hint {color:#bdcbd4;font-size:.83rem;}
+.lab-mover-list small {text-align:end;}
+.lab-mover p {margin:0;}
+.lab-mover-pair {display:grid;grid-template-columns:1fr 1fr;gap:.5rem;} .lab-mover-pair label{min-width:0;}
+.lab-mover-body .lab-mover-check {display:flex;align-items:center;gap:.6rem;line-height:1.4;}
+.lab-mover-check input {width:1.2rem;height:1.2rem;flex:none;}
+.lab-mover button:disabled {opacity:.5;}
+.lab-pick-notice,.lab-move-notice {position:fixed;z-index:6600;bottom:max(12px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100vw - 24px);box-sizing:border-box;padding:.55rem .8rem;border:1px solid #9c875c;border-radius:10px;color:#f5e6c6;background:#14222b;box-shadow:0 5px 16px #0008;}
+.lab-move-notice {pointer-events:none;}
+.so-duel-opponent-decks .judge-deck-badge {pointer-events:auto;display:flex;align-items:center;justify-content:space-between;gap:.3rem;min-height:24px;border:1px solid #67736c;border-radius:5px;background:#132028;color:#f1e5c4;padding:2px 5px;cursor:pointer;}
+.judge-deck-badge:focus-visible {outline:2px solid #9edbf9;}

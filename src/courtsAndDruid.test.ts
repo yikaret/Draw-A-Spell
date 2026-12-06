@@ -3,6 +3,7 @@ import {
   activateAvatarSpecialForTest,
   applyMockCourtSummonTax,
   forcePlaceSite,
+  gainMana,
   handleCardPlayed,
   modifiedCostFor,
   siteAbilitiesSuppressedAt,
@@ -104,7 +105,7 @@ describe('Druid flip and Dust Court rules', () => {
   it('charges Mock Court for an Ordinary token summon', () => {
     const game = setupGame();
     putCourt(game, 0, 0, 'Mock Court');
-    game.mana[1] = 2;
+    gainMana(game, 1, 1);
     const card: Extract<Card, { kind: 'Unit' }> = {
       id: 'ordinary-token-card', kind: 'Unit', name: 'Ordinary Token', element: 'Earth', cost: 0, threshold: {}, rarity: 'Ordinary', spellcaster: false,
     };
@@ -162,16 +163,15 @@ describe('Druid flip and Dust Court rules', () => {
         2: { atlas: [], spellbook: [] },
       },
     });
-    putCourt(game, 0, 1, 'Fire Site A').elements = ['Fire'];
+    putCourt(game, 0, 1, 'Earth Site A').elements = ['Earth'];
     putCourt(game, 1, 1, 'Fire Site B').elements = ['Fire'];
-    putCourt(game, 0, 2, 'Fire Site C').elements = ['Fire'];
+    putCourt(game, 0, 2, 'Earth Site C').elements = ['Earth'];
     putCourt(game, 1, 2, 'Fire Site D').elements = ['Fire'];
     const nearby: Token = {
       id: 'nearby-minion', kind: 'Token', name: 'Nearby Minion', element: 'Air', player: 2,
-      x: 1, y: 0, region: 'surface', tapped: false, power: 2, damage: 0, carrying: [],
+      x: 1, y: 1, region: 'surface', tapped: false, power: 2, damage: 0, carrying: [],
     };
-    game.board[0][1].units.push(nearby);
-    game.mana[1] = 3;
+    game.board[1][1].units.push(nearby);
     (game as any)._cpuPlayerIds = [1];
 
     activateAvatarSpecialForTest(game, 1);
@@ -179,7 +179,7 @@ describe('Druid flip and Dust Court rules', () => {
     const breaches = game.board.flatMap((row) => row.map((cell) => cell.site)).filter((site) => site?.rubble);
     expect(breaches).toHaveLength(1);
     expect(breaches[0]).toMatchObject({ name: 'Rubble', rubble: true, controller: null });
-    expect(game.mana[1]).toBe(0);
+    expect(game.mana[1]).toBe(1);
     expect(nearby.damage).toBe(1);
   });
 });

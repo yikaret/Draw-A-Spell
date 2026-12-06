@@ -16,6 +16,11 @@ export const AggroProfile: Profile = {
     useAllManaBias: 1.1,
     thresholdProgress: 0.25,
     protectAvatar: 0.25,
+    boardPowerLead: 0.85,
+    handAdvantage: 0.35,
+    positionalControl: 0.8,
+    overextensionRisk: -0.75,
+    threatConversion: 1.2,
   },
   drawPolicy: {
     earlyAtlasBiasTurns: 2,     // first N turns: prefer atlas draw if no site in play or hand

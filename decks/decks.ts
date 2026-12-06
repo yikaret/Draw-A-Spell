@@ -11,7 +11,9 @@ export type PreconName =
   | "Savior"
   | "Necromancer"
   | "Persecutor"
-  | "Harbinger";
+  | "Harbinger"
+  | "Frost Mage"
+  | "Lavamancer";
 
 export type PreconList = string[];
 export type PreconCollection = Record<PreconName, PreconList>;
@@ -459,9 +461,43 @@ export const PRECONS: Record<PreconName, PreconList> = {
     "Vast Desert x1",
     "Wasteland x2",
   ],
+  // Product checklist: https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer
+  // The boxed counts are 60 Spellbook, 30 Atlas, and 10 Collection (below).
+  "Frost Mage": [
+    "Arctic Fox", "Highgate Guide x3", "Jussi Puffins x2", "Runeling x3",
+    "Sissi Marksmen x2", "The White Death", "Aria Wraith x2", "A Yeti So Shy",
+    "Coy Nixie x2", "Fey Changeling", "Lone Wolf", "Polar Bears x4", "Failed Mutation",
+    "Frost Elemental x3", "Hailstriker x2", "Stomping Mammoth x2", "Swealand Longship",
+    "Bearserker x2", "Frozen Horror x2", "Hibernal Legion", "Nanurluk",
+    "Full-tilt Goliaths", "Jormungand",
+    "Shatter x3", "Slide x2", "Frostbolt x3", "Polar Shift", "Research x2",
+    "Frost Breath x2", "Snowball x2", "When the Peaks Fell", "Call of the Sea",
+    "Man-made Ice Age", "Toolbox x2",
+
+    "Ancient Thaw x2", "Avalanche", "Deep Sea x2", "Deep Snow x2", "Icicle Dome x2",
+    "Lighthouse x2", "Mountain Pass x2", "Mountain Peaks x2", "Permafrost x2",
+    "River Rapids", "Springstem Meadow x2", "Thin Ice x3", "Tundra x2",
+    "Winter River x4", "Wuthering Heights",
+  ],
+  "Lavamancer": [
+    "Emberleaf Dryad x2", "Flametongue Newt x2", "Namira Cheetah x2", "Sinterfee x2",
+    "Snapjaw Raptor", "Dust Devil", "Flat Realm Society", "Gnarled Laborers x2",
+    "Reed Cord Measurer x3", "Slumbering Giantess x2", "Sunspear Tribe x2",
+    "Flayer x2", "Lava Elemental x3", "Pass-plug Serpent", "Slag Slug x2",
+    "Southpaw Dyrodor x2", "Stiff-pitch Witch x2", "Tusslin' Trolls x2", "Myrmidons",
+    "King Krakalak",
+    "Terraform", "Ash of Effort x2", "Chart x2", "Blaze x2", "Landmass x2",
+    "Fireball x3", "Ground Slam x3", "Earthquake", "Lava Flow", "Flame Wave",
+    "Rite of Eruption", "None Survive the Sun", "Toolbox x2", "Iron Man Talus x2",
+
+    "Active Volcano x2", "Bouldermaw", "Combusting Busts x2", "Fertile Earth x2",
+    "Humming Hummocks x2", "Landslide x3", "Molten Maar x2", "Scoria x2", "Sinkhole",
+    "Smoldering Hollow x2", "Spike Trap x2", "Steppe x2", "Sulfur Vents x2",
+    "Supervolcano", "Trapper's Rest x2", "Volcanic Eruption x2",
+  ],
 };
 
-/** Optional 10-card Collection (sideboard) per precon. */
+/** Optional Collection (sideboard) per precon. */
 export const PRECON_COLLECTIONS: PreconCollection = {
   "Avatar of Air": [],
   "Avatar of Earth": [],
@@ -485,6 +521,14 @@ export const PRECON_COLLECTIONS: PreconCollection = {
   "Harbinger": [
     "Horrible Hybrids x1",
     "Shoggoth x2",
+  ],
+  "Frost Mage": [
+    "Blizzard", "Disenchant", "Displace", "Lightning Bolt", "Drown", "Ice Shards",
+    "Plumed Pegasus", "Tufted Turtles", "Arc Lightning", "Highland Clansmen",
+  ],
+  "Lavamancer": [
+    "Dispel", "Gift of the Serpent", "Boil", "Bury", "Hamlet's Ablaze!", "Heat Ray",
+    "Hellhounds x2", "Rolling Boulder", "Amazon Warriors",
   ],
 };
 

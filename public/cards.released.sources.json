@@ -1,0 +1,10 @@
+{
+  "retrievedOn": "2026-11-20",
+  "source": "https://api.sorcerytcg.com/api/cards",
+  "sourceSha256": "6dd9226dca3afbb33c3b03c2711f93e65d26cb7fdc41a1275d3594ad0909d573",
+  "apiCards": 1169,
+  "setCode": "008",
+  "newCards": 69,
+  "reprints": 51,
+  "imageFolder": "https://drive.google.com/embeddedfolderview?id=17IrJkRGmIU9fDSTU2JQEU9JlFzb5liLJ"
+}

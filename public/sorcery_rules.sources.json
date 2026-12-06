@@ -1,0 +1,15 @@
+{
+  "retrievedOn": "2026-11-19",
+  "source": "https://sorcerytcg.com/codex",
+  "changelog": "https://sorcerytcg.com/codex/changelog",
+  "officialUpdate": "https://sorcerytcg.com/news/sorcery-contested-realm-october-2026-rules-update",
+  "rulebook": "https://drive.google.com/file/d/1sgQo0xf0N2teIR0zlyl91g9j6LVncZnr/view",
+  "annotatedRulebook": "https://drive.google.com/file/d/1O4D5lL9gvPhARQQb3qlO37VJzWenJsX-/view",
+  "sourceSha256": "9431bafc5388c6f4c91b8db22e554d2115dc6342e6e7aa799bdef5114f065ed1",
+  "codexEntries": 217,
+  "subcodexEntries": 69,
+  "cardFaqEntries": 792,
+  "cardsWithFaqs": 431,
+  "mostRecentSourceUpdate": "2026-11-13T18:03:36Z",
+  "discord": "No authenticated Discord access was available. This snapshot uses official public Sorcery sources only."
+}

@@ -38,6 +38,9 @@ export function tacticalWeights(profile: Profile): {
   };
 }
 
+// MANUAL GUIDE: Rank damage targets without actually dealing damage. The live
+// game supplies target health and threat, and this function weighs a possible
+// kill, friendly fire, and retaliation to help the AI choose.
 export function scoreDamageOpportunityFromSnapshot(
   profile: Profile,
   actingPlayer: number,

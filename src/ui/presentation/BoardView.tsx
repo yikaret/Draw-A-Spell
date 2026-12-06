@@ -10,6 +10,8 @@ type BoardViewProps = {
   footerBadge?: React.ReactNode
 }
 
+// MANUAL GUIDE: Wrap the field with turn banners, deck controls and modal
+// overlays. This component controls what sits on top, not the match rules.
 export function BoardView({
   board,
   lookOverlay,

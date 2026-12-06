@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   activateGeomancerRubbleReplacement,
+  forcePlaceSite,
   neighborsFor,
+  placeSite,
   startGameForTest,
+  tapAvatarForSite,
   type Card,
   type Site,
   type Token,
@@ -25,6 +28,73 @@ const siteCard = (id: string, name: string, image: string): Extract<Card, { kind
   elements: ['Earth'],
   image,
 })
+
+function setupGeomancerMatch(enemy: 'Geomancer' | 'Sorcerer' = 'Geomancer') {
+  return startGameForTest({
+    avatars: {
+      1: { card: avatarCard('Geomancer', 'GEOMANCER') },
+      2: { card: avatarCard(enemy, enemy === 'Geomancer' ? 'GEOMANCER' : 'SORCERER') },
+    },
+    decks: { 1: { atlas: [], spellbook: [] }, 2: { atlas: [], spellbook: [] } },
+  });
+}
+
+describe('Geomancer Earth-site Rubble', () => {
+  it.each([1, 2] as const)("only raises Rubble near P%s when that player's primary tap plays an Earth site", (pid) => {
+    const game = setupGeomancerMatch();
+    game.turn = pid;
+    game.phase = 'Main';
+    game.handAtlas[pid] = [siteCard('earth', 'Vantage Hills', '')];
+    const actor = game.avatars[pid];
+    tapAvatarForSite(game, pid);
+    placeSite(game, pid, actor.x, actor.y);
+
+    const rubble = game.board.flatMap((row, y) => row.flatMap((cell, x) => cell.site?.rubble ? [{ x, y }] : []));
+    expect(game.board[actor.y][actor.x].site?.controller).toBe(pid);
+    expect(rubble).toHaveLength(1);
+    expect(Math.abs(rubble[0].x - actor.x) + Math.abs(rubble[0].y - actor.y)).toBe(1);
+    expect(game.log.filter(line => line.includes('raises Rubble'))).toEqual([
+      expect.stringContaining(`Geomancer (P${pid})`),
+    ]);
+  });
+
+  it("doesn't raise Rubble when an opponent using a different Avatar plays Earth", () => {
+    const game = setupGeomancerMatch('Sorcerer');
+    game.turn = 2;
+    game.phase = 'Main';
+    game.handAtlas[2] = [siteCard('earth', 'Vantage Hills', '')];
+    tapAvatarForSite(game, 2);
+    placeSite(game, 2, game.avatars[2].x, game.avatars[2].y);
+    expect(game.board.flat().some(cell => cell.site?.rubble)).toBe(false);
+  });
+
+  it("doesn't raise Rubble when another card grants a Geomancer a site play", () => {
+    const game = setupGeomancerMatch();
+    const earth = siteCard('earth', 'Vantage Hills', '');
+    game.handAtlas[1] = [earth];
+    // Reed Cord Measurer and other non-Avatar hand play paths start a
+    // placement without tapping or attaching a tapped Avatar id.
+    Object.assign(game, { _pendingSiteMode: { pid: 1, cardId: earth.id } });
+    const { x, y } = game.avatars[1];
+    placeSite(game, 1, x, y);
+    expect(game.board[y][x].site?.name).toBe(earth.name);
+    expect(game.board.flat().some(cell => cell.site?.rubble)).toBe(false);
+    forcePlaceSite(game, 2, game.avatars[2].x, game.avatars[2].y, earth, 'Imperial Road');
+    expect(game.board.flat().some(cell => cell.site?.rubble)).toBe(false);
+  });
+
+  it("doesn't raise Rubble when the primary tap plays a non-Earth site", () => {
+    const game = setupGeomancerMatch();
+    game.turn = 1;
+    game.phase = 'Main';
+    game.handAtlas[1] = [{ ...siteCard('water', 'Floodplain', ''), elements: ['Water'] }];
+    const { x, y } = game.avatars[1];
+    tapAvatarForSite(game, 1);
+    placeSite(game, 1, x, y);
+    expect(game.board[y][x].site?.elements).toEqual(['Water']);
+    expect(game.board.flat().some(cell => cell.site?.rubble)).toBe(false);
+  });
+});
 
 describe('Geomancer rubble replacement', () => {
   it('places the top Atlas site through the normal lifecycle and preserves movement', () => {
@@ -98,6 +168,7 @@ describe('Geomancer rubble replacement', () => {
     expect((placed as any)._pos).toEqual({ x: rubbleX, y: rubbleY })
     expect(game.decks[1].atlas.map(card => card.id)).toEqual(['next'])
     expect(game.avatars[1].tapped).toBe(true)
+    expect(game.board.flat().some(cell => cell.site?.rubble)).toBe(false)
     expect(neighborsFor(scout, game)).toContainEqual({ x: rubbleX, y: destinationY, region: 'surface' })
   })
 

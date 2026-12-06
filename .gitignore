@@ -1,1 +1,17 @@
 .cf-pages-assets/
+node_modules/
+dist/
+*.tsbuildinfo
+.wrangler/
+.DS_Store
+*.dmg
+/server.zip
+/output/*.vpk
+.env
+.env.local
+.env.*.local
+.dev.vars
+
+# Full artwork is managed on the separate CDN; existing test fixtures stay tracked.
+/public/assets/Images/*
+/public/assets/optimized/

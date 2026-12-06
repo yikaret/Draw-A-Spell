@@ -1,4 +1,5 @@
 import type { RulesAdapter } from './rulesAdapter';
+import { gameOverForWinner } from '../rules/gameOutcome';
 import type {
   Action,
   GameState,
@@ -173,6 +174,7 @@ const convertEngineToGameState = (
     turn: metaTurn,
     phase: toAiPhase(engine.phase),
     grid: { width: engine.width, height: engine.height },
+    gameOver: gameOverForWinner(engine.winner),
   };
 };
 
@@ -185,6 +187,7 @@ export class SorceryRulesAdapter implements RulesAdapter {
   }
 
   public getLegalActions(state: SorceryGameState, playerId: PlayerID): Action[] {
+    if (state.gameOver || state.engine.winner) return [];
     if (state.activePlayer !== playerId) return [];
 
     // Placeholder: only offer EndTurn until richer move generation is implemented.

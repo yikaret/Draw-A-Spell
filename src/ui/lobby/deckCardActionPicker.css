@@ -1,0 +1,28 @@
+/* Borrow the game's action stack skin; only size and position belong to the
+   workshop. The top-layer dialog remains reachable on portrait phones. */
+.deck-card-picker {
+  position:fixed;box-sizing:border-box;width:min(17rem,calc(var(--deck-picker-view-width,100vw) - 16px));max-width:none;
+  max-height:calc(var(--deck-picker-view-height,100dvh) - 16px);overflow:auto;overscroll-behavior:contain;
+  margin:auto;padding:0;border:0;border-radius:9px;background:transparent;
+  color-scheme:dark;box-shadow:0 8px 20px #0009;
+}
+.deck-card-picker[data-anchored] {inset:auto;left:var(--deck-picker-left);top:var(--deck-picker-top);margin:0;}
+.deck-card-picker::backdrop {background:rgb(5 10 15 / 18%);}
+.deck-card-picker .deck-card-picker__stack.so-board-action-stack {
+  position:static;width:auto;max-height:none;overflow:visible;box-shadow:none;gap:6px;
+}
+.deck-card-picker .deck-card-picker__stack > header h2 {margin:0 0 2px;font:700 .95rem/1.25 system-ui,sans-serif;overflow-wrap:anywhere;}
+.deck-card-picker small {display:block;font-size:.73rem;line-height:1.35;color:#c7d1d7;}
+.deck-card-picker form {display:grid;gap:5px;min-width:0;}
+.deck-card-picker fieldset {margin:0;border:0;border-top:1px solid #435059;padding:4px 0;min-width:0;display:grid;gap:4px;}
+.deck-card-picker legend {padding-inline:4px;color:inherit;font-weight:650;}
+.deck-card-picker .deck-card-picker__stack .so-target-magnet-intent {min-height:44px;min-width:44px;white-space:normal;overflow-wrap:anywhere;}
+.deck-card-picker .deck-card-picker__stack > header > button {flex:0 0 auto;white-space:nowrap;overflow-wrap:normal;}
+.deck-card-picker [aria-pressed="true"] {border-color:#efc477;background:#3d3525;color:#fff1cc;}
+.deck-card-picker__stepper {display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px;}
+.deck-card-picker input {min-width:0;width:100%;min-height:44px;box-sizing:border-box;border:1px solid #7d8b96;border-radius:6px;text-align:center;font:inherit;font-size:1rem;color:#edf6ff;background:#10181e;appearance:textfield;}
+.deck-card-picker input::-webkit-inner-spin-button,.deck-card-picker input::-webkit-outer-spin-button {appearance:none;margin:0;}
+.deck-card-picker input:focus-visible {outline:2px solid #f8c471;outline-offset:-2px;}
+.deck-card-picker input[aria-invalid="true"] {border-color:#e1979f;}
+.deck-card-picker .deck-card-picker__note {margin:0;padding-inline:4px;overflow-wrap:anywhere;}
+.deck-card-picker [role="alert"] {color:#ffb2bd;}

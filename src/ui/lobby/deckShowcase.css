@@ -1,0 +1,97 @@
+.lobby-ui .lobby-btn.deck-showcase {
+  flex: 0 1 24rem;
+  display: grid;
+  grid-template-columns: 3rem minmax(0, 1fr) auto;
+  gap: .65rem;
+  padding: .5rem .7rem;
+  text-align: start;
+  border-color: var(--lobby-field-line);
+}
+
+.deck-showcase__art {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 4 / 5;
+  overflow: hidden;
+  border: 1px solid var(--lobby-line);
+  border-radius: 5px;
+  background: var(--lobby-bg);
+  color: var(--lobby-gold);
+}
+
+.deck-showcase__art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: var(--lobby-bg); }
+.deck-showcase__art.is-landscape { aspect-ratio: 5 / 4; }
+.deck-showcase__art.is-landscape img[data-sideways] {
+  inset: 50% auto auto 50%;
+  width: 80%;
+  height: 125%;
+  transform: translate(-50%, -50%) rotate(90deg);
+}
+.deck-showcase__copy, .deck-showcase-picker__caption { display: grid; gap: .18rem; min-width: 0; overflow-wrap: anywhere; }
+.deck-showcase__eyebrow { color: var(--lobby-gold); font-size: .68rem; letter-spacing: .09em; text-transform: uppercase; }
+.deck-showcase__copy small, .deck-showcase-picker__caption small, .deck-showcase-picker__footer small { color: var(--lobby-muted); font-size: .78rem; }
+.deck-showcase__action { font-size: .8rem; color: var(--lobby-gold); }
+
+.has-clean-lobby dialog.deck-showcase-picker { width: min(49rem, calc(100% - 1.25rem)); overflow: hidden; }
+.deck-showcase-picker > .lobby-dialog-content {
+  max-block-size: min(48rem, calc(100dvh - 2rem));
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  gap: .7rem;
+  overflow: hidden;
+}
+
+.deck-showcase-picker__results {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 8.4rem), 1fr));
+  align-content: start;
+  gap: .55rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: .25rem;
+}
+.deck-showcase-picker__results > p { grid-column: 1 / -1; }
+/* Keep the art above its caption even when the shared button CSS loads later. */
+.deck-showcase-picker .lobby-btn.deck-showcase-picker__tile {
+  position: relative;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  align-items: start;
+  gap: .4rem;
+  padding: .45rem;
+  text-align: start;
+}
+.deck-showcase-picker__tile .deck-showcase__art { align-self: center; }
+.deck-showcase-picker .deck-showcase-picker__tile[aria-pressed="true"] { border-color: var(--lobby-gold); box-shadow: inset 0 0 0 1px var(--lobby-gold); }
+.deck-showcase-picker__badge {
+  position: absolute;
+  inset: .65rem .65rem auto auto;
+  border-radius: 20px;
+  padding: .2rem .4rem;
+  background: var(--lobby-gold);
+  color: #171711;
+  font-size: .66rem;
+}
+
+.deck-showcase-picker__footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  justify-content: space-between;
+  align-items: center;
+  padding-top: .65rem;
+  border-top: 1px solid var(--lobby-line);
+}
+.has-clean-lobby .deck-showcase-picker__footer .lobby-dialog-actions { border: 0; padding: 0; margin-inline-start: auto; }
+
+@media (max-width: 720px) {
+  .lobby-ui .lobby-btn.deck-showcase { flex: 1 1 100%; }
+  .lobby-ui .deck-workshop__draft-copy { flex-basis: 100%; }
+  .deck-showcase-picker__results { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 370px) {
+  .lobby-ui .lobby-btn.deck-showcase { grid-template-columns: 2.5rem minmax(0, 1fr); }
+  .deck-showcase__action { grid-column: 2; }
+  .deck-showcase-picker > .lobby-dialog-content { padding: .7rem; }
+}

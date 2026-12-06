@@ -1,45 +1,93 @@
 import React, { useEffect, useId, useRef, useState } from 'react'
 import styles from './PortraitLayoutShell.module.css'
 
-type PortraitDrawerTab = {
+export type PortraitDrawerTab = {
   id: string
   label: string
   content?: React.ReactNode
   onActivate?: () => void
   disabled?: boolean
   highlighted?: boolean
+  hint?: string
   tone?: 'default' | 'end-turn'
 }
 
-type PortraitLayoutShellProps = {
+export type PortraitLayoutShellProps = {
   turnBar: React.ReactNode
   board: React.ReactNode
   statusBar?: React.ReactNode
+  compactStatusBar?: React.ReactNode
   statusBarAutoCollapse?: boolean
   drawerTabs: PortraitDrawerTab[]
   activeDrawerTab: string
   onSelectDrawerTab: (tabId: string) => void
   inspector?: React.ReactNode
   facingPlayerTwo?: boolean
+  defaultHandCollapsed?: boolean
+  handAutoCollapse?: boolean
+  handRevealKey?: string | number | null
 }
 
+/** Actions never become a selected content panel or appear twice in the dock. */
+export function portraitDrawerModel(drawerTabs: PortraitDrawerTab[], activeDrawerTab: string) {
+  const hand = drawerTabs.find((tab) => tab.id === 'hand') ?? drawerTabs.find((tab) => !tab.onActivate)
+  const endTurn = drawerTabs.find((tab) => tab.id === 'end-turn' || tab.tone === 'end-turn')
+  const panels = drawerTabs.filter((tab) => !tab.onActivate && tab !== endTurn)
+  return {
+    hand,
+    endTurn,
+    active: panels.find((tab) => tab.id === activeDrawerTab) ?? hand ?? panels[0],
+    commands: drawerTabs.filter((tab) => tab !== endTurn && tab !== hand),
+  }
+}
+
+// MANUAL GUIDE: This is the phone match layout, not the landing screen.
+// It positions the HUD, field, hand and commands; App supplies their actions.
 export function PortraitLayoutShell({
   turnBar,
   board,
   statusBar,
+  compactStatusBar,
   statusBarAutoCollapse = false,
   drawerTabs,
   activeDrawerTab,
   onSelectDrawerTab,
   inspector,
   facingPlayerTwo = false,
+  defaultHandCollapsed,
+  handAutoCollapse = false,
+  handRevealKey,
 }: PortraitLayoutShellProps) {
   const [commandsOpen, setCommandsOpen] = useState(false)
-  const [statusBarCollapsed, setStatusBarCollapsed] = useState(false)
+  const [handCollapsed, setHandCollapsed] = useState(handRevealKey != null ? false : handAutoCollapse || (defaultHandCollapsed ?? true))
+  const [statusDetailsOpen, setStatusDetailsOpen] = useState(false)
   const commandDrawerId = useId()
+  const panelId = useId()
+  const statusDetailsId = useId()
+  const endTurnHintId = useId()
   const commandToggleRef = useRef<HTMLButtonElement | null>(null)
-  const active = drawerTabs.find((tab) => tab.id === activeDrawerTab) ?? drawerTabs[0]
-  const handTab = drawerTabs.find((tab) => tab.id === 'hand') ?? drawerTabs.find((tab) => !tab.onActivate)
+  const commandDrawerRef = useRef<HTMLDivElement | null>(null)
+  const { hand: handTab, endTurn, active, commands } = portraitDrawerModel(drawerTabs, activeDrawerTab)
+  const showingHand = active?.id === handTab?.id
+  const panelExpanded = !handCollapsed && Boolean(active?.content)
+
+  useEffect(() => {
+    // Start small screens with the whole field visible. Opening a hand is an
+    // explicit action thereafter; viewport changes must not undo that choice.
+    if (defaultHandCollapsed == null && !handAutoCollapse) setHandCollapsed(window.innerHeight <= 740)
+  }, [])
+
+  useEffect(() => {
+    if (handAutoCollapse) setHandCollapsed(true)
+  }, [handAutoCollapse])
+
+  useEffect(() => {
+    if (handRevealKey == null) return
+    setHandCollapsed(false)
+    if (handTab && activeDrawerTab !== handTab.id) onSelectDrawerTab(handTab.id)
+    // The signal, not changing callback identities or card counts, requests a
+    // reveal. A manually retracted hand stays retracted until a new request.
+  }, [handRevealKey])
 
   const closeCommands = () => {
     setCommandsOpen(false)
@@ -48,36 +96,50 @@ export function PortraitLayoutShell({
 
   useEffect(() => {
     if (!commandsOpen) return
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeCommands()
+    const drawer = commandDrawerRef.current
+    drawer?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus()
+    const handleKeyboard = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        closeCommands()
+        return
+      }
+      if (event.key !== 'Tab' || !drawer) return
+      const targets = Array.from(drawer.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
+      const first = targets[0]
+      const last = targets[targets.length - 1]
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault()
+        last?.focus()
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault()
+        first?.focus()
+      }
     }
-    window.addEventListener('keydown', closeOnEscape)
-    return () => window.removeEventListener('keydown', closeOnEscape)
+    window.addEventListener('keydown', handleKeyboard)
+    return () => window.removeEventListener('keydown', handleKeyboard)
   }, [commandsOpen])
 
   useEffect(() => {
-    // A selected panel renders below this overlay. Always dismiss the command
-    // drawer when the parent changes panels so mobile users never see the new
-    // content trapped behind the still-open menu.
     setCommandsOpen(false)
-  }, [activeDrawerTab])
+    if (activeDrawerTab !== handTab?.id) setHandCollapsed(false)
+  }, [activeDrawerTab, facingPlayerTwo])
 
   useEffect(() => {
-    if (!statusBar) return
-    if (statusBarAutoCollapse) {
-      setStatusBarCollapsed(true)
-      return
-    }
-    const timer = window.setTimeout(() => setStatusBarCollapsed(true), 3200)
-    return () => window.clearTimeout(timer)
-  }, [Boolean(statusBar), statusBarAutoCollapse])
+    if (statusBarAutoCollapse) setStatusDetailsOpen(false)
+  }, [statusBarAutoCollapse])
+
+  useEffect(() => {
+    setStatusDetailsOpen(false)
+  }, [facingPlayerTwo])
 
   const activateTab = (tab: PortraitDrawerTab) => {
-    // Select the destination while the command remains mounted, then always
-    // dismiss it—even if an action reports an error.
     try {
       if (tab.onActivate) tab.onActivate()
-      else onSelectDrawerTab(tab.id)
+      else {
+        setHandCollapsed(false)
+        onSelectDrawerTab(tab.id)
+      }
     } finally {
       closeCommands()
     }
@@ -85,8 +147,6 @@ export function PortraitLayoutShell({
 
   const commandIcon = (tab: PortraitDrawerTab) => {
     switch (tab.id) {
-      case 'hand': return '◫'
-      case 'end-turn': return '↻'
       case 'views': return '◈'
       case 'chat': return '◌'
       case 'log': return '≡'
@@ -101,112 +161,94 @@ export function PortraitLayoutShell({
       className={styles.shell}
       data-portrait-width-lock="hand"
       data-active-seat={facingPlayerTwo ? 'player-two' : 'player-one'}
+      data-hand-collapsed={!showingHand || handCollapsed ? 'true' : 'false'}
     >
-      <div className={styles.arena}>
-        <div className={styles.board}>{board}</div>
-        <div className={styles.turnBar}>{turnBar}</div>
-        {statusBar ? (
-          <div
-            className={styles.statusBar}
-            data-collapsed={statusBarCollapsed ? 'true' : 'false'}
-            data-player-banner="true"
-          >
-            <button
-              type="button"
-              className={styles.statusBarToggle}
-              aria-expanded={!statusBarCollapsed}
-              aria-label={statusBarCollapsed ? 'Show player banner' : 'Collapse player banner'}
-              title={statusBarCollapsed ? 'Show player banner' : 'Collapse player banner'}
-              onClick={() => setStatusBarCollapsed((collapsed) => !collapsed)}
-            >
-              <span aria-hidden="true">{statusBarCollapsed ? 'HUD' : '⌄'}</span>
-            </button>
-            <div
-              className={styles.statusBarContent}
-              role="button"
-              tabIndex={statusBarCollapsed ? -1 : 0}
-              aria-label="Collapse player banner"
-              aria-hidden={statusBarCollapsed}
-              onClick={() => setStatusBarCollapsed(true)}
-              onKeyDown={(event) => {
-                if (event.key !== 'Enter' && event.key !== ' ') return
-                event.preventDefault()
-                setStatusBarCollapsed(true)
-              }}
-            >
-              {statusBar}
-            </div>
+      <div className={styles.turnBar} data-portrait-region="turn">{turnBar}</div>
+      <div className={styles.arena} data-portrait-region="arena">
+        <div className={styles.board} data-portrait-region="board">{board}</div>
+      </div>
+
+      <button
+        type="button"
+        className={styles.commandBackdrop}
+        aria-label="Close command drawer"
+        tabIndex={-1}
+        hidden={!commandsOpen}
+        onClick={closeCommands}
+      />
+      <div className={styles.drawers} data-portrait-region="dock" data-commands-open={commandsOpen ? 'true' : 'false'}>
+        {compactStatusBar || statusBar ? (
+          <div className={styles.statusBar} data-portrait-region="status" aria-label="Your status">
+            <div className={styles.compactStatusContent}>{compactStatusBar ?? statusBar}</div>
+            {compactStatusBar && statusBar ? (
+              <>
+                <button
+                  type="button"
+                  className={styles.statusBarToggle}
+                  aria-expanded={statusDetailsOpen}
+                  aria-controls={statusDetailsId}
+                  aria-label={statusDetailsOpen ? 'Hide avatar details' : 'Show avatar details'}
+                  onClick={() => setStatusDetailsOpen((open) => !open)}
+                >
+                  <span aria-hidden="true">{statusDetailsOpen ? '⌄' : 'ⓘ'}</span>
+                </button>
+                <div
+                  id={statusDetailsId}
+                  className={styles.statusBarDetails}
+                  hidden={!statusDetailsOpen}
+                  data-player-banner="true"
+                >
+                  {statusBar}
+                </div>
+              </>
+            ) : null}
           </div>
         ) : null}
-      </div>
-      <div className={styles.drawers}>
-        <button
-          type="button"
-          className={styles.commandBackdrop}
-          aria-label="Close command drawer"
-          tabIndex={-1}
-          data-open={commandsOpen ? 'true' : 'false'}
-          onClick={closeCommands}
-        />
+
         <div
-          id={commandDrawerId}
-          className={styles.commandDrawer}
-          data-open={commandsOpen ? 'true' : 'false'}
-          aria-hidden={!commandsOpen}
+          id={panelId}
+          className={[styles.drawerPanel, showingHand ? styles.drawerPanelHand : ''].filter(Boolean).join(' ')}
+          data-portrait-region="panel"
+          data-active-drawer={active?.id}
+          data-panel-expanded={panelExpanded ? 'true' : 'false'}
+          hidden={!panelExpanded}
         >
-          <div className={styles.commandDrawerHeading}>
-            <span>
-              <small>Command drawer</small>
-              <strong>Choose an action</strong>
-            </span>
-            <button type="button" aria-label="Close command drawer" onClick={closeCommands}>
-              ×
-            </button>
-          </div>
-          <div className={styles.commandGrid} role="menu" aria-label="Portrait game commands">
-            {drawerTabs.map((tab) => {
-              const selected = !tab.onActivate && tab.id === active?.id
-              return (
-                <button
-                  key={`command-${tab.id}`}
-                  type="button"
-                  role="menuitem"
-                  disabled={tab.disabled}
-                  data-action={tab.onActivate ? 'true' : undefined}
-                  data-highlighted={tab.highlighted ? 'true' : undefined}
-                  data-selected={selected ? 'true' : undefined}
-                  className={[
-                    styles.commandButton,
-                    tab.highlighted ? styles.drawerTabButtonHighlighted : '',
-                    tab.tone === 'end-turn' ? styles.drawerActionEndTurn : '',
-                  ].filter(Boolean).join(' ')}
-                  onClick={() => activateTab(tab)}
-                >
-                  <span className={styles.commandIcon} aria-hidden="true">{commandIcon(tab)}</span>
-                  <span>{tab.label}</span>
-                </button>
-              )
-            })}
-          </div>
+          {!showingHand ? (
+            <div className={styles.panelHeading}>
+              <strong>{active?.label}</strong>
+              <button type="button" aria-label={`Hide ${active?.label ?? 'panel'}`} onClick={() => setHandCollapsed(true)}>×</button>
+            </div>
+          ) : null}
+          {active?.content ?? null}
         </div>
 
-        <div className={styles.drawerControlBar}>
+        {endTurn?.hint && (
+          <div id={endTurnHintId} className={styles.endTurnHint} role="status">{endTurn.hint}</div>
+        )}
+        <div className={styles.drawerControlBar} data-portrait-region="controls" data-has-end-turn={endTurn ? 'true' : 'false'}>
           {handTab ? (
             <button
               type="button"
-              aria-pressed={active?.id === handTab.id}
+              aria-pressed={showingHand}
+              aria-expanded={showingHand && panelExpanded}
+              aria-controls={panelId}
+              aria-label={showingHand && panelExpanded ? `Hide ${handTab.label}` : `Show ${handTab.label}`}
               data-highlighted={handTab.highlighted ? 'true' : undefined}
               className={[
-                'btn',
                 styles.handShortcut,
-                active?.id === handTab.id ? styles.drawerTabButtonActive : '',
+                showingHand ? styles.drawerTabButtonActive : '',
                 handTab.highlighted ? styles.drawerTabButtonHighlighted : '',
               ].filter(Boolean).join(' ')}
-              onClick={() => onSelectDrawerTab(handTab.id)}
+              onClick={() => {
+                if (showingHand) setHandCollapsed((collapsed) => !collapsed)
+                else {
+                  setHandCollapsed(false)
+                  onSelectDrawerTab(handTab.id)
+                }
+              }}
             >
-              <span aria-hidden="true">◫</span>
               <strong>{handTab.label}</strong>
-              <small>{active?.id === handTab.id ? 'Ready to play' : 'Show cards'}</small>
+              <small>{showingHand && panelExpanded ? 'Hide cards ⌄' : 'Show cards ⌃'}</small>
             </button>
           ) : null}
           <button
@@ -218,22 +260,65 @@ export function PortraitLayoutShell({
             aria-label={commandsOpen ? 'Close command drawer' : 'Open command drawer'}
             onClick={() => setCommandsOpen((open) => !open)}
           >
-            <span className={styles.commandToggleGlyph} aria-hidden="true">☰</span>
-            <span>
-              <strong>Commands</strong>
-              <small>{active?.id === handTab?.id ? `${drawerTabs.length - 1} more actions` : active?.label}</small>
-            </span>
-            <span className={styles.commandToggleChevron} aria-hidden="true">{commandsOpen ? '⌄' : '⌃'}</span>
+            <strong><span aria-hidden="true">☰ </span>Commands</strong>
+            <small>{commands.length} actions</small>
           </button>
+          {endTurn ? (
+            <button
+              type="button"
+              className={[
+                styles.drawerActionEndTurn,
+                endTurn.highlighted ? styles.drawerTabButtonHighlighted : '',
+              ].filter(Boolean).join(' ')}
+              data-portrait-action="end-turn"
+              data-highlighted={endTurn.highlighted ? 'true' : undefined}
+              disabled={endTurn.disabled}
+              aria-describedby={endTurn.hint ? endTurnHintId : undefined}
+              onClick={() => endTurn.onActivate?.()}
+            >
+              {endTurn.label}
+            </button>
+          ) : null}
         </div>
+
         <div
-          className={[styles.drawerPanel, active?.id === 'hand' ? styles.drawerPanelHand : ''].filter(Boolean).join(' ')}
-          data-active-drawer={active?.id}
+          ref={commandDrawerRef}
+          id={commandDrawerId}
+          className={styles.commandDrawer}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Portrait game commands"
+          hidden={!commandsOpen}
         >
-          {active?.content ?? null}
+          <div className={styles.commandDrawerHeading}>
+            <strong>Commands</strong>
+            <button type="button" aria-label="Close command drawer" onClick={closeCommands}>×</button>
+          </div>
+          <div className={styles.commandGrid}>
+            {commands.map((tab) => (
+              <button
+                key={`command-${tab.id}`}
+                type="button"
+                disabled={tab.disabled}
+                data-action={tab.onActivate ? 'true' : undefined}
+                data-highlighted={tab.highlighted ? 'true' : undefined}
+                aria-pressed={!tab.onActivate ? tab.id === active?.id : undefined}
+                className={[
+                  styles.commandButton,
+                  tab.highlighted ? styles.drawerTabButtonHighlighted : '',
+                ].filter(Boolean).join(' ')}
+                onClick={() => activateTab(tab)}
+              >
+                <span className={styles.commandIcon} aria-hidden="true">{commandIcon(tab)}</span>
+                <span>{tab.label}</span>
+              </button>
+            ))}
+          </div>
         </div>
       </div>
-      <div className={styles.inspector}>{inspector}</div>
+      {inspector ? (
+        <div className={styles.inspector} data-portrait-region="inspector">{inspector}</div>
+      ) : null}
     </div>
   )
 }

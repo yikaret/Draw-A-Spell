@@ -1,0 +1,131 @@
+/* Secondary deck tools use the same disclosure, panel, and field tokens as the lobby. */
+.lobby-ui details.deck-workshop__tool {
+  min-inline-size: 0;
+}
+
+.lobby-ui details.deck-workshop__tool > summary {
+  width: 100%;
+  justify-content: space-between;
+  min-height: 44px;
+  padding: 0 .15rem;
+}
+
+.deck-workshop__tool > summary > span {
+  display: grid;
+  gap: .2rem;
+}
+
+.deck-workshop__tool > summary strong {
+  color: var(--lobby-ink);
+  font: 650 clamp(1.2rem, 2vw, 1.45rem)/1.2 var(--lobby-serif);
+}
+
+.deck-workshop__tool > summary small {
+  color: var(--lobby-muted);
+  font: 400 .875rem/1.4 var(--lobby-sans);
+}
+
+.lobby-ui details.deck-workshop__tool > summary::after {
+  flex: 0 0 .45rem;
+  margin-inline-end: .2rem;
+}
+
+.deck-workshop__tool-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: .75rem;
+  margin-top: .85rem;
+}
+
+.deck-workshop__tool-card {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: .65rem;
+  padding: .8rem;
+  border: 1px solid var(--lobby-line);
+  border-radius: 8px;
+  background: var(--lobby-bg);
+  overflow-wrap: anywhere;
+}
+
+.deck-workshop__tool-card > .lobby-btn {
+  justify-self: start;
+}
+
+.deck-workshop__tool-card textarea {
+  min-height: 7rem;
+  resize: vertical;
+}
+
+.deck-workshop__tool-empty {
+  padding-top: .65rem;
+}
+
+.deck-workshop__cost-curve {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--lobby-line);
+  border-radius: 7px;
+  background: var(--lobby-control);
+}
+
+.deck-workshop__cost-curve rect {
+  fill: var(--lobby-gold);
+}
+
+.deck-workshop__cost-curve text {
+  fill: var(--lobby-ink);
+}
+
+.deck-workshop__analysis-readout {
+  display: grid;
+  gap: .4rem;
+  margin: 0;
+}
+
+.deck-workshop__analysis-readout > div {
+  display: grid;
+  grid-template-columns: minmax(min(4.75rem, 30%), auto) minmax(0, 1fr);
+  gap: .3rem .6rem;
+  padding: .5rem;
+  border: 1px solid var(--lobby-line);
+  border-radius: 7px;
+  background: var(--lobby-control);
+  font-size: .875rem;
+}
+
+.deck-workshop__analysis-readout dd {
+  margin: 0;
+  color: var(--lobby-muted);
+}
+
+.deck-workshop__sim-input {
+  justify-self: start;
+  width: min(100%, 10rem);
+}
+
+.deck-workshop__sim-results,
+.deck-workshop__suggestions {
+  display: grid;
+  gap: .4rem;
+}
+
+.deck-workshop__suggestions {
+  margin: 0;
+  padding-inline-start: 1.2rem;
+}
+
+.deck-workshop__sample-hand {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+  margin-top: .3rem;
+}
+
+@media (max-width: 375px) {
+  .deck-workshop__analysis-readout > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -1,0 +1,281 @@
+.editor {
+  --panel: #142127;
+  --field: #111b20;
+  --line: #34474d;
+  --muted: #aab8be;
+  --gold: #e8bf7a;
+  --ink: #f3f6f3;
+  box-sizing: border-box;
+  min-height: 100dvh;
+  max-height: 100dvh;
+  overflow: auto;
+  padding: clamp(0.8rem, 3vw, 2rem);
+  color: var(--ink);
+  background: radial-gradient(ellipse at top left, #20363c, #10181d 58%);
+  overscroll-behavior: contain;
+}
+
+.workspace {
+  display: grid;
+  gap: 1rem;
+  max-width: 86rem;
+  margin: 0 auto;
+  padding-bottom: 2rem;
+}
+
+.editor h1, .editor h2, .editor h3, .editor p {
+  margin: 0;
+}
+
+.editor h1 {
+  font-size: clamp(1.45rem, 4vw, 2.2rem);
+  letter-spacing: -0.025em;
+}
+
+.editor h2 { font-size: 1.1rem; }
+.editor h3 { font-size: 1rem; }
+.editor p { color: var(--muted); line-height: 1.45; }
+
+.header, .toolbar, .panelHeading, .mapFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.header p { margin-top: 0.2rem; }
+
+.projectBar {
+  display: grid;
+  grid-template-columns: minmax(10rem, 1fr) minmax(11rem, 1fr) minmax(0, 2fr);
+  align-items: end;
+  gap: 0.75rem;
+  padding: 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: 0.7rem;
+  background: #152329;
+}
+
+.buttonRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.editor button, .editor input:not([type='file']), .editor select, .editor textarea {
+  font: inherit;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 0.42rem;
+  background-color: var(--field);
+}
+
+.editor button {
+  min-height: 2.34rem;
+  padding: 0.45rem 0.68rem;
+  font-size: 0.88rem;
+  cursor: pointer;
+}
+
+.editor button:hover:not(:disabled) { border-color: var(--gold); }
+.editor button:disabled { opacity: 0.53; cursor: default; }
+
+.editor :is(button, input, select, textarea):focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+.editor button[aria-pressed='true'] {
+  border-color: #c9a16b;
+  background-color: #35413b;
+}
+
+.editor button.primary {
+  color: #17201d;
+  background: var(--gold);
+  border-color: var(--gold);
+  font-weight: 700;
+}
+
+.editor button.danger {
+  justify-self: start;
+  color: #ffbaad;
+}
+
+.editor label {
+  display: grid;
+  gap: 0.28rem;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 0.83rem;
+}
+
+.editor input:not([type='file']), .editor select, .editor textarea {
+  box-sizing: border-box;
+  min-height: 2.34rem;
+  min-width: 0;
+  width: 100%;
+  padding: 0.42rem 0.5rem;
+  font-size: 0.94rem;
+}
+
+.editor textarea { resize: vertical; }
+
+.notice {
+  display: grid;
+  gap: 0.45rem;
+  padding: 0.8rem;
+  border: 1px solid #887858;
+  border-radius: 0.55rem;
+  background: #272923;
+  color: #f7e4b9;
+}
+
+.editor p.notice { color: #f7e4b9; }
+.notice ul { display: grid; gap: 0.3rem; margin: 0; padding-inline-start: 1.35rem; }
+
+.mapLayout, .questLayout {
+  display: grid;
+  align-items: start;
+  gap: 0.85rem;
+  grid-template-columns: minmax(0, 1fr) minmax(17rem, 22rem);
+}
+
+.questLayout { grid-template-columns: minmax(12rem, 18rem) minmax(0, 1fr); }
+
+.panel {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+  gap: 0.85rem;
+  padding: 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: 0.7rem;
+  background: var(--panel);
+}
+
+.panelHeading label { min-width: min(10rem, 100%); }
+
+.mapDetails, .twoFields {
+  display: grid;
+  gap: 0.6rem;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.mapDetails { grid-template-columns: minmax(0, 1fr) repeat(2, minmax(4rem, 5rem)); }
+
+.gridScroll {
+  padding: 0.35rem;
+  overflow: auto;
+  border: 1px solid #2a3b40;
+  border-radius: 0.6rem;
+  background: #0c1419;
+  max-height: min(64vh, 50rem);
+}
+
+.mapGrid {
+  display: grid;
+  gap: 0.25rem;
+  min-width: min-content;
+}
+
+.mapGrid .tile {
+  display: grid;
+  position: relative;
+  align-content: center;
+  gap: 0.2rem;
+  min-height: 3.2rem;
+  min-width: 3.4rem;
+  padding: 0.32rem;
+  text-align: left;
+  overflow: hidden;
+  background-color: #23383b;
+  line-height: 1.08;
+}
+
+.mapGrid .tile[data-void='true'] {
+  border-color: #253237;
+  background-color: #121e23;
+}
+
+.mapGrid .tile[data-element='Air'] { background-color: #283b49; }
+.mapGrid .tile[data-element='Earth'] { background-color: #283c32; }
+.mapGrid .tile[data-element='Fire'] { background-color: #4d312b; }
+.mapGrid .tile[data-element='Water'] { background-color: #233a51; }
+
+.mapGrid .tile[aria-pressed='true'] {
+  box-shadow: inset 0 0 0 1px var(--gold);
+  border-color: var(--gold);
+}
+
+.tileNumber, .tileMarkers {
+  color: #c2cbc9;
+  font-size: 0.69rem;
+}
+
+.tileMarkers { color: var(--gold); }
+.tileName { font-size: 0.8rem; font-weight: 650; overflow-wrap: anywhere; }
+.tile[data-void='true'] .tileName { color: #64767b; }
+
+.detailsSection {
+  box-sizing: border-box;
+  display: grid;
+  min-width: 0;
+  gap: 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: 0.53rem;
+  margin: 0;
+  padding: 0.65rem;
+}
+
+.detailsSection legend { padding: 0 0.25rem; font-size: 0.89rem; }
+.detailsSection > button { justify-self: start; }
+
+.tileResources, .objectives {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.inputWithButton {
+  display: grid;
+  align-items: end;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.4rem;
+}
+
+.cardList, .questList {
+  display: grid;
+  gap: 0.35rem;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.cardList li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.87rem;
+}
+
+.questList button { width: 100%; text-align: left; overflow-wrap: anywhere; }
+
+@media (max-width: 56rem) {
+  .projectBar { grid-template-columns: 1fr 1fr; }
+  .projectBar .buttonRow { grid-column: 1 / -1; }
+  .mapLayout { grid-template-columns: minmax(0, 1fr) minmax(14rem, 18rem); }
+}
+
+@media (max-width: 43rem) {
+  .mapLayout, .questLayout { grid-template-columns: minmax(0, 1fr); }
+  .toolbar { align-items: start; }
+  .gridScroll { max-height: 46vh; }
+}
+
+@media (max-width: 29rem) {
+  .projectBar, .twoFields { grid-template-columns: minmax(0, 1fr); }
+  .panel, .projectBar { padding: 0.68rem; }
+}

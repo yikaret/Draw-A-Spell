@@ -1,0 +1,343 @@
+/* A quiet frame around the cards: stone, teal, and worn gold. */
+.so-modal-panel {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  width: min(520px, calc(100vw - 24px));
+  min-width: 0;
+  max-height: calc(100dvh - 24px);
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+  box-shadow: 0 24px 80px #000b;
+}
+
+.so-modal-header,
+.so-modal-footer {
+  padding: 14px;
+  background: #101a1e;
+}
+
+.so-modal-header {
+  border-bottom: 1px solid #b395542f;
+  font: 700 18px/1.3 "Cinzel", Georgia, serif;
+  overflow-wrap: anywhere;
+}
+
+.so-modal-body {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 14px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.so-modal-footer {
+  border-top: 1px solid #b395542f;
+}
+
+.so-modal-footer:empty { display: none; }
+.so-modal-panel .btn { min-height: 44px; }
+
+.so-mulligan-panel {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 12px;
+  max-height: calc(100dvh - 24px);
+  overflow: hidden;
+  box-sizing: border-box;
+  box-shadow: 0 24px 80px #000b;
+}
+
+.so-mulligan-header { max-width: 680px; }
+.so-mulligan-body {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 3px 3px 12px;
+}
+.so-mulligan-footer {
+  border-top: 1px solid #b3955440;
+  padding-top: 12px;
+  background: #091018;
+}
+.so-mulligan-footer .btn { min-height: 44px; }
+
+.so-victory-panel {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-height: calc(100dvh - 32px);
+  min-width: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.so-victory-body { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.so-match-recap { margin: 0 0 12px; }
+.so-match-recap summary { cursor: pointer; padding-block: 6px; }
+.so-match-recap p { white-space: pre-line; margin: 4px 0 8px; user-select: text; }
+.so-match-recap [role="status"] { margin-inline-start: 8px; }
+.so-victory-actions { padding-top: 12px; border-top: 1px solid #b3955438; }
+.so-victory-actions .btn { min-height: 44px; }
+.so-victory-peek[data-portrait-layout="true"] {
+  bottom: calc(114px + env(safe-area-inset-bottom, 0px));
+  min-height: 44px;
+}
+.so-victory-peek[data-portrait-layout="true"][data-hotseat-facing="player-two"] {
+  top: calc(114px + env(safe-area-inset-top, 0px));
+  bottom: auto;
+}
+
+.so-duel-top-hud {
+  grid-template-columns: minmax(0, 1fr) minmax(100px, auto);
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0;
+}
+.so-duel-opponent-cluster { width: auto; min-width: 0; gap: 5px; }
+.so-duel-identity {
+  width: 100%;
+  min-height: 54px;
+  border: 0;
+  border-radius: 8px;
+  clip-path: none;
+  padding: 4px;
+  box-shadow: none;
+  background: transparent;
+}
+.so-duel-identity.is-player { width: 100%; clip-path: none; padding: 6px; }
+.so-duel-identity__portrait { width: 38px; height: 44px; border-radius: 6px; }
+.so-duel-identity__eyebrow { font-size: 9px; letter-spacing: .06em; }
+.so-duel-identity__body > strong { font-size: 14px; }
+.so-duel-identity__vitals { font-size: 12px; gap: 7px; }
+.so-duel-opponent-decks { min-width: 48px; }
+.so-duel-opponent-decks > span {
+  border: 0;
+  padding: 3px 2px;
+  box-shadow: none;
+  background: transparent;
+}
+.so-duel-opponent-decks strong { font-size: 9px; letter-spacing: 0; }
+.so-duel-opponent-decks em { font-size: 12px; }
+.so-duel-turn-cluster { grid-template-columns: 1fr auto; align-items: center; gap: 6px; }
+.so-duel-phase-chip {
+  min-width: 0;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  clip-path: none;
+}
+.so-duel-phase-chip span { font-size: 10px; letter-spacing: .04em; }
+.so-duel-phase-chip strong { font-size: 12px; max-width: 108px; text-align: right; }
+.so-duel-command-row { gap: 0; }
+.so-duel-camera-toggle { min-width: 44px; min-height: 44px; padding: 4px; border-radius: 9px; }
+.so-duel-camera-toggle em { font-size: 10px; }
+.so-duel-compact-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 30px;
+  width: 100%;
+  color: #e1ece7;
+  font: 700 13px/1.3 system-ui, sans-serif;
+}
+.so-duel-compact-status > strong {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #e8d4a8;
+  font: 700 13px/1.3 Georgia, serif;
+}
+.so-duel-compact-status > span { flex: 0 0 auto; white-space: nowrap; }
+
+/* Public zones become count chips rather than empty decorative card wells. */
+.so-board-root[data-portrait-mode="true"] .so-playmat-frame {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 44px auto 64px;
+  gap: 2px;
+  border: 0;
+  border-radius: 8px;
+  box-shadow: none;
+  background: #071114;
+}
+.so-board-root[data-portrait-mode="true"] .so-playmat-frame[data-opponent-decks-compact="true"] {
+  grid-template-rows: 44px auto 64px;
+}
+.so-board-root[data-portrait-mode="true"] .so-playmat-frame[data-opponent-decks-compact="true"] .so-playmat-rail.is-top .so-playmat-zone {
+  width: auto;
+  height: 44px;
+}
+.so-board-root[data-portrait-mode="true"] .so-playmat-frame::before,
+.so-board-root[data-portrait-mode="true"] .so-playmat-rail::after,
+.so-board-root[data-portrait-mode="true"] .so-playmat-rail__identity { display: none; }
+.so-board-root[data-portrait-mode="true"] .so-playmat-rail {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 2px 4px;
+  overflow: visible;
+}
+.so-board-root[data-portrait-mode="true"] .so-playmat-rail.is-top { justify-content: flex-end; }
+.so-board-root[data-portrait-mode="true"] .so-playmat-rail .so-playmat-rail__zones {
+  position: static;
+  transform: none;
+  gap: 4px;
+  width: auto;
+  max-width: 100%;
+}
+.so-board-root[data-portrait-mode="true"] .so-playmat-rail .so-playmat-zone.is-cemetery,
+.so-board-root[data-portrait-mode="true"] .so-playmat-rail .so-playmat-zone.is-banished {
+  width: auto;
+  height: 44px;
+  min-width: 0;
+  border: 1px solid #54726955;
+  border-radius: 7px;
+  padding: 0 7px;
+  background: #101d20;
+}
+.so-board-root[data-portrait-mode="true"] .is-cemetery .so-playmat-zone__stack,
+.so-board-root[data-portrait-mode="true"] .is-banished .so-playmat-zone__stack { display: none; }
+.so-board-root[data-portrait-mode="true"] .so-playmat-zone__caption {
+  position: static;
+  transform: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: auto;
+  max-width: none;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  white-space: nowrap;
+  background: transparent;
+  box-shadow: none;
+}
+.so-board-root[data-portrait-mode="true"] .so-playmat-zone__caption strong { font-size: 10px; letter-spacing: 0; text-transform: none; }
+.so-board-root[data-portrait-mode="true"] .so-playmat-zone__caption em { font-size: 12px; }
+.so-board-root[data-portrait-mode="true"] .so-playmat-rail.is-bottom .so-playmat-zone.is-atlas,
+.so-board-root[data-portrait-mode="true"] .so-playmat-rail.is-bottom .so-playmat-zone.is-spellbook {
+  display: grid;
+  grid-template-columns: 29px auto;
+  align-items: center;
+  gap: 5px;
+  width: auto;
+  height: 56px;
+  padding: 3px;
+}
+.so-board-root[data-portrait-mode="true"] .so-playmat-rail.is-bottom .is-left .so-playmat-zone__stack {
+  position: relative;
+  inset: auto;
+  width: 29px;
+  height: 41px;
+}
+.so-board-root[data-portrait-mode="true"] .so-playmat-rail.is-bottom .is-left .so-playmat-zone__card { transform: none; }
+.so-board-root[data-portrait-mode="true"] .so-playmat-rail.is-bottom .is-left .so-playmat-zone__caption { flex-direction: column; gap: 2px; }
+.so-board-root[data-portrait-mode="true"] .so-playmat-board-shell {
+  width: calc(100% - 4px);
+  margin-inline: 2px;
+  border-radius: 4px;
+  box-shadow: none;
+}
+.so-board-root[data-portrait-mode="true"][data-camera-mode="isometric"] .board-viewport {
+  /* A gentler camera keeps the near edge inside the phone, without changing
+     logical tile or card dimensions. Fog, cards and hit testing share it. */
+  transform: perspective(1800px) rotateX(32deg) scale3d(.95, 1.14, 1);
+}
+.so-board-root[data-portrait-mode="true"] .so-turn-opening-peek {
+  position: fixed;
+  top: auto;
+  bottom: calc(114px + env(safe-area-inset-bottom, 0px));
+  min-width: 0;
+  min-height: 44px;
+  width: min(280px, calc(100vw - 24px));
+  padding: 7px 12px;
+}
+.so-board-root[data-portrait-mode="true"] .so-turn-opening-peek[data-seat-facing="player-two"] {
+  top: calc(114px + env(safe-area-inset-top, 0px));
+  bottom: auto;
+}
+
+.so-duel-hand-toolbar { min-height: 48px; align-items: center; }
+.so-duel-hand-heading { flex: 1; gap: 4px; }
+.so-duel-hand-heading small { font-size: 11px; line-height: 1.3; letter-spacing: 0; text-transform: none; white-space: normal; }
+.so-duel-hand-heading strong { font-size: 16px; }
+.so-duel-hand-browse-controls { grid-template-columns: 44px 44px; gap: 4px; padding: 0; border: 0; background: none; }
+.so-duel-hand-browse-controls button { width: 44px; height: 44px; font-size: 30px; border-radius: 8px; }
+.so-duel-hand-source { display: grid; gap: 2px; min-width: 0; }
+.so-duel-hand-source > span { font: 600 10px/1.2 system-ui, sans-serif; color: #9fbab1; }
+.so-duel-hand-source select {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 7px 24px 7px 8px;
+  border: 1px solid #547269;
+  border-radius: 7px;
+  color: #f0e3c6;
+  background: #101d20;
+  font: 600 14px/1.2 system-ui, sans-serif;
+}
+.so-duel-hand-fan { padding: 9px 12px 7px; scroll-snap-type: x proximity; }
+.so-duel-hand-card { transform: none; }
+.so-duel-hand-card:hover,
+.so-duel-hand-card:focus-within { transform: none; translate: none; }
+.so-duel-hand-overflow-cue em { font-size: 10px; letter-spacing: 0; text-transform: none; }
+.so-duel-hand-card .so-persistent-card-shell > .btn {
+  min-width: 44px !important;
+  min-height: 44px;
+  font-size: 16px !important;
+  color: #f0d9a2 !important;
+  background: #0b1519ee;
+  border: 1px solid #a98c52aa;
+}
+.so-duel-hand-card .so-persistent-card-shell[data-playable="false"] { border-color: #61706c !important; }
+
+@media (max-width: 430px) {
+  .so-duel-opponent-cluster { display: grid; grid-template-columns: minmax(0, 1fr) 49px; }
+  .so-duel-turn-cluster { grid-template-columns: 1fr; justify-items: end; gap: 2px; }
+  .so-duel-camera-toggle { min-height: 44px; height: 44px; }
+  .so-duel-identity__eyebrow { font-size: 8px; }
+  .so-duel-identity__body > strong { font-size: 13px; }
+  .so-mulligan-footer { display: grid; grid-template-columns: 1fr; gap: 8px !important; }
+  .so-mulligan-footer > .badge { font-size: 12px; }
+  .so-mulligan-footer > .rowwrap { display: grid; grid-template-columns: 1fr 1fr; }
+  .so-mulligan-footer .btn { padding-inline: 8px; font-size: 13px; }
+  .so-mulligan-header .title { font-size: 18px; }
+  .so-board-root[data-portrait-mode="true"] .so-turn-opening__panel { padding: 12px; gap: 8px; }
+  .so-board-root[data-portrait-mode="true"] .so-turn-opening__sigil { display: none; }
+  .so-board-root[data-portrait-mode="true"] .so-turn-opening__copy { grid-column: 1 / -1; }
+  .so-board-root[data-portrait-mode="true"] .so-turn-opening__choices { margin-top: 2px; }
+  .so-board-root[data-portrait-mode="true"] .so-turn-opening__choice { min-height: 96px; padding: 9px; }
+  .so-board-root[data-portrait-mode="true"] .so-turn-opening__inspect { min-height: 44px; font-size: 14px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .so-duel-hand-fan { scroll-behavior: auto; }
+}
+
+@media (max-width: 350px) {
+  /* The rail's intrinsic content must not widen the grid's sole column. */
+  .so-board-root[data-portrait-mode="true"] .so-playmat-rail.is-bottom {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 4px;
+  }
+  .so-board-root[data-portrait-mode="true"] .so-playmat-rail.is-bottom .so-playmat-rail__zones { display: contents; }
+  .so-board-root[data-portrait-mode="true"] .so-playmat-rail.is-bottom .so-playmat-zone { width: 100%; min-width: 0; }
+  .so-board-root[data-portrait-mode="true"] .so-playmat-rail.is-bottom .so-playmat-zone.is-atlas,
+  .so-board-root[data-portrait-mode="true"] .so-playmat-rail.is-bottom .so-playmat-zone.is-spellbook {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    padding: 0;
+  }
+  .so-board-root[data-portrait-mode="true"] .so-playmat-rail.is-bottom .is-left .so-playmat-zone__caption { flex-direction: row; gap: 4px; }
+  .so-board-root[data-portrait-mode="true"] .so-playmat-zone__caption strong { font-size: 9px; }
+}

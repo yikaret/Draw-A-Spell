@@ -1,0 +1,107 @@
+/* The local Rules Lab uses the game's dark, gold-accented palette. The shared
+   online Manual Mode keeps its existing layout and permissions. */
+.judge-lab {
+  --judge-muted: #aebccc;
+  --judge-gold: #f6d398;
+  color: #edf2f8;
+  color-scheme: dark;
+  overscroll-behavior: contain;
+}
+
+.judge-lab h2, .judge-lab h3, .judge-lab p { margin: 0; }
+.judge-lab.so-board-action-form {border-style:solid;border-width:1px;border-radius:9px;}
+.judge-lab.so-board-action-form .so-target-magnet-intent {min-height:44px;font-size:.82rem;white-space:normal;}
+.judge-lab section { min-width: 0; }
+.judge-lab-summary { color: var(--judge-muted); line-height: 1.5; max-width: 72ch; }
+.judge-lab-heading, .judge-lab-actions, .judge-lab-tabs {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+}
+.judge-lab-heading { justify-content: space-between; }
+.judge-lab-mode { font-size: .75rem; color: var(--judge-gold); font-weight: 700; }
+.judge-lab-tabs {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 4px; border: 1px solid #344254; border-radius: 10px; background: #080d13;
+}
+.judge-lab .judge-lab-tabs button {
+  min-width: 0; min-height: 40px; padding: 6px 0; border-radius: 7px;
+  font-size: .75rem;
+}
+.judge-lab button[aria-pressed="true"], .judge-lab-primary {
+  color: #241708 !important;
+  background: #f1d094 !important;
+  border-color: #f1d094 !important;
+}
+.judge-lab button:disabled { opacity: .48; cursor: not-allowed; }
+.judge-lab button:focus-visible, .judge-lab :is(select, input, a):focus-visible {
+  outline: 2px solid #99dafd; outline-offset: 2px;
+}
+.judge-lab-section {
+  display: grid; gap: 10px; padding: clamp(10px, 2vw, 16px);
+  border: 1px solid #344254; border-radius: 10px; background: #111a26;
+}
+.judge-lab-section h3 { font-size: 1rem; color: var(--judge-gold); }
+.judge-lab-case-list, .judge-lab-zone-grid {
+  display: grid; gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr));
+}
+.judge-lab-case {
+  min-width: 0; display: grid; align-content: start; gap: 7px; padding: 10px;
+  border-radius: 8px; border: 1px solid #38485b; background: #0a111b;
+}
+.judge-lab-case .btn { justify-self: start; }
+.judge-lab-case small { color: var(--judge-muted); line-height: 1.45; }
+.judge-lab-case a, .judge-lab-section a { color: #acdfff; }
+.judge-lab-status { min-height: 1.25em; color: #a8d5f7; font-size: .84rem; }
+.judge-lab-fields {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 132px), 1fr)); gap: 8px;
+}
+.judge-lab-edit { color: var(--judge-muted); }
+.judge-lab-edit summary { cursor: pointer; margin-bottom: 8px; }
+.judge-lab-field { display: grid; gap: 4px; font-size: .82rem; color: var(--judge-muted); }
+.judge-lab-field :is(input, select, textarea) {
+  width: 100%; min-width: 0; box-sizing: border-box; min-height: 40px; font-size: 1rem;
+  padding: 6px 9px; border: 1px solid #405063; border-radius: 7px; color: #eef5fc; background: #080f18;
+}
+.judge-lab-field textarea { resize: vertical; font-family: inherit; }
+.judge-lab-card-list { max-height: min(360px, 45dvh); overflow: auto; display: grid; gap: 4px; }
+.judge-lab-card-list .btn {
+  display: flex; justify-content: space-between; align-items: center; text-align: left;
+  white-space: normal; gap: 8px; min-height: 42px;
+}
+.judge-lab-card-list small { color: var(--judge-muted); }
+.judge-lab-review-list {
+  display: grid; gap: 5px; margin: 0; padding-inline-start: 1.4rem;
+  max-height: min(300px, 45dvh); overflow: auto; overflow-wrap: anywhere;
+}
+.judge-lab-review-list li { line-height: 1.4; }
+.judge-lab-tile-buttons .btn { min-height: 38px; min-width: 0; padding: 2px; }
+.judge-realm-bar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px;
+  min-width: 0; padding: 5px 0 0; color: #edf2f8;
+}
+.judge-realm-bar__mode {
+  margin-inline-end: 4px; font: 650 .78rem/1.15 system-ui, sans-serif; color: #f4d59c;
+}
+.judge-realm-bar__hint { display: block; margin-top: 2px; color: #b1c1cc; font-size: .68rem; font-weight: 450; }
+.judge-realm-bar .btn {
+  min-width: 0; min-height: 40px; padding: 5px 10px; line-height: 1.1;
+  font-size: .79rem; white-space: normal; letter-spacing: normal;
+}
+.judge-realm-bar button:focus-visible, .judge-lab summary:focus-visible {
+  outline: 2px solid #99dafd; outline-offset: 2px;
+}
+.judge-realm-bar button:disabled { opacity: .5; cursor: not-allowed; }
+.judge-realm-header { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 6px 14px; }
+.judge-realm-game-controls { margin-inline-start: auto; color: #c8d5db; }
+.judge-realm-game-controls summary { cursor: pointer; padding: 12px 4px; font-size: .84rem; }
+.judge-realm-game-controls[open] { flex-basis: 100%; }
+.judge-lab-player-controls, .judge-lab-preset { display: grid; gap: 8px; min-width: 0; margin: 0; }
+.judge-lab-player-controls { padding: 8px; border-radius: 7px; border: 1px solid #405063; }
+.judge-lab-preset button { justify-self: start; }
+@media (max-width: 460px) {
+  .judge-realm-bar { gap: 3px; }
+  .judge-realm-bar .btn { flex: 1 1 0; min-height: 42px; padding: 4px; font-size: .74rem; }
+  .judge-realm-bar__mode { margin-inline-end: 0; }
+  .judge-lab-actions .btn { flex: 1 1 120px; min-height: 40px; white-space: normal; }
+  .judge-lab h2 { font-size: 1.18rem; }
+}

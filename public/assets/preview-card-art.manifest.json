@@ -1,0 +1,493 @@
+{
+  "asOf": "2026-10-29",
+  "set": "Frost Mage vs. Lavamancer",
+  "format": "jpeg",
+  "cards": [
+    {
+      "name": "Aria Wraith",
+      "optimizedPath": "/assets/Images/prv-aria_wraith-p-s.jpg",
+      "sourceUrl": "https://sorcerytcg.com/product/frost-mage-vs-lavamancer",
+      "sourceImageUrl": "https://sorcerytcg.com/_next/static/media/Aria_Wraith.2gd5o2j1txnu3.png",
+      "sourceOrientation": "portrait",
+      "normalizedRotation": 0,
+      "sourceSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "optimizedSize": {
+        "width": 516,
+        "height": 720
+      },
+      "bytes": 76359,
+      "sha256": "e9efe9ded607b02a45677e44d694c0bcd9c6bbd40d4144cdc689fee7109a9ea0"
+    },
+    {
+      "name": "Bouldermaw",
+      "optimizedPath": "/assets/Images/prv-bouldermaw-p-s.jpg",
+      "sourceUrl": "https://bsky.app/profile/sorcerytcg.bsky.social/post/3myfl67lcd42a",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_ac85354e86a84cefb741e753b267b730~mv2.png",
+      "sourceOrientation": "landscape",
+      "normalizedRotation": 270,
+      "sourceSize": {
+        "width": 1943,
+        "height": 1391
+      },
+      "optimizedSize": {
+        "width": 515,
+        "height": 720
+      },
+      "bytes": 54749,
+      "sha256": "978680c5e3a026f0538194883d69f7ef4668cd292ab6243b0c0802ca032d1c1b"
+    },
+    {
+      "name": "Combusting Busts",
+      "optimizedPath": "/assets/Images/prv-combusting_busts-p-s.jpg",
+      "sourceUrl": "https://bsky.app/profile/sorcerytcg.bsky.social/post/3mxk2ztsvic2y",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_5a6e4988c1e640618de4a311761bfa0e~mv2.png",
+      "sourceOrientation": "landscape",
+      "normalizedRotation": 270,
+      "sourceSize": {
+        "width": 1943,
+        "height": 1391
+      },
+      "optimizedSize": {
+        "width": 515,
+        "height": 720
+      },
+      "bytes": 77773,
+      "sha256": "1771bdd50d61bf5210feda5a32ce8421035870fda262b97a52575aa1eb419e21"
+    },
+    {
+      "name": "Deep Snow",
+      "optimizedPath": "/assets/Images/prv-deep_snow-p-s.jpg",
+      "sourceUrl": "https://bsky.app/profile/sorcerytcg.bsky.social/post/3mxjkdggzvi2l",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_5b30c0aa6bb946b1a80129df318ecf72~mv2.png",
+      "sourceOrientation": "landscape",
+      "normalizedRotation": 270,
+      "sourceSize": {
+        "width": 1943,
+        "height": 1391
+      },
+      "optimizedSize": {
+        "width": 515,
+        "height": 720
+      },
+      "bytes": 136463,
+      "sha256": "3bab884665fd184fc7a888b970cf3921b6b7c943ab0fdfc273328bc36b8e2617"
+    },
+    {
+      "name": "Fireball",
+      "optimizedPath": "/assets/Images/prv-fireball-p-s.jpg",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer",
+      "sourceImageUrl": "https://assets.moxfield.net/sorcery/images/spoilers/22.png",
+      "sourceOrientation": "portrait",
+      "normalizedRotation": 0,
+      "sourceSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "optimizedSize": {
+        "width": 516,
+        "height": 720
+      },
+      "bytes": 85057,
+      "sha256": "848dda924c9f91022258c41c75024a6efb5af6864530f57410d2befd23e66dc0"
+    },
+    {
+      "name": "Flat Realm Society",
+      "optimizedPath": "/assets/Images/prv-flat_realm_society-p-s.jpg",
+      "sourceUrl": "https://sorcerytcg.com/news/the-realm-is-a-big-place",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_d409a02236d44f87b6c1363e268b54fa~mv2.png",
+      "sourceOrientation": "portrait",
+      "normalizedRotation": 0,
+      "sourceSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "optimizedSize": {
+        "width": 516,
+        "height": 720
+      },
+      "bytes": 105460,
+      "sha256": "b0d9b15bd21a2958392df3f7076afa2aa4d243604a669795c43c505b3ddd0210"
+    },
+    {
+      "name": "Frost Elemental",
+      "optimizedPath": "/assets/Images/prv-frost_elemental-p-s.jpg",
+      "sourceUrl": "https://sorcerytcg.com/product/frost-mage-vs-lavamancer",
+      "sourceImageUrl": "https://sorcerytcg.com/_next/static/media/Frost_Elemental.24u_gjr2zye2r.png",
+      "sourceOrientation": "portrait",
+      "normalizedRotation": 0,
+      "sourceSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "optimizedSize": {
+        "width": 516,
+        "height": 720
+      },
+      "bytes": 80349,
+      "sha256": "8fd492bf7c7ee0e9a7665f957ffbe753480b0c0715acc286651b6ba4817f61d1"
+    },
+    {
+      "name": "Frost Mage",
+      "optimizedPath": "/assets/Images/prv-frost_mage-p-s.jpg",
+      "sourceUrl": "https://sorcerytcg.com/product/frost-mage-vs-lavamancer",
+      "sourceImageUrl": "https://sorcerytcg.com/_next/static/media/Frost_Mage.1zi6ocect4v__.png",
+      "sourceOrientation": "portrait",
+      "normalizedRotation": 0,
+      "sourceSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "optimizedSize": {
+        "width": 516,
+        "height": 720
+      },
+      "bytes": 84734,
+      "sha256": "0fdc817936ded5889406e9ba6455101ee8b7747666aaef2f69d2451f348b8732"
+    },
+    {
+      "name": "Frostbolt",
+      "optimizedPath": "/assets/Images/prv-frostbolt-p-s.jpg",
+      "sourceUrl": "https://sorcerytcg.com/product/frost-mage-vs-lavamancer",
+      "sourceImageUrl": "https://sorcerytcg.com/_next/static/media/Frostbolt.1uynuta5m-m71.png",
+      "sourceOrientation": "portrait",
+      "normalizedRotation": 0,
+      "sourceSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "optimizedSize": {
+        "width": 516,
+        "height": 720
+      },
+      "bytes": 108329,
+      "sha256": "ff4dffffa3c671e900b49a3bd63947a351f20c241fafaa693f1f0b4490d5a9ca"
+    },
+    {
+      "name": "Ground Slam",
+      "optimizedPath": "/assets/Images/prv-ground_slam-p-s.jpg",
+      "sourceUrl": "https://sorcerytcg.com/product/frost-mage-vs-lavamancer",
+      "sourceImageUrl": "https://sorcerytcg.com/_next/static/media/Ground_Slam.2ey4kxo-ip9sv.png",
+      "sourceOrientation": "portrait",
+      "normalizedRotation": 0,
+      "sourceSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "optimizedSize": {
+        "width": 516,
+        "height": 720
+      },
+      "bytes": 75710,
+      "sha256": "b463008b7a05de2e573a62d67911ca9bda91067b7c11ef49566bab2ab020a5a3"
+    },
+    {
+      "name": "Icicle Dome",
+      "optimizedPath": "/assets/Images/prv-icicle_dome-p-s.jpg",
+      "sourceUrl": "https://allthingssorcery.com/2026/10/02/icicle-dome-by-brian-smith/",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_145e04a0f1624f9fbdf418d76accc9c2~mv2.png",
+      "sourceOrientation": "landscape",
+      "normalizedRotation": 270,
+      "sourceSize": {
+        "width": 1943,
+        "height": 1391
+      },
+      "optimizedSize": {
+        "width": 515,
+        "height": 720
+      },
+      "bytes": 78175,
+      "sha256": "9ae442f4cd36797d6306a33ac40118e042d2e281c3c2beb7d83cdd347dc3bd54"
+    },
+    {
+      "name": "Lava Elemental",
+      "optimizedPath": "/assets/Images/prv-lava_elemental-p-s.jpg",
+      "sourceUrl": "https://sorcerytcg.com/product/frost-mage-vs-lavamancer",
+      "sourceImageUrl": "https://sorcerytcg.com/_next/static/media/Lava_Elemental.3-k-ywyy1-ipb.png",
+      "sourceOrientation": "portrait",
+      "normalizedRotation": 0,
+      "sourceSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "optimizedSize": {
+        "width": 516,
+        "height": 720
+      },
+      "bytes": 71171,
+      "sha256": "86fd6c9ab517638727a04f625865c835e6e706c769e87478634b1f6126c689ce"
+    },
+    {
+      "name": "Lavamancer",
+      "optimizedPath": "/assets/Images/prv-lavamancer-p-s.jpg",
+      "sourceUrl": "https://sorcerytcg.com/product/frost-mage-vs-lavamancer",
+      "sourceImageUrl": "https://sorcerytcg.com/_next/static/media/Lavamancer.24s3w98k5qd3p.png",
+      "sourceOrientation": "portrait",
+      "normalizedRotation": 0,
+      "sourceSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "optimizedSize": {
+        "width": 516,
+        "height": 720
+      },
+      "bytes": 72162,
+      "sha256": "9783337579c071dfed9e6a53dcb8dfdd75821b1de82c51a51ff1a61e5ba55a9d"
+    },
+    {
+      "name": "Lone Wolf",
+      "optimizedPath": "/assets/Images/prv-lone_wolf-p-s.jpg",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_72f8db15cf6a430a8ff2f9190af18aa4~mv2.png",
+      "sourceOrientation": "portrait",
+      "normalizedRotation": 0,
+      "sourceSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "optimizedSize": {
+        "width": 516,
+        "height": 720
+      },
+      "bytes": 69893,
+      "sha256": "d79d7b2f331c5b29f640565263dcf03f4c8a4ecd4313cf0d51914b915626a258"
+    },
+    {
+      "name": "Namira Cheetah",
+      "optimizedPath": "/assets/Images/prv-namira_cheetah-p-s.jpg",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_eb7f6c9d1f384d21a8d263e8ab5c912f~mv2.png",
+      "sourceOrientation": "portrait",
+      "normalizedRotation": 0,
+      "sourceSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "optimizedSize": {
+        "width": 516,
+        "height": 720
+      },
+      "bytes": 78803,
+      "sha256": "8ff92b591b0841e5da6b750f4c41051d29ec3d5c4d504ea7e3835311cca69949"
+    },
+    {
+      "name": "Pass-plug Serpent",
+      "optimizedPath": "/assets/Images/prv-pass_plug_serpent-p-s.jpg",
+      "sourceUrl": "https://sorcerytcg.com/news/the-realm-is-a-big-place",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_8612dc8a58af4e4aac3a4ad65e2599f9~mv2.png",
+      "sourceOrientation": "portrait",
+      "normalizedRotation": 0,
+      "sourceSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "optimizedSize": {
+        "width": 516,
+        "height": 720
+      },
+      "bytes": 79675,
+      "sha256": "f0d6a57c3091035aebb0a4c38e68a19e616535046bd1ba9b5a9098b1df27504c"
+    },
+    {
+      "name": "Polar Bears",
+      "optimizedPath": "/assets/Images/prv-polar_bears-p-s.jpg",
+      "sourceUrl": "https://sorcerytcg.com/news/every-card-in-frost-mage-vs-lavamancer",
+      "sourceImageUrl": "https://assets.moxfield.net/sorcery/images/spoilers/23.png",
+      "sourceOrientation": "portrait",
+      "normalizedRotation": 0,
+      "sourceSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "optimizedSize": {
+        "width": 516,
+        "height": 720
+      },
+      "bytes": 61565,
+      "sha256": "ce8f5bf8825bc9a9531135b4512654df4fe58fe7f4ac805b461fe013bc408186"
+    },
+    {
+      "name": "Shatter",
+      "optimizedPath": "/assets/Images/prv-shatter-p-s.jpg",
+      "sourceUrl": "https://sorcerytcg.com/product/frost-mage-vs-lavamancer",
+      "sourceImageUrl": "https://sorcerytcg.com/_next/static/media/Shatter.1_867lvg1iylj.png",
+      "sourceOrientation": "portrait",
+      "normalizedRotation": 0,
+      "sourceSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "optimizedSize": {
+        "width": 516,
+        "height": 720
+      },
+      "bytes": 122382,
+      "sha256": "255e059a63b9f1651b6499d9d158ab08999a48e8781d12e46021066d4659ab61"
+    },
+    {
+      "name": "Smoldering Hollow",
+      "optimizedPath": "/assets/Images/prv-smoldering_hollow-p-s.jpg",
+      "sourceUrl": "https://sorcerytcg.com/news/meet-the-lavamancer",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_37e3adcddcd84123bb2317b6bc8296e0~mv2.png",
+      "sourceOrientation": "landscape",
+      "normalizedRotation": 270,
+      "sourceSize": {
+        "width": 1943,
+        "height": 1391
+      },
+      "optimizedSize": {
+        "width": 515,
+        "height": 720
+      },
+      "bytes": 67653,
+      "sha256": "b238869cbe00a8e30fad069d8dbbb717474cb690ed03aa9985e9c8c4faec0aca"
+    },
+    {
+      "name": "Snapjaw Raptor",
+      "optimizedPath": "/assets/Images/prv-snapjaw_raptor-p-s.jpg",
+      "sourceUrl": "https://sorcerytcg.com/news/the-realm-is-a-big-place",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_1b8be8852d114769ba1bbc4adeabbe0c~mv2.png",
+      "sourceOrientation": "portrait",
+      "normalizedRotation": 0,
+      "sourceSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "optimizedSize": {
+        "width": 516,
+        "height": 720
+      },
+      "bytes": 67156,
+      "sha256": "1de7e71c3de766de925352915bb8712fbc8970f2c8706687c4a0a080d1771743"
+    },
+    {
+      "name": "Southpaw Dyrodor",
+      "optimizedPath": "/assets/Images/prv-southpaw_dyrodor-p-s.jpg",
+      "sourceUrl": "https://sorcerytcg.com/news/the-realm-is-a-big-place",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_93450c5b208540f0844781ee6cec612e~mv2.png",
+      "sourceOrientation": "portrait",
+      "normalizedRotation": 0,
+      "sourceSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "optimizedSize": {
+        "width": 516,
+        "height": 720
+      },
+      "bytes": 88313,
+      "sha256": "10c76a237e2d18cadc2614a4b93aa16c6fc74952695e730a9be5ad113551764c"
+    },
+    {
+      "name": "Spike Trap",
+      "optimizedPath": "/assets/Images/prv-spike_trap-p-s.jpg",
+      "sourceUrl": "https://sorcerytcg.com/news/it-s-a-trap-introducing-a-new-mechanic-to-sorcery",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_abcc97493f994c249655ea1d0a211cae~mv2.png",
+      "sourceOrientation": "landscape",
+      "normalizedRotation": 270,
+      "sourceSize": {
+        "width": 1943,
+        "height": 1391
+      },
+      "optimizedSize": {
+        "width": 515,
+        "height": 720
+      },
+      "bytes": 88357,
+      "sha256": "5c86fc69cb3676a54b339d99624f984315f066d744fe098d13951bf000ba3cd8"
+    },
+    {
+      "name": "Springstem Meadow",
+      "optimizedPath": "/assets/Images/prv-springstem_meadow-p-s.jpg",
+      "sourceUrl": "https://bsky.app/profile/sorcerytcg.bsky.social/post/3mwvzv65dsw2d",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_a91d901f85dd4d1da46e735e826aaece~mv2.png",
+      "sourceOrientation": "landscape",
+      "normalizedRotation": 270,
+      "sourceSize": {
+        "width": 1943,
+        "height": 1391
+      },
+      "optimizedSize": {
+        "width": 515,
+        "height": 720
+      },
+      "bytes": 64159,
+      "sha256": "23ba6a203d77b7fc3250b615bfbfb0a7212e13370702df71d677bdcb743c2c63"
+    },
+    {
+      "name": "Supervolcano",
+      "optimizedPath": "/assets/Images/prv-supervolcano-p-s.jpg",
+      "sourceUrl": "https://bsky.app/profile/sorcerytcg.bsky.social/post/3mxz7hxptzd2y",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_7852387dfe84484cbcdcf642e3020b29~mv2.png",
+      "sourceOrientation": "landscape",
+      "normalizedRotation": 270,
+      "sourceSize": {
+        "width": 1943,
+        "height": 1391
+      },
+      "optimizedSize": {
+        "width": 515,
+        "height": 720
+      },
+      "bytes": 69179,
+      "sha256": "9376f683d13726402ac4aa4a344f4518e29b354bbabe7a426021606e65fb5a15"
+    },
+    {
+      "name": "The White Death",
+      "optimizedPath": "/assets/Images/prv-the_white_death-p-s.jpg",
+      "sourceUrl": "https://sorcerytcg.com/news/meet-the-frost-mage",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_7345ab3e1d0746c7b937087b06267650~mv2.png",
+      "sourceOrientation": "portrait",
+      "normalizedRotation": 0,
+      "sourceSize": {
+        "width": 744,
+        "height": 1039
+      },
+      "optimizedSize": {
+        "width": 516,
+        "height": 720
+      },
+      "bytes": 72806,
+      "sha256": "5a614546f3c44182e689e3b0e686ef23011d7a373c8dbf09cb285ac6b38946c7"
+    },
+    {
+      "name": "Trapper's Rest",
+      "optimizedPath": "/assets/Images/prv-trappers_rest-p-s.jpg",
+      "sourceUrl": "https://bsky.app/profile/sorcerytcg.bsky.social/post/3myfl67lcd42a",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_e499584d5c4c40958fec0bc92afb0791~mv2.png",
+      "sourceOrientation": "landscape",
+      "normalizedRotation": 270,
+      "sourceSize": {
+        "width": 1943,
+        "height": 1391
+      },
+      "optimizedSize": {
+        "width": 515,
+        "height": 720
+      },
+      "bytes": 59009,
+      "sha256": "984a827a94f28a8b1c5519f3c3e5316d997a50b199224067fac27f7017d12320"
+    },
+    {
+      "name": "Volcanic Eruption",
+      "optimizedPath": "/assets/Images/prv-volcanic_eruption-p-s.jpg",
+      "sourceUrl": "https://sorcerytcg.com/news/it-s-a-trap-introducing-a-new-mechanic-to-sorcery",
+      "sourceImageUrl": "https://static.wixstatic.com/media/d292ab_46a731d2597a47669f25d699bd588cf6~mv2.png",
+      "sourceOrientation": "landscape",
+      "normalizedRotation": 270,
+      "sourceSize": {
+        "width": 1943,
+        "height": 1391
+      },
+      "optimizedSize": {
+        "width": 515,
+        "height": 720
+      },
+      "bytes": 71937,
+      "sha256": "b5f891ce1eaeaa5fbfa1d0c0d64a0d978221721c83e267e7639246f3d4312387"
+    }
+  ]
+}

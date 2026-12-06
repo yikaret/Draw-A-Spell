@@ -5445,7 +5445,7 @@
     "guardian": {
       "rarity": "Unique",
       "type": "Magic",
-      "rulesText": "Gain (2) this turn for each allied Spellcaster nearby.",
+      "rulesText": "Gain (2) this turn for each allied Spellcaster here.",
       "cost": 2,
       "attack": null,
       "defence": null,
@@ -15531,7 +15531,7 @@
     "guardian": {
       "rarity": "Elite",
       "type": "Minion",
-      "rulesText": "Enemy minions can’t move themselves out of the a maze of nine locations nearby Maze Minotaur.",
+      "rulesText": "Enemy minions can’t move themselves out of a maze of nine locations nearby Maze Minotaur.",
       "cost": 4,
       "attack": 4,
       "defence": 4,
@@ -33791,7 +33791,7 @@
     "guardian": {
       "rarity": "Elite",
       "type": "Site",
-      "rulesText": "When played, you may return a site in play you own to your hand to play this site in its place.",
+      "rulesText": "You may play this to a site you own and control, returning that site to your hand.",
       "cost": null,
       "attack": null,
       "defence": null,
@@ -34271,7 +34271,7 @@
     "guardian": {
       "rarity": "Unique",
       "type": "Site",
-      "rulesText": "Other nearby sites lose their abilities.",
+      "rulesText": "Other nearby sites are silenced.",
       "cost": null,
       "attack": null,
       "defence": null,
@@ -42609,7 +42609,7 @@
     "guardian": {
       "rarity": "Exceptional",
       "type": "Minion",
-      "rulesText": "Submerge\n\nOnce on your turn, Coy Nixie may force target nearby enemy to take a step towards her. Tap that enemy.",
+      "rulesText": "Submerge\n\nOnce on your turn, Coy Nixie may force target nearby enemy to take a step towards her. Tap that enemy if it is untapped.",
       "cost": 3,
       "attack": 2,
       "defence": 2,
@@ -55442,7 +55442,7 @@
     "guardian": {
       "rarity": "Exceptional",
       "type": "Site",
-      "rulesText": "Opponent’s deck searches are limited to the top three cards.",
+      "rulesText": "If an opponent would search a deck, they search the top three cards instead.",
       "cost": null,
       "attack": null,
       "defence": null,
@@ -64877,7 +64877,7 @@
     "guardian": {
       "rarity": "Exceptional",
       "type": "Minion",
-      "rulesText": "Whenever Flaggelant takes damage, you heal 1.",
+      "rulesText": "Whenever Flagellant takes damage, you heal 1.",
       "cost": 2,
       "attack": 2,
       "defence": 2,
@@ -70549,7 +70549,7 @@
     "guardian": {
       "rarity": "Elite",
       "type": "Minion",
-      "rulesText": "Once on your turn, you may have two target units at a nearby location fight.",
+      "rulesText": "Once on your turn, you may have two other target units at a nearby location fight.",
       "cost": 6,
       "attack": 6,
       "defence": 6,
@@ -78715,7 +78715,7 @@
     "guardian": {
       "rarity": "Unique",
       "type": "Site",
-      "rulesText": "When the Tower of Babel is built, draw a card, then you may cast a spell for free.",
+      "rulesText": "When the Tower of Babel is built, draw a spell, then you may cast a spell for free.",
       "cost": null,
       "attack": null,
       "defence": null,

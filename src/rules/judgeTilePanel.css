@@ -1,0 +1,38 @@
+/* The inner panel uses the actual combat action-stack skin. Only placement
+   differs: native dialog keeps focus and touch events off the board beneath. */
+.judge-tile-dialog {
+  position:fixed; box-sizing:border-box; width:min(16rem,calc(var(--judge-view-width,100vw) - 16px)); max-width:none;
+  max-height:calc(var(--judge-view-height,100dvh) - 16px); overflow:auto; overscroll-behavior:contain; margin:auto;
+  padding:0; border:0; border-radius:9px; background:transparent; box-shadow:0 8px 20px #0009; color-scheme:dark;
+}
+.judge-tile-dialog[data-anchored] { inset:auto; left:var(--judge-picker-left); top:var(--judge-picker-top); margin:0; }
+.judge-tile-dialog::backdrop { background:rgb(5 10 15 / 14%); }
+.judge-tile-dialog .judge-tile-inner.so-board-action-stack {
+  position:static; width:auto; max-height:none; overflow:visible; box-shadow:none;
+}
+.judge-tile-dialog .judge-tile-head {
+  position:sticky; top:0; z-index:1; background:inherit; min-width:0;
+}
+.judge-tile-head h2 { margin:0 0 2px; font:700 .93rem/1.25 system-ui,sans-serif; overflow-wrap:anywhere; }
+.judge-tile-head small,.judge-tile-piece small,.judge-tile-empty { display:block; color:#bdcbd1; line-height:1.4; }
+.judge-tile-head small { font-size:.7rem; }
+.judge-tile-piece,.judge-tile-add { display:grid; min-width:0; gap:4px; border-top:1px solid #435059; padding-top:5px; }
+.judge-tile-piece label:not(.judge-tile-check) { display:grid; gap:4px; }
+.judge-tile-piece :is(label,strong,small),.judge-tile-add>strong,.judge-tile-empty { padding-inline:4px; overflow-wrap:anywhere; }
+.judge-tile-piece select { box-sizing:border-box; width:100%; min-width:0; min-height:44px; font-size:1rem; color:#edf6ff; background:#10181e; border:1px solid #7d8b96; border-radius:6px; }
+.judge-tile-actions { display:grid; min-width:0; gap:4px; }
+.judge-tile-dialog .judge-tile-inner .so-target-magnet-intent {
+  min-height:44px; min-width:44px; white-space:normal; overflow-wrap:anywhere;
+}
+.judge-tile-piece summary { cursor:pointer; padding:12px 4px; min-height:44px; box-sizing:border-box; }
+.judge-tile-piece :is(select,summary,input):focus-visible { outline:2px solid #f8c471; outline-offset:-2px; }
+.judge-tile-check,.judge-tile-counter { display:flex; align-items:center; gap:6px; min-height:44px; }
+.judge-tile-counter span { padding-inline:4px; margin-right:auto; }
+.judge-tile-empty { margin:0; }
+.so-realm-cell > .judge-tile-hit {
+  position:absolute; inset:0; z-index:1800; width:100%; height:100%; min-width:0; min-height:0;
+  border:0; padding:0; margin:0; border-radius:inherit; background:transparent; box-shadow:none; cursor:pointer;
+}
+.so-realm-cell > .judge-tile-hit:hover { background:rgba(238,213,152,.10); }
+.so-realm-cell > .judge-tile-hit:focus-visible { outline:2px solid #ffe3a4; outline-offset:-3px; }
+.so-realm-cell > .judge-tile-hit[data-judge-selected] { outline:2px solid #f8c471; outline-offset:-3px; }

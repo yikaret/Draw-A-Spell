@@ -3,6 +3,9 @@ export interface ProfileDirectives {
   mustPlayOpeningSite?: boolean;
 }
 
+// MANUAL GUIDE: Tune Aggro, Control, or Ramp in the corresponding profile
+// file. Weights are preferences; drawPolicy influences Atlas vs. Spellbook,
+// and directives tell the AI which priorities override normal scoring.
 export interface Profile {
   id: string;
   description: string;

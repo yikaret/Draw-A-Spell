@@ -1,0 +1,102 @@
+/* The catalog owns its Card Library skin. This frame keeps drafting controls
+   and drop targets accessible without taking width away from the art. */
+.deck-workshop,
+.deck-workshop__build {
+  display: grid;
+  min-width: 0;
+  gap: .85rem;
+}
+
+.deck-workshop__navigation {display:flex;align-items:center;justify-content:space-between;gap:.3rem .55rem;flex-wrap:wrap;min-width:0;}
+.lobby-ui .deck-workshop__seat-select {width:auto;min-width:0;font-size:.91rem;}
+.lobby-ui .deck-workshop__draft {
+  display: flex;
+  gap: .6rem 1rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.deck-workshop__draft-copy { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
+.deck-workshop__draft-copy h2,
+.deck-workshop__tray h2 { font-size: clamp(1.1rem, 3vw, 1.4rem); }
+.deck-workshop__toolbar { display: flex; flex-wrap: wrap; gap: .45rem; }
+.deck-workshop__draft-options { flex-basis: 100%; }
+.deck-workshop__draft-options[open] > :is(.deck-workshop__warnings,.deck-workshop__tools) {margin-top:.55rem;}
+.deck-workshop__warnings ul { color: var(--lobby-muted); margin: 0 0 .35rem; padding-inline-start: 1.25rem; }
+.deck-workshop__tools { display: grid; gap: .6rem; min-width: 0; }
+
+.deck-workshop__workbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(13.5rem, 17rem);
+  gap: .8rem;
+  align-items: start;
+  min-width: 0;
+}
+
+.deck-workshop__workbench > .lobby-section { min-width: 0; }
+.lobby-ui .deck-workshop__tray {
+  grid-area: 1 / 2;
+  position: sticky;
+  top: max(.5rem, env(safe-area-inset-top, 0px));
+  display: grid;
+  gap: .55rem;
+  z-index: 5;
+}
+.deck-workshop__browser { grid-area: 1 / 1; }
+.deck-workshop__tray-heading { display: flex; align-items: center; justify-content: space-between; gap: .35rem; min-height: 1.5rem; }
+.deck-workshop__tray-heading .lobby-btn { padding-block: .3rem; }
+.deck-workshop__tray .deck-trays__target.lobby-btn {padding-inline:.35rem;font-size:.83rem;}
+.deck-workshop__tray .deck-trays__target > span:first-child {overflow-wrap:normal;}
+.deck-workshop__placement-status { line-height: 1.25; overflow-wrap: anywhere; }
+.deck-workshop__placement-status[data-visible="false"] { position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%); }
+
+.deck-workshop__filter-group { display: flex; flex-wrap: wrap; gap: .4rem; margin-block: .4rem; }
+.deck-workshop__filter-group > .lobby-btn.is-subtle { align-self:end; }
+.deck-workshop__filter-group .lobby-btn[aria-pressed="false"] {
+  color: var(--lobby-muted);
+  background: transparent;
+  border-style: dashed;
+}
+.deck-workshop__filter-group .lobby-btn[aria-pressed="true"] { border-color: var(--lobby-field-line); }
+
+.deck-workshop-drag-ghost {
+  position: fixed;
+  inset: 0 auto auto 0;
+  z-index: 2147483647;
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  max-width: min(10rem, 45vw);
+  padding: .25rem .5rem .25rem .25rem;
+  transform: translate(12px, 12px);
+  border: 1px solid #dec287;
+  border-radius: 8px;
+  background: #151c17;
+  color: #f3efe4;
+  box-shadow: 0 4px 14px #000b;
+  font: 650 .8rem/1.2 system-ui, sans-serif;
+  pointer-events: none;
+}
+.deck-workshop-drag-ghost > span { overflow-wrap: anywhere; }
+.deck-workshop-drag-ghost > div { flex: 0 0 auto; }
+
+@media (max-width: 760px) {
+  .lobby-ui[data-lobby-page="decks"] .lobby-main {padding-top:.65rem;}
+  .deck-workshop,.deck-workshop__build {gap:.5rem;}
+  .lobby-ui .deck-workshop__draft {padding:.55rem .65rem;gap:.35rem .55rem;}
+  .deck-workshop__draft .lobby-config > summary {min-height:36px;}
+  .deck-workshop__workbench { display: flex; flex-direction: column; align-items: stretch; gap: .7rem; }
+  .deck-workshop__workbench > .lobby-section { padding: .65rem; }
+  .deck-workshop__workbench > .deck-workshop__tray { top: env(safe-area-inset-top, 0px); gap: .3rem; padding:.45rem; }
+  .deck-workshop__tray .deck-workshop__tray-heading h2 {font-size:1rem;}
+  .deck-workshop__tray .deck-trays__targets {grid-template-columns:repeat(4,minmax(0,1fr));gap:.3rem;}
+  .deck-workshop__tray .deck-trays__target.lobby-btn {justify-content:center;flex-direction:column;gap:0;padding:.2rem .15rem;font-size:clamp(.65rem,3vw,.74rem);line-height:1.15;}
+  .deck-workshop__tray .deck-trays__target-count {min-block-size:1.2rem;}
+  .deck-workshop__tray .deck-trays__list { max-block-size: min(12rem, 25dvh); }
+  .deck-workshop__browser :is(input, button, summary) {scroll-margin-block-start:min(17rem,36dvh);}
+}
+
+@media (max-width: 360px) {
+  .deck-workshop__toolbar { flex: 1 1 100%; }
+  .deck-workshop__toolbar > .lobby-btn { flex: 1 1 7rem; }
+}

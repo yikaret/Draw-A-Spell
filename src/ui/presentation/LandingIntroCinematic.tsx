@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react'
 import { FEATURED_LANDING_CARDS, SUPPORTING_LANDING_CARDS } from './landingCardMontage'
+import { decorativeImageError, orderedImageSources } from './artworkImageFallbacks'
 
 export const LIGHTNING_BOLT_ART_SRCS = [
   '/assets/Images/bet-lightning_bolt-b-s.png',
@@ -12,6 +13,8 @@ const DRAWASPELL_LOGO_SRCS = [
   '/assets/sorcery_logo.png',
 ]
 
+// MANUAL GUIDE: This timer closes the intro overlay. If you retime the
+// animation, also check the .landing-intro styles in twoPointFiveD.css.
 const LANDING_INTRO_DURATION_MS = 9400
 
 const FEATURE_CARD_LAYOUTS = [
@@ -46,18 +49,7 @@ type Props = {
   onComplete: () => void
   onSkip: () => void
   resolveAssetSrc?: (src: string) => string | undefined
-}
-
-function advanceImageFallback(event: React.SyntheticEvent<HTMLImageElement>) {
-  const image = event.currentTarget
-  const remaining = (image.dataset.fallbacks ?? '').split('|').filter(Boolean)
-  const next = remaining.shift()
-  if (!next) {
-    image.style.display = 'none'
-    return
-  }
-  image.dataset.fallbacks = remaining.join('|')
-  image.src = next
+  resolveAssetFallbacks?: (src: string) => string[]
 }
 
 export function LandingIntroCinematic({
@@ -67,6 +59,7 @@ export function LandingIntroCinematic({
   onComplete,
   onSkip,
   resolveAssetSrc,
+  resolveAssetFallbacks,
 }: Props) {
   useEffect(() => {
     if (!visible) return
@@ -87,13 +80,13 @@ export function LandingIntroCinematic({
 
   if (!visible || reducedMotion) return null
 
-  const resolveSrc = (src: string) => resolveAssetSrc?.(src) ?? src
-  const lightningBoltSrcs = LIGHTNING_BOLT_ART_SRCS.map(resolveSrc)
+  const resolveSrcs = (src: string) => orderedImageSources(resolveAssetSrc?.(src) ?? src, resolveAssetFallbacks?.(src))
+  const lightningBoltSrcs = [...new Set(LIGHTNING_BOLT_ART_SRCS.flatMap(resolveSrcs))]
   // The clean logo ships with the app rather than the external card-art pack.
   // Keep its exact public path local while retaining CDN-backed legacy fallbacks.
-  const drawaspellLogoSrcs = DRAWASPELL_LOGO_SRCS.map((src, index) => (
-    index === 0 ? src : resolveSrc(src)
-  ))
+  const drawaspellLogoSrcs = [...new Set(DRAWASPELL_LOGO_SRCS.flatMap((src, index) => (
+    index === 0 ? [src] : resolveSrcs(src)
+  )))]
 
   return (
     <div
@@ -105,10 +98,11 @@ export function LandingIntroCinematic({
     >
       <div className="landing-intro__storm" aria-hidden="true">
         <img
+          key={lightningBoltSrcs[0]}
           className="landing-intro__card-art"
           src={lightningBoltSrcs[0]}
           data-fallbacks={lightningBoltSrcs.slice(1).join('|')}
-          onError={advanceImageFallback}
+          onError={decorativeImageError}
           alt=""
           {...{ fetchpriority: 'high' }}
           decoding="async"
@@ -188,7 +182,7 @@ export function LandingIntroCinematic({
           className="landing-intro__logo"
           src={drawaspellLogoSrcs[0]}
           data-fallbacks={drawaspellLogoSrcs.slice(1).join('|')}
-          onError={advanceImageFallback}
+          onError={decorativeImageError}
           alt="DrawASpell.com"
           {...{ fetchpriority: 'high' }}
           decoding="async"
@@ -202,6 +196,7 @@ export function LandingIntroCinematic({
         <div className="landing-intro__featured-cards">
           {FEATURED_LANDING_CARDS.map((card, index) => {
             const layout = FEATURE_CARD_LAYOUTS[index % FEATURE_CARD_LAYOUTS.length]
+            const sources = resolveSrcs(card.src)
             return (
               <figure
                 key={card.src}
@@ -216,7 +211,10 @@ export function LandingIntroCinematic({
               >
                 <div className="landing-intro__card-frame">
                   <img
-                    src={resolveSrc(card.src)}
+                    key={sources[0]}
+                    src={sources[0]}
+                    data-fallbacks={sources.slice(1).join('|')}
+                    onError={decorativeImageError}
                     alt=""
                     {...{ fetchpriority: 'high' }}
                     decoding="async"
@@ -230,27 +228,33 @@ export function LandingIntroCinematic({
         </div>
 
         <div className="landing-intro__supporting-cards">
-          {SUPPORTING_LANDING_CARDS.map((card, index) => (
-            <figure
-              key={card.src}
-              className={`landing-intro__supporting-card is-${card.accent}`}
-              style={{
-                ['--montage-delay' as any]: `${5050 + ((index % 10) * 86) + (Math.floor(index / 10) * 230)}ms`,
-                ['--montage-x' as any]: `${5 + ((index * 37) % 91)}%`,
-                ['--montage-y' as any]: `${7 + ((index * 53) % 78)}%`,
-                ['--montage-rotate' as any]: `${-18 + ((index * 29) % 37)}deg`,
-                ['--montage-scale' as any]: `${0.82 + ((index % 5) * 0.075)}`,
-              }}
-            >
-              <img
-                src={resolveSrc(card.src)}
-                alt=""
-                {...{ fetchpriority: 'low' }}
-                decoding="async"
-                draggable={false}
-              />
-            </figure>
-          ))}
+          {SUPPORTING_LANDING_CARDS.map((card, index) => {
+            const sources = resolveSrcs(card.src)
+            return (
+              <figure
+                key={card.src}
+                className={`landing-intro__supporting-card is-${card.accent}`}
+                style={{
+                  ['--montage-delay' as any]: `${5050 + ((index % 10) * 86) + (Math.floor(index / 10) * 230)}ms`,
+                  ['--montage-x' as any]: `${5 + ((index * 37) % 91)}%`,
+                  ['--montage-y' as any]: `${7 + ((index * 53) % 78)}%`,
+                  ['--montage-rotate' as any]: `${-18 + ((index * 29) % 37)}deg`,
+                  ['--montage-scale' as any]: `${0.82 + ((index % 5) * 0.075)}`,
+                }}
+              >
+                <img
+                  key={sources[0]}
+                  src={sources[0]}
+                  data-fallbacks={sources.slice(1).join('|')}
+                  onError={decorativeImageError}
+                  alt=""
+                  {...{ fetchpriority: 'low' }}
+                  decoding="async"
+                  draggable={false}
+                />
+              </figure>
+            )
+          })}
         </div>
 
       </div>

@@ -4,6 +4,39 @@ import { describe, expect, it } from 'vitest'
 import { BattlefieldPlaymatFrame } from './BattlefieldPlaymatFrame'
 
 describe('BattlefieldPlaymatFrame', () => {
+  it('offers a non-draw peek beside the pile or in the active draw prompt, not on an empty deck', () => {
+    const p1 = { player: 1 as const, atlasCount: 4, spellbookCount: 3, cemeteryCount: 0, banishedCount: 0,
+      canDrawAtlas: true, canDrawSpellbook: true, onDrawAtlas: () => {}, onDrawSpellbook: () => {},
+      onLookAtSpellbookTop: () => {} };
+    const p2 = { player: 2 as const, atlasCount: 4, spellbookCount: 3, cemeteryCount: 0, banishedCount: 0 };
+    const render = (first = p1, turn: 1 | 2 | null = null) => renderToStaticMarkup(<BattlefieldPlaymatFrame
+      playerOne={first} playerTwo={p2} activeDrawPlayer={turn} turnStartPlayer={turn}><div>Board</div></BattlefieldPlaymatFrame>);
+    expect(render()).toContain('data-look-ready="true"');
+    expect(render()).not.toContain('Draw from Spellbook');
+    expect(render(p1, 1)).toContain('Draw from Spellbook');
+    expect(render(p1, 1)).toContain('Look at top card of your Spellbook');
+    expect(render(p1, 1)).not.toContain('data-look-ready="true"');
+    expect(render({ ...p1, spellbookCount: 0 })).not.toContain('Look at top card of your Spellbook');
+  });
+  it('uses compact buttons for populated quest piles and omits an empty rail', () => {
+    const empty = { atlasCount: 0, spellbookCount: 0, cemeteryCount: 0, banishedCount: 0 }
+    const markup = renderToStaticMarkup(
+      <BattlefieldPlaymatFrame
+        compactQuestPiles
+        playerOne={{ ...empty, player: 1, cemeteryCount: 2, onOpenCemetery: () => {} }}
+        playerTwo={{ ...empty, player: 2 }}
+      >
+        <div>Battlefield</div>
+      </BattlefieldPlaymatFrame>,
+    )
+
+    expect(markup).toContain('aria-label="Your card piles"')
+    expect(markup).toContain('Open Player 1 cemetery, 2 cards')
+    expect(markup).not.toContain('Enemy card piles')
+    expect(markup.match(/<button type="button" class="so-playmat-zone/g)).toHaveLength(1)
+    expect(markup).not.toContain('so-playmat-zone__well')
+  })
+
   it('maps both players zones and activates only the current draw piles', () => {
     const markup = renderToStaticMarkup(
       <BattlefieldPlaymatFrame

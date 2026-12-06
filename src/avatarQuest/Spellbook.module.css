@@ -1,0 +1,210 @@
+.spellbook {
+  display: grid;
+  gap: .75rem;
+}
+
+.spellbook p,
+.pileHeading h3 {
+  margin: 0;
+}
+
+.muted {
+  color: #abbccf;
+  font-size: .875rem;
+}
+
+.piles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: .75rem;
+}
+
+.pile {
+  display: grid;
+  align-content: start;
+  gap: .5rem;
+  min-width: 0;
+  padding: .75rem;
+  border: 1px solid #334050;
+  border-radius: 8px;
+}
+
+.pileHeading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+}
+
+.pileHeading .muted {
+  flex-shrink: 0;
+}
+
+.transferList,
+.chosenSpells,
+.rewardResults {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.transferList {
+  max-height: 19rem;
+  overflow-y: auto;
+  padding-inline: 2px;
+  margin-inline: -2px;
+  scrollbar-width: thin;
+}
+
+.transferRow {
+  padding: .375rem 0;
+}
+
+.transferRow + .transferRow {
+  border-top: 1px solid #334050;
+}
+
+.spellbook .transferAction {
+  min-height: 44px;
+  padding-inline: .5rem;
+  font-size: .75rem;
+  white-space: nowrap;
+}
+
+.status {
+  font-size: .875rem;
+}
+
+.status:empty {
+  margin-top: -.75rem;
+}
+
+.rewardGroups {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .4rem;
+}
+
+.spellbook .rewardGroup,
+.spellbook .rewardCard {
+  background: #142127;
+  border: 1px solid #3d5058;
+  border-radius: 8px;
+  box-shadow: none;
+  color: #f6ead1;
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: normal;
+}
+
+.spellbook .rewardGroup {
+  display: grid;
+  gap: .25rem;
+  min-width: 0;
+  padding: .55rem .125rem;
+  font-size: .875rem;
+}
+
+.rewardGroup span {
+  color: #abbccf;
+  font-size: .8rem;
+  font-weight: 400;
+}
+
+.spellbook button[aria-pressed='true'] {
+  background: #2b2921;
+  border-color: #d2a863;
+}
+
+.filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(6.5rem, .45fr);
+  gap: .5rem;
+}
+
+.filters label {
+  display: grid;
+  min-width: 0;
+  gap: .25rem;
+}
+
+.filters input,
+.filters select {
+  min-height: 2.75rem;
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #3d5058;
+  border-radius: 8px;
+  padding: .35rem .5rem;
+  background-color: #101a1e;
+  color: #f6ead1;
+  font: inherit;
+  color-scheme: dark;
+}
+
+.chosenSpells {
+  display: grid;
+  gap: .35rem;
+}
+
+.chosenSpells > li {
+  min-width: 0;
+  padding: .3rem .45rem;
+  border: 1px solid #6c583a;
+  border-radius: 8px;
+  background: #1b2425;
+}
+
+.spellbook .removeSpell {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border-color: #5c543f;
+  background: #182125;
+  box-shadow: none;
+  color: #f0ca8b;
+  font-size: 1.2rem;
+  line-height: 1;
+}
+
+.rewardResults {
+  display: grid;
+  gap: .4rem;
+  max-height: clamp(8rem, 33dvh, 17rem);
+  overflow-y: auto;
+  padding: 3px;
+  margin: -3px;
+  scrollbar-width: thin;
+}
+
+.spellbook .rewardCard {
+  display: grid;
+  gap: .2rem;
+  width: 100%;
+  text-align: left;
+}
+
+.rewardCard span {
+  font-weight: 400;
+}
+
+.cardText {
+  line-height: 1.35;
+  white-space: pre-line;
+}
+
+.rewardActions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.warning {
+  color: #f0ca8b;
+  font-size: .875rem;
+}
+
+@media (max-width: 360px) {
+  .spellbook .rewardGroup {
+    font-size: .8rem;
+  }
+}

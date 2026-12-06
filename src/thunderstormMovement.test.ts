@@ -4,6 +4,7 @@ import { moveThunderstormToNextIntersection } from './App'
 const gameWithStorm = (x: number, y: number) => ({
   width: 5,
   height: 4,
+  artifacts: [], // No Magellan Globe connects the outside intersections.
   auras: [
     {
       id: 'storm-1',

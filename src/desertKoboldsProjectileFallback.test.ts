@@ -82,6 +82,53 @@ describe('Desert Genesis resolution', () => {
     expect(victim.damage).toBe(1);
     expect(game.log.filter(line => line.startsWith('Red Desert — 1 minion(s) take 1'))).toHaveLength(1);
   });
+
+  it('reactivates nearby Deserts once each from their own locations', async () => {
+    const game = setupGame();
+    (game as any)._cpuPlayerIds = [2];
+
+    // Tiles 3, 8, and 13 are all nearby Shifting Sands at Tile 9, but only
+    // the Desert at Tile 13 is nearby the victim at Tile 18.
+    game.board[0][2].site = standingSite('arid-desert-site', 'Arid Desert', 2);
+    game.board[1][2].site = standingSite('remote-desert-site', 'Remote Desert', 2);
+    game.board[2][2].site = standingSite('red-desert-site', 'Red Desert', 2);
+    game.board[3][2].site = standingSite('victim-site', 'Test Oasis', 1);
+    const victim: Token = {
+      id: 'shifting-sands-victim',
+      kind: 'Token',
+      name: 'Tombstone Wardens',
+      element: 'Earth',
+      player: 1,
+      x: 2,
+      y: 3,
+      region: 'surface',
+      tapped: false,
+      power: 3,
+      atk: 3,
+      def: 3,
+      damage: 0,
+      carrying: [],
+    };
+    game.board[3][2].units.push(victim);
+
+    const shiftingSands: Extract<Card, { kind: 'Site' }> = {
+      id: 'shifting-sands-card',
+      kind: 'Site',
+      name: 'Shifting Sands',
+      elements: ['Fire'],
+      text: 'Genesis → Reactivate the Genesis abilities of your nearby Deserts.',
+    };
+
+    forcePlaceSite(game, 2, 3, 1, shiftingSands);
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(victim.damage).toBe(1);
+    expect(game.log.filter(line => line.startsWith('Arid Desert —'))).toHaveLength(1);
+    expect(game.log.filter(line => line.startsWith('Remote Desert —'))).toHaveLength(1);
+    expect(game.log.filter(line => line.startsWith('Red Desert —'))).toHaveLength(1);
+    expect(game.log.filter(line => line.startsWith('Shifting Sands — reactivated 3'))).toHaveLength(1);
+    expect(game.log.find(line => line.startsWith('Red Desert —'))).toContain('source (3,3)');
+  });
 });
 
 describe('Quarrelsome Kobolds end-of-turn timing', () => {
@@ -110,16 +157,17 @@ describe('Quarrelsome Kobolds end-of-turn timing', () => {
     };
     game.board[0][4].units.push(kobolds);
 
+    game.queue.length = 0;
     endTurnForTest(game);
 
     expect(game.turn).toBe(1);
     expect(game.board[0][4].units).not.toContain(kobolds);
     const koboldLog = game.log.findIndex(line => line.startsWith('Quarrelsome Kobolds bicker'));
-    const nextRefreshLog = game.log.findIndex(line => line.startsWith('P1 mana refresh'));
     expect(koboldLog).toBeGreaterThanOrEqual(0);
-    expect(nextRefreshLog).toBeGreaterThanOrEqual(0);
-    // Logs are newest-first, so the next turn refresh must appear before the older EOT strike.
-    expect(nextRefreshLog).toBeLessThan(koboldLog);
+    const deathIndex = game.queue.findIndex(event => event.type === 'UNIT_DIED' && event.unitId === kobolds.id);
+    const nextTurnIndex = game.queue.findIndex(event => event.type === 'TURN_START' && event.pid === 1);
+    expect(deathIndex).toBeGreaterThanOrEqual(0);
+    expect(nextTurnIndex).toBeGreaterThan(deathIndex);
   });
 });
 

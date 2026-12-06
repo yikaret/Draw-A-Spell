@@ -5,14 +5,15 @@
  *
  * Spells:
  *  - LIGHTNING_BOLT: 3 dmg to a unit at clicked tile (current viewRegion)
- *  - EARTHQUAKE: 1 dmg to non-Avatar units in 3×3 centered on clicked tile (surface only)
- *  - BROWSE: castBrowse(g, pid, 5, 1)
+ *  - EARTHQUAKE: optional 2×2 site permutation, then forced burrowing
+ *  - BROWSE: castBrowse(g, pid, 7, 1)
  */
 
 import type { AbilityCtx } from './avatars';
-import { registerSpells, getSpellHostHelpers, getCurrentRandomCtx } from './spells';
+import { registerSpells, getSpellHostHelpers, type SwapLocation } from './spells';
 import { applyShrinkEffect } from './shrink';
 import { releaseAuraSourceCard } from '../aura.helpers';
+import { collectDamageGrid, MAJOR_EXPLOSION_DAMAGE_GRID } from '../rules/locationDamage';
 
 /* -----------------------------------------------------------------------------
    Tiny local helpers (fallbacks when host doesn’t provide them).
@@ -26,6 +27,21 @@ function _pushLog(state: unknown, text: string): void {
   if (s && Array.isArray(s.log)) s.log.unshift(text);
 }
 function _inside(g: any, x: number, y: number): boolean { return x >= 0 && y >= 0 && x < g.width && y < g.height; }
+// Clicks identify a location, not the first card in the DOM. At a crowded
+// location the caster chooses a physical unit, and a cancelled choice is not a cast.
+async function chooseMagicUnit(ctx:AbilityCtx,title:string,options:readonly any[]):Promise<any|null>{
+  if(options.length<2)return options[0]??null;
+  const locations=options.map(u=>({id:u.id,x:u.x,y:u.y,region:u.region,player:u.player}));
+  const labels=getSpellHostHelpers()?.unitTargetLabels?.(ctx.state,options)??options.map(u=>`${u.name} (P${u.player})`);
+  const idx=await _selectOneIndexLocal(ctx.state,ctx.pid,title,'Choose a unit.',labels,{allowCancel:true,cancelLabel:'Cancel'});
+  if(idx==null || !options[idx])return null;
+  const chosen=locations[idx],live=_findUnitById(ctx.state,chosen.id);
+  return live && live.x===chosen.x&&live.y===chosen.y&&live.region===chosen.region&&live.player===chosen.player?live:null;
+}
+function _tapUnit(g: any, unit: any): void {
+  const tap = getSpellHostHelpers()?.tapUnitInRealm;
+  if (tap) tap(g, unit); else unit.tapped = true;
+}
 function _cellOf(g: any, x: number, y: number) { return g.board[y][x]; }
 function _unitsAtTileInRegion(g: any, x: number, y: number, region: any) {
   const cell = _cellOf(g, x, y);
@@ -41,8 +57,9 @@ function _unitsAtTileInRegion(g: any, x: number, y: number, region: any) {
   }
   return out;
 }
-function _regionAllowedForUnitAtCell(u: any, region: any, cell: any): boolean {
+function _regionAllowedForUnitAtCell(g: any, u: any, region: any, cell: any, x: number, y: number): boolean {
   if (!cell) return false;
+  if (getSpellHostHelpers()?.avatarQuestBlocksDepth?.(g, u, region)) return false;
   const site = cell.site;
   const waterbound =
     u?._waterbound === true ||
@@ -50,10 +67,11 @@ function _regionAllowedForUnitAtCell(u: any, region: any, cell: any): boolean {
     /\bwaterbound\b/i.test(String(u?.text ?? '')) ||
     /\bwaterbound\b/i.test(String(u?._srcCard?.text ?? ''));
   if (u.kind === 'Avatar') return region === 'surface' && !!site && !site.rubble;
-  if (region === 'surface') return !!site && !site.rubble && (!waterbound || !!site.isWater);
+  const water = isSiteWaterLocal(g, site, x, y);
+  if (region === 'surface') return !!site && !site.rubble && (!waterbound || water);
   if (region === 'void') return !!u.voidwalk && !cell.site;
-  if (region === 'underground') return !!u.burrowing && !!site && !site.isWater;
-  if (region === 'underwater') return !!u.submerge && !!site && !!site.isWater;
+  if (region === 'underground') return !!u.burrowing && !!site && !water;
+  if (region === 'underwater') return !!u.submerge && !!site && water;
   return false;
 }
 function _nearbyLocations(g: any, u: any): Array<{ x: number; y: number; region: any }> {
@@ -67,7 +85,7 @@ function _nearbyLocations(g: any, u: any): Array<{ x: number; y: number; region:
     const ny = u.y + dy;
     if (!_inside(g, nx, ny)) continue;
     const cell = _cellOf(g, nx, ny);
-    if (_regionAllowedForUnitAtCell(u, curR, cell)) out.push({ x: nx, y: ny, region: curR });
+    if (_regionAllowedForUnitAtCell(g, u, curR, cell, nx, ny)) out.push({ x: nx, y: ny, region: curR });
   }
   return out;
 }
@@ -108,7 +126,11 @@ function _syncMultiTileIndex(g: any, unit: any): void {
     if (!cell.units.some((u: any) => u === unit)) cell.units.push(unit);
   }
 }
-function _moveUnitTo(g: any, u: any, x: number, y: number, region: any): void {
+function _moveUnitTo(g: any, u: any, x: number, y: number, region: any, opts: { teleport?: boolean } = {}): boolean {
+  const hostMoveUnitTo = getSpellHostHelpers()?.moveUnitTo;
+  if (hostMoveUnitTo) {
+    return hostMoveUnitTo(g, u, x, y, region, opts);
+  }
   const prev = _cellOf(g, u.x, u.y);
   if (prev?.units) prev.units = prev.units.filter((v: any) => v.id !== u.id);
   const owner = u?.player;
@@ -116,7 +138,7 @@ function _moveUnitTo(g: any, u: any, x: number, y: number, region: any): void {
   if (owner != null && source != null && owner !== source && _oldSaltAnchorsUnitLocal(g, u)) {
     _pushLog(g, `${u.name ?? 'The minion'} refuses to budge while the Old Salt Anchorman stands nearby.`);
     if (prev?.units) prev.units.push(u);
-    return;
+    return false;
   }
   u.x = x; u.y = y; u.region = region;
   const next = _cellOf(g, x, y); (next.units ??= []).push(u);
@@ -159,6 +181,7 @@ function _moveUnitTo(g: any, u: any, x: number, y: number, region: any): void {
     multiChanged = true;
   }
   if (multiChanged) _syncMultiTileIndex(g, u);
+  return true;
 }
 function _findUnitById(g: any, id: string): any | null {
   if (!id) return null;
@@ -195,28 +218,33 @@ function _oldSaltAnchorsUnitLocal(g: any, unit: any): boolean {
   return false;
 }
 function _drawFromSpellbook(g: any, pid: any, n = 1): number {
+  const helpers = getSpellHostHelpers();
+  if (helpers?.drawFromDeck) return helpers.drawFromDeck(g, pid, 'spells', n);
   let taken = 0;
   for (let i = 0; i < n; i++) {
     const card = g.decks?.[pid]?.spellbook?.shift?.();
     if (!card) break;
-    const hand = g.handSpells[pid] ?? (g.handSpells[pid] = []);
+    const hands = card.kind === 'Site' ? g.handAtlas : g.handSpells;
+    const hand = hands[pid] ?? (hands[pid] = []);
     hand.push(card);
     taken++;
   }
-  const helpers = getSpellHostHelpers() as any;
   if (taken > 0 && helpers?.requestGameSync) helpers.requestGameSync();
   return taken;
 }
 
 function _pushSpellToHandLocal(g: any, pid: any, card: any): void {
   if (!card) return;
-  const hand = g.handSpells?.[pid] ?? (g.handSpells[pid] = []);
+  const hands = card.kind === 'Site' ? g.handAtlas : g.handSpells;
+  const hand = hands[pid] ?? (hands[pid] = []);
   hand.push(card);
   const helpers = getSpellHostHelpers() as any;
   if (helpers?.requestGameSync) helpers.requestGameSync();
 }
 
 function _drawFromAtlas(g: any, pid: any, n = 1): number {
+  const helpers = getSpellHostHelpers();
+  if (helpers?.drawFromDeck) return helpers.drawFromDeck(g, pid, 'atlas', n);
   let taken = 0;
   for (let i = 0; i < n; i++) {
     const card = g.decks?.[pid]?.atlas?.shift?.();
@@ -225,9 +253,12 @@ function _drawFromAtlas(g: any, pid: any, n = 1): number {
     hand.push(card);
     taken++;
   }
-  const helpers = getSpellHostHelpers() as any;
   if (taken > 0 && helpers?.requestGameSync) helpers.requestGameSync();
   return taken;
+}
+
+async function _drawCards(g: any, pid: any, title: string): Promise<number> {
+  return (await getSpellHostHelpers()?.drawCards?.(g, pid, 1, title)) ?? 0;
 }
 
 function _unitHasSubtype(u: any, name: string): boolean {
@@ -363,35 +394,6 @@ async function _promptIntLocal(
   return parsed;
 }
 
-async function _drawOneWithChoiceLocal(g: any, pid: any, label: string): Promise<boolean> {
-  const spellbookLeft = g.decks?.[pid]?.spellbook?.length ?? 0;
-  const atlasLeft = g.decks?.[pid]?.atlas?.length ?? 0;
-  if (spellbookLeft === 0 && atlasLeft === 0) return false;
-
-  if (_isCpuPlayerLocal(g, pid)) {
-    if (spellbookLeft > 0) return _drawFromSpellbook(g, pid, 1) > 0;
-    if (atlasLeft > 0) return _drawFromAtlas(g, pid, 1) > 0;
-    return false;
-  }
-
-  const options: string[] = [];
-  if (spellbookLeft > 0) options.push(`1) Spellbook (${spellbookLeft} remaining)`);
-  if (atlasLeft > 0) options.push(`2) Atlas (${atlasLeft} remaining)`);
-  const choice = await _selectOneIndexLocal(
-    g,
-    pid,
-    label,
-    'Choose which deck to draw from.',
-    options,
-    { allowCancel: true, cancelLabel: 'Stop' },
-  );
-  if (choice === 0 && spellbookLeft > 0) return _drawFromSpellbook(g, pid, 1) > 0;
-  if (((choice === 1 && spellbookLeft > 0 && atlasLeft > 0) || (choice === 0 && spellbookLeft === 0 && atlasLeft > 0))) {
-    return _drawFromAtlas(g, pid, 1) > 0;
-  }
-  return false;
-}
-
 function _isMortalUnit(u: any): boolean {
   return _unitHasSubtype(u, 'Mortal');
 }
@@ -420,24 +422,11 @@ function _isSpellcasterUnitLocal(g: any, u: any): boolean {
   return false;
 }
 
-function _randomIndex(count: number, context?: string, labels?: string[]): number {
-  const helpers = getSpellHostHelpers();
-  if (helpers?.chooseRandomIndex) {
-    const ctx = getCurrentRandomCtx();
-    const controllerPid = ctx?.pid as number | undefined;
-    try {
-      const idx = helpers.chooseRandomIndex({ count, context, labels, controllerPid });
-      if (Number.isFinite(idx) && idx >= 0 && idx < count) return idx;
-    } catch {
-      /* ignore helper failure */
-    }
-  }
-  return Math.floor(Math.random() * count);
-}
-
-function _randomElement<T>(arr: readonly T[], context?: string, labels?: string[]): T | undefined {
+async function _randomElement<T>(ctx: AbilityCtx, arr: readonly T[], context: string, labels?: string[]): Promise<T | undefined> {
   if (!arr.length) return undefined;
-  const idx = _randomIndex(arr.length, context, labels);
+  const idx = await (getSpellHostHelpers()?.chooseRandomOutcome?.(ctx.state, {
+    count: arr.length, context, labels, controllerPid: ctx.pid,
+  }) ?? Math.floor(Math.random() * arr.length));
   return arr[Math.min(arr.length - 1, Math.max(0, idx))];
 }
 
@@ -521,6 +510,18 @@ function _chebyshev(ax: number, ay: number, bx: number, by: number): number {
   return Math.max(Math.abs(ax - bx), Math.abs(ay - by));
 }
 
+function _adjacentCoords(g: any, x: number, y: number): [number, number][] {
+  const host = getSpellHostHelpers()?.adjacentCoords;
+  if (host) return host(g, x, y);
+  return ([[x, y], [x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]] as [number, number][])
+    .filter(([tx, ty]) => _inside(g, tx, ty));
+}
+
+function _adjacentUnits(g: any, x: number, y: number, region: any): any[] {
+  const units = _adjacentCoords(g, x, y).flatMap(([tx, ty]) => unitsAtTileInRegion(g, tx, ty, region));
+  return [...new Map(units.map(unit => [unit.id, unit])).values()];
+}
+
 function _cloneDeep<T>(value: T): T {
   if (typeof (globalThis as any).structuredClone === 'function') {
     return (globalThis as any).structuredClone(value);
@@ -528,61 +529,12 @@ function _cloneDeep<T>(value: T): T {
   return JSON.parse(JSON.stringify(value));
 }
 
-function _shuffleInPlace(arr: any[], context?: string): void {
+function _shuffleInPlace(arr: any[], _context?: string): void {
+  // Shuffling is not a printed random outcome; decks never use the chooser.
   for (let i = arr.length - 1; i > 0; i--) {
-    const j = _randomIndex(i + 1, context);
+    const j = Math.floor(Math.random() * (i + 1));
     [arr[i], arr[j]] = [arr[j], arr[i]];
   }
-}
-
-function _scorchedEarthRazeSite(g: any, pid: any, x: number, y: number): string | null {
-  if (!insideBoard(g, x, y)) return null;
-  const cell = cellOfBoard(g, x, y);
-  if (!cell) return null;
-  const site = cell.site;
-  if (!site || site.rubble) return null;
-  if (site.controller !== pid) return null;
-
-  const siteName = site.name ?? 'the site';
-  site.rubble = true;
-  site.controller = null;
-  site.justPlaced = false;
-
-  const units = Array.isArray(cell.units) ? [...cell.units] : [];
-  for (const unit of units) {
-    if (!unit) continue;
-    if (unit.kind === 'Avatar') {
-      const life = typeof unit.life === 'number' ? unit.life : 0;
-      if (life > 0) damage(g, unit, life, { sourceElement: 'Fire' });
-      else damage(g, unit, 1, { sourceElement: 'Fire' });
-      continue;
-    }
-    const lethal = Math.max(1, unitThresholdHPPlus(g, unit));
-    damage(g, unit, lethal, { sourceElement: 'Fire' });
-  }
-
-  for (let i = Array.isArray(g.artifacts) ? g.artifacts.length - 1 : -1; i >= 0; i--) {
-    const art = g.artifacts[i];
-    if (!art) continue;
-    if (art.x !== x || art.y !== y) continue;
-    if (art.carriedBy) {
-      const carrier = g.board?.flat?.().flatMap((c: any) => c.units || []).find((u: any) => u.id === art.carriedBy);
-      if (carrier && Array.isArray((carrier as any).carrying)) {
-        (carrier as any).carrying = (carrier as any).carrying.filter((id: string) => id !== art.id);
-      }
-    }
-    const artifactCell = g.board?.[art.y]?.[art.x];
-    if (artifactCell && Array.isArray(artifactCell.artifacts)) {
-      artifactCell.artifacts = artifactCell.artifacts.filter((entry: any) => entry.id !== art.id);
-    }
-    g.artifacts.splice(i, 1);
-  }
-
-  if (Array.isArray(cell.artifacts)) {
-    cell.artifacts = cell.artifacts.filter((art: any) => !(art.x === x && art.y === y));
-  }
-
-  return siteName;
 }
 
 function findCaster(g: any, pid: any): any {
@@ -617,7 +569,7 @@ function unitHasLethalLocal(g: any, unit: any): boolean {
 }
 
 function ignoreStealthLocal(g: any, unit: any): boolean {
-  return !!artifactCarriedBy(g, unit, 'Truesight Crossbow');
+  return getSpellHostHelpers()?.canSeeStealth?.(g, unit) ?? !!artifactCarriedBy(g, unit, 'Truesight Crossbow');
 }
 
 function lethalAmountLocal(g: any, source: any, target: any, base: number): number {
@@ -659,6 +611,8 @@ function unitsAtTileInRegion(g: any, x: number, y: number, region: any): any[] {
 
 function _forceDropArtifacts(g: any, unit: any): number {
   if (!unit || !unit.id) return 0;
+  const helpers = getSpellHostHelpers();
+  if (helpers?.forceDropArtifacts) return helpers.forceDropArtifacts(g, unit);
   const cell = cellOfBoard(g, unit.x, unit.y);
   if (!cell) return 0;
   let dropped = 0;
@@ -678,7 +632,6 @@ function _forceDropArtifacts(g: any, unit: any): number {
       return art && art.carriedBy === unit.id;
     });
   }
-  const helpers = getSpellHostHelpers() as any;
   if (helpers?.refreshUnitArtifactPassives) {
     try { helpers.refreshUnitArtifactPassives(g, unit); } catch { /* ignore */ }
   }
@@ -763,7 +716,7 @@ function _clearStealth(g: any, unit: any, opts?: { permanent?: boolean; preserve
   unit.stealth = false;
   const infiltrate = unit._infiltrate;
   if (infiltrate?.originalPid != null) {
-    unit.player = infiltrate.originalPid;
+    if(!getSpellHostHelpers()?.updateUnitControlGrant?.(g,unit,null,'infiltrate'))unit.player = infiltrate.originalPid;
     delete unit._infiltrate;
   }
   return hadStealth;
@@ -787,7 +740,16 @@ function siteAtSpellTarget(g: any, pid: any, x: number, y: number, materialize =
   }
   return null;
 }
-function damage(g: any, u: any, amount: number, opts?: { sourceElement?: string }): void {
+export const PLAGUE_OF_FROGS_LOCATION_MESSAGE = 'Plague of Frogs needs a surface or underwater location at a site.';
+
+/** This is a summoning location, not a target that must share the caster's region. */
+export function canChoosePlagueOfFrogsLocation(g: any, pid: any, x: number, y: number, region: SwapLocation['region']): boolean {
+  if ((region !== 'surface' && region !== 'underwater') || !insideBoard(g, x, y)) return false;
+  const site = siteAtSpellTarget(g, pid, x, y);
+  return !!site && (region === 'surface' ||
+    (getSpellHostHelpers()?.isSiteWater?.(g, site, x, y) ?? !!site.isWater));
+}
+function damage(g: any, u: any, amount: number, opts?: { sourceElement?: string; sourceUnit?: any; sourceMagic?: boolean; isRangedStrike?: boolean; lethal?: boolean }): void {
   const h = getSpellHostHelpers() as any;
   if (h && typeof h.damageUnit === 'function') { h.damageUnit(g, u, amount, opts); return; }
   // Very small fallback (engine will supply real damageUnit via host).
@@ -804,10 +766,6 @@ function neighbors8(g: any, x: number, y: number): Array<[number, number]> {
   }
   return out;
 }
-function pickRandom<T>(arr: T[]): T | undefined {
-  return _randomElement(arr);
-}
-
 function pushLog(state: unknown, text: string): void {
   const s = state as { log?: string[] };
   if (s && Array.isArray(s.log)) s.log.unshift(text);
@@ -906,18 +864,18 @@ function isSiteWaterLocal(g: any, site: any, x: number, y: number): boolean {
     return !!helpers.isSiteWater(g, site, x, y);
   }
   if (!site) return false;
-  if (!site.isWater) return false;
+  if (!site.isWater && !site.elements?.includes('Water') && !Object.keys(site.avatarFloodSources ?? {}).length) return false;
   if (siteUnderDroughtLocal(g, x, y)) return false;
   return true;
 }
 
 function burrowUnitLocal(g: any, unit: any, cell: any): boolean {
-  if (!_regionAllowedForUnitAtCell(unit, 'underground', cell)) return false;
   const ux = typeof unit.x === 'number' ? unit.x : (unit as any).x;
   const uy = typeof unit.y === 'number' ? unit.y : (unit as any).y;
   if (ux == null || uy == null) return false;
+  if (!_regionAllowedForUnitAtCell(g, unit, 'underground', cell, ux, uy)) return false;
   _moveUnitTo(g, unit, ux, uy, 'underground');
-  unit.tapped = true;
+  _tapUnit(g, unit);
   if (unit.kind !== 'Avatar') unit.interactedThisTurn = true;
   return true;
 }
@@ -949,6 +907,7 @@ function forceBurrowUnitLocal(
   cell: any,
   reason?: string
 ): boolean {
+  if (getSpellHostHelpers()?.unitOccupiesRegionsSafely?.(g, unit)) return true;
   if (burrowUnitLocal(g, unit, cell)) return true;
   killUnitForRegionLocal(g, unit, 'underground', reason);
   return false;
@@ -962,14 +921,15 @@ function forceSubmergeUnitLocal(
   cell: any,
   reason?: string
 ): boolean {
-  if (_regionAllowedForUnitAtCell(unit, 'underwater', cell)) {
-    _moveUnitTo(g, unit, x, y, 'underwater');
+  const engineSubmerge = getSpellHostHelpers()?.forceSubmergeUnit;
+  if (engineSubmerge) return engineSubmerge(g, unit);
+  if (getSpellHostHelpers()?.unitOccupiesRegionsSafely?.(g, unit)) return true;
+  if (_regionAllowedForUnitAtCell(g, unit, 'underwater', cell, x, y)) {
+    if (!_moveUnitTo(g, unit, x, y, 'underwater')) return false;
     if (Array.isArray(unit._multiTileLocations)) {
       for (const tile of unit._multiTileLocations) tile.region = 'underwater';
       _syncMultiTileIndex(g, unit);
     }
-    unit.tapped = true;
-    if (unit.kind !== 'Avatar') unit.interactedThisTurn = true;
     return true;
   }
   killUnitForRegionLocal(g, unit, 'underwater', reason);
@@ -996,7 +956,7 @@ function releaseCarriedMinionsLocal(g: any, carrier: any, cell: any): void {
       minion.x = x;
       minion.y = y;
       minion.region = region;
-      minion.tapped = true;
+      _tapUnit(g, minion);
       minion.summonedThisTurn = true;
       (cell.units ??= []).push(minion);
       if (Array.isArray(minion._multiTileLocations)) {
@@ -1020,7 +980,7 @@ function releaseSwallowedUnitsLocal(g: any, container: any, cell: any): void {
     captive.x = x;
     captive.y = y;
     captive.region = region;
-    captive.tapped = true;
+    _tapUnit(g, captive);
     captive.summonedThisTurn = true;
     (cell.units ??= []).push(captive);
     if (Array.isArray(captive._multiTileLocations)) {
@@ -1040,7 +1000,7 @@ function clearConstrictionLinksLocal(g: any, unit: any, cell: any): void {
       captive.x = hold.x;
       captive.y = hold.y;
       captive.region = hold.region ?? (unit.region ?? 'surface');
-      captive.tapped = true;
+      _tapUnit(g, captive);
       captive.summonedThisTurn = true;
       (cell.units ??= []).push(captive);
       if (Array.isArray(captive._multiTileLocations)) {
@@ -1225,7 +1185,7 @@ export function installGeneratedSpells(): void {
         if (params.kind !== 'click') return;
         const h = getSpellHostHelpers();
         if (!h) { pushLog(ctx.state, 'Lightning Bolt could not resolve: helpers not provided.'); return; }
-        h.castLightningBolt(ctx.state as any, ctx.pid as any, params.x, params.y);
+        return h.castLightningBolt(ctx.state as any, ctx.pid as any, params.x, params.y);
       },
     },
     {
@@ -1235,7 +1195,7 @@ export function installGeneratedSpells(): void {
         if (params.kind !== 'click') return;
         const h = getSpellHostHelpers();
         if (!h) { pushLog(ctx.state, 'Earthquake could not resolve: helpers not provided.'); return; }
-        h.castEarthquake(ctx.state as any, ctx.pid as any, params.x, params.y);
+        return h.castEarthquake(ctx.state as any, ctx.pid as any, params.x, params.y);
       },
     },
     {
@@ -1244,7 +1204,7 @@ export function installGeneratedSpells(): void {
       async resolve(ctx: AbilityCtx) {
         const h = getSpellHostHelpers();
         if (!h) { pushLog(ctx.state, 'Browse could not resolve: helpers not provided.'); return; }
-        h.castBrowse(ctx.state as any, ctx.pid as any, 5, 1);
+        h.castBrowse(ctx.state as any, ctx.pid as any, 7, 1);
       },
     },
 
@@ -1252,15 +1212,15 @@ export function installGeneratedSpells(): void {
       code: 'CRATERIZE',
       targeting: 'click-tile',
       resolve(ctx: AbilityCtx, params) {
-        if (params.kind !== 'click') return;
+        if (params.kind !== 'click') return false;
         const g: any = ctx.state;
         const pid: any = ctx.pid;
         const helpers = getSpellHostHelpers();
         if (!helpers || typeof helpers.castCraterize !== 'function') {
           pushLog(g, 'Craterize could not resolve: helpers not provided.');
-          return;
+          return false;
         }
-        helpers.castCraterize(g, pid, params.x, params.y);
+        return helpers.castCraterize(g, pid, params.x, params.y, params.declaredCraterizeSiteId);
       },
     },
     
@@ -1391,7 +1351,7 @@ export function installGeneratedSpells(): void {
           return;
         }
 
-        const manaAvailable = Number(g.mana?.[pid] ?? 0);
+        const manaAvailable = getSpellHostHelpers()?.availableMana?.(g, pid) ?? Number(g.mana?.[pid] ?? 0);
         const maxX = Math.max(0, manaAvailable);
         let x = 0;
 
@@ -1410,7 +1370,9 @@ export function installGeneratedSpells(): void {
         x = pickedX;
 
         if (x > 0) {
-          g.mana[pid] = manaAvailable - x;
+          const spend = getSpellHostHelpers()?.spendMana;
+          if (spend) spend(g, pid, x);
+          else g.mana[pid] = manaAvailable - x;
         }
         pushLog(g, `Assorted Animals resolves with X = ${x}.`);
 
@@ -1595,21 +1557,15 @@ export function installGeneratedSpells(): void {
     {
       code: 'WARP_SPASM',
       targeting: 'click-unit',
-      resolve(ctx: AbilityCtx, params) {
+      async resolve(ctx: AbilityCtx, params) {
         if (params.kind !== 'click') return;
         const g: any = ctx.state;
         const pid: any = ctx.pid;
         const region = g.viewRegion;
         const units = unitsAtTileInRegion(g, params.x, params.y, region);
-        const target = units.find((u: any) => u.player === pid && u.kind !== 'Avatar');
-        if (!target) {
-          pushLog(g, 'Warp Spasm requires targeting a friendly minion.');
-          return;
-        }
-        if ((target as any)._warpSpasm) {
-          pushLog(g, `${target.name} is already seized by Warp Spasm.`);
-          return;
-        }
+        const target = await chooseMagicUnit(ctx,'Warp Spasm',units.filter((u:any)=>u.player===pid && u.kind!=='Avatar'));
+        if (!target) return false;
+        ctx.chooseUnits?.([target]);
         const token = target as any;
         const basePower =
           typeof token.power === 'number'
@@ -1618,9 +1574,9 @@ export function installGeneratedSpells(): void {
               ? token.atk
               : 0;
         const existingBonus = typeof token._tempPowerBonus === 'number' ? token._tempPowerBonus : 0;
-        const gainedBonus = basePower + existingBonus;
+        const gainedBonus = getSpellHostHelpers()?.strikePower?.(g,token)??(basePower + existingBonus);
         token._tempPowerBonus = existingBonus + gainedBonus;
-        token._warpSpasm = { owner: pid, bonus: gainedBonus };
+        token._warpSpasm = { owner: pid, bonus: gainedBonus+(token._warpSpasm?.bonus??0) };
         pushLog(
           g,
           `Warp Spasm wracks ${target.name} — its power doubles and it will die at end of turn.`
@@ -1706,7 +1662,7 @@ export function installGeneratedSpells(): void {
           Array.isArray(g._shieldWall) ? g._shieldWall : [];
         const cleaned = existing.filter(
           (entry) => entry && typeof entry.expiresTurnNumber === 'number' && entry.expiresTurnNumber >= turnNumber
-        ).filter((entry) => entry.pid !== pid);
+        );
         cleaned.push({ pid, expiresTurnNumber: turnNumber + 1 });
         g._shieldWall = cleaned;
         pushLog(g, 'Shield Wall fortifies your allies until your next turn.');
@@ -1777,97 +1733,6 @@ export function installGeneratedSpells(): void {
         } else {
           pushLog(g, `Border Militia summons ${spawned} Foot Soldier token(s) to enemy border sites.`);
         }
-      },
-    },
-
-    {
-      code: 'BURY',
-      targeting: 'click-tile',
-      async resolve(ctx: AbilityCtx, params) {
-        if (params.kind !== 'click') return;
-        const g: any = ctx.state;
-        const pid: any = (ctx as any).pid;
-        const tx = params.x;
-        const ty = params.y;
-        const region = g.viewRegion ?? 'surface';
-        const cell = cellOfBoard(g, tx, ty);
-        if (!cell) { pushLog(g, 'Bury: invalid tile.'); return; }
-        const units = (cell.units ?? []).filter((u: any) => u.region === region && u.kind !== 'Avatar');
-        const artifacts = (cell.artifacts ?? []).filter((a: any) => a.region === region && !a.carriedBy);
-
-        const options: Array<{ kind: 'unit' | 'artifact'; ref: any }> = [
-          ...units.map((u: any) => ({ kind: 'unit' as const, ref: u })),
-          ...artifacts.map((a: any) => ({ kind: 'artifact' as const, ref: a })),
-        ];
-
-        if (options.length === 0) {
-          pushLog(g, 'Bury: no eligible minion or artifact here.');
-          return;
-        }
-
-        let choice = options[0];
-        if (options.length > 1) {
-          const idx = await _selectOneIndexLocal(
-            g,
-            pid,
-            'Bury',
-            'Choose a target to burrow.',
-            options.map((opt) =>
-              opt.kind === 'unit' ? opt.ref.name : `${opt.ref.name} (artifact)`
-            ),
-            { allowCancel: true, cancelLabel: 'Cancel' },
-          );
-          if (idx == null) {
-            pushLog(g, 'Bury cancelled.');
-            return;
-          }
-          choice = options[idx];
-        }
-
-        if (choice.kind === 'unit') {
-          if (forceBurrowUnitLocal(g, choice.ref, cell, `Bury crushes ${choice.ref.name} — it cannot burrow.`)) {
-            pushLog(g, `Bury forces ${choice.ref.name} underground.`);
-          }
-        } else {
-          const success = burrowArtifactLocal(choice.ref);
-          if (success) {
-            choice.ref.x = tx;
-            choice.ref.y = ty;
-            pushLog(g, `Bury sinks ${choice.ref.name} beneath the site.`);
-          } else {
-            pushLog(g, `${choice.ref.name} cannot be burrowed.`);
-          }
-        }
-        return true;
-      },
-    },
-
-    // --- CHAIN_LIGHTNING ---
-    // Click a tile: hit a random unit there for 2, then repeatedly:
-    // if you have at least (2) mana and there exists a *new* unit in the
-    // 8-neighborhood of the most recent target, auto-spend (2) and hit it
-    // for 2 as well. No UI prompts; uses current viewRegion.
-    {
-      code: 'CHAIN_LIGHTNING',
-      targeting: 'click-unit',
-      resolve(ctx: AbilityCtx, params) {
-        if (params.kind !== 'click') return;
-        const g: any = ctx.state as any;
-        const region = g.viewRegion;
-        const units = unitsAtTileInRegion(g, params.x, params.y, region);
-        const target = units[0];
-        if (!target) { pushLog(g, 'Chain Lightning: no unit at that tile.'); return; }
-
-        damage(g, target, 2);
-        pushLog(g, `Chain Lightning hits ${target.name} for 2.`);
-
-        // Hand control back to App.tsx for OPTIONAL paid chains via follow-up clicks.
-        (g as any)._chainLightning = {
-          pid: ctx.pid,
-          last: { x: target.x, y: target.y, region },
-          seenIds: [target.id],
-        };
-        pushLog(g, 'Spend (2) and click a NEW nearby unit to chain; click elsewhere to end.');
       },
     },
 
@@ -1978,7 +1843,8 @@ registerSpells([
       g,
       pid,
       { x: caster.x, y: caster.y, region: caster.region },
-      dir
+      dir,
+      caster,
     );
   },
 },
@@ -1998,10 +1864,11 @@ registerSpells([
       g.board?.[params.y]?.[params.x]?.units?.filter(
         (u: any) => u.x === params.x && u.y === params.y && u.region === region
       ) ?? [];
-    const unit = unitsAtTile.find((u: any) => u.player === pid);
-    if (!unit) { g.log.unshift('Blink fizzles — no friendly unit at the clicked tile.'); return; }
+    const unit = await chooseMagicUnit(ctx,'Blink',unitsAtTile.filter((u:any)=>u.player===pid));
+    if (!unit) return false;
 
     // Defer destination choice to App.tsx on next click
+    ctx.chooseUnits?.([unit]);
     (g as any)._pendingBlink = { pid, unitId: unit.id };
     g.log.unshift(`Blink: choose a nearby legal destination for ${unit.name}.`);
   },
@@ -2040,43 +1907,6 @@ registerSpells([
     },
   },
 
-  // Ball Lightning — bouncing projectile: 4 → 2 → 1 along rotating directions
-  {
-    code: 'BALL_LIGHTNING',
-    targeting: 'none',
-    async resolve(ctx) {
-      const g: any = ctx.state;
-      const pid: any = ctx.pid;
-      const caster = findCaster(g, pid);
-      if (!caster) { pushLog(g, 'Ball Lightning fizzles — no caster found.'); return; }
-      const dir = await _chooseCardinalDirection(g, pid, 'Ball Lightning — choose initial direction (N,S,E,W):');
-      if (!dir) { pushLog(g, 'Ball Lightning dissipates without a direction.'); return; }
-      const rotate: Record<string, 'N' | 'S' | 'E' | 'W'> = { N: 'E', E: 'S', S: 'W', W: 'N' };
-      const deltas: Record<'N' | 'S' | 'E' | 'W', [number, number]> = {
-        N: [0, -1], S: [0, 1], E: [1, 0], W: [-1, 0],
-      };
-      let curDir: 'N' | 'S' | 'E' | 'W' = dir;
-      let { x, y } = caster as any;
-      const region = (caster as any).region ?? g.viewRegion ?? 'surface';
-      const stages = [4, 2, 1];
-      for (const dmg of stages) {
-        let hit: any = null;
-        while (insideBoard(g, x + deltas[curDir][0], y + deltas[curDir][1])) {
-          x += deltas[curDir][0];
-          y += deltas[curDir][1];
-          const units = unitsAtTileInRegion(g, x, y, region).filter((u: any) => !(u as any).stealth);
-          if (units.length === 0) continue;
-          hit = units[0];
-          break;
-        }
-        if (!hit) { pushLog(g, `Ball Lightning flies ${curDir} but finds no target.`); break; }
-        damage(g, hit, dmg, { sourceElement: 'Air' });
-        pushLog(g, `Ball Lightning zaps ${hit.name} for ${dmg} at (${x + 1}, ${y + 1}).`);
-        curDir = rotate[curDir];
-      }
-    },
-  },
-
   // Feast for Crows — name a spell; purge it from opponent zones and banish copies
   {
     code: 'FEAST_FOR_CROWS',
@@ -2086,34 +1916,12 @@ registerSpells([
       const pid: any = ctx.pid;
       const opponent = _opponentPid(g, pid);
       if (opponent == null) { pushLog(g, 'Feast for Crows has no opponent to target.'); return; }
-      const wormelowBlocks = (() => {
-        try {
-          if (!Array.isArray(g.board)) return false;
-          for (const row of g.board as any[]) {
-            for (const cell of row ?? []) {
-              const site = cell?.site;
-              if (!site || site.rubble) continue;
-              if (site.controller !== opponent) continue;
-              if (/^Wormelow Tump$/i.test(site.name ?? '')) return true;
-            }
-          }
-        } catch {}
-        return false;
-      })();
-      if (wormelowBlocks) { pushLog(g, 'Feast for Crows fizzles — Wormelow Tump protects that cemetery.'); return; }
-
-      const spellbook: any[] = g.decks?.[opponent]?.spellbook ?? [];
-      const cemetery: any[] = g.cemetery?.[opponent] ?? [];
-      const hand: any[] = g.handSpells?.[opponent] ?? [];
-      const options = Array.from(
-        new Set(
-          [...spellbook, ...cemetery, ...hand]
-            .filter((c) => c?.kind === 'Spell' && c.name)
-            .map((c) => String(c.name))
-        )
-      );
-
-      const suggested = options[0] ?? '';
+      const isSpellbookCard = (card: any) => ['Spell', 'Unit', 'ArtifactCard', 'AuraCard', 'Magic', 'Minion', 'Artifact', 'Aura'].includes(card?.kind ?? card?.type);
+      // Name a card *before* searching private zones. Do not prefill a
+      // secret Spellbook or hand card into the acting player's prompt.
+      const suggested = _isCpuPlayerLocal(g, pid)
+        ? ((g.cemetery?.[opponent] ?? []).find(isSpellbookCard)?.name ?? 'Lightning Bolt')
+        : '';
       const ans = await _promptTextLocal(
         g,
         pid,
@@ -2126,13 +1934,20 @@ registerSpells([
       const targetName = ans.trim().toLowerCase();
       if (!targetName) { pushLog(g, 'Feast for Crows cancelled.'); return; }
 
+      const helpers = getSpellHostHelpers();
+      const spellbook: any[] = g.decks?.[opponent]?.spellbook ?? [];
+      const hand: any[] = g.handSpells?.[opponent] ?? [];
+      const canAccessCemetery = await (helpers?.openCemeteryForSearch?.(g, pid, opponent,'Feast for Crows',ctx.declaredCemeteryAccess) ?? true);
+      const cemetery: any[] = canAccessCemetery ? (g.cemetery?.[opponent] ?? []) : [];
+      const searchCount = Math.min(spellbook.length, helpers?.spellbookSearchLimit?.(g, pid) ?? Infinity);
+      const visibleCards = [...spellbook.slice(0, searchCount), ...hand];
       const banished: any[] = [];
-      const match = (card: any) => card?.kind === 'Spell' && String(card.name ?? '').toLowerCase() === targetName;
+      const match = (card: any) => isSpellbookCard(card) && String(card.name ?? '').toLowerCase() === targetName;
 
       for (let i = hand.length - 1; i >= 0; i--) {
         if (match(hand[i])) banished.push(hand.splice(i, 1)[0]);
       }
-      for (let i = spellbook.length - 1; i >= 0; i--) {
+      for (let i = searchCount - 1; i >= 0; i--) {
         if (match(spellbook[i])) banished.push(spellbook.splice(i, 1)[0]);
       }
       for (let i = cemetery.length - 1; i >= 0; i--) {
@@ -2149,6 +1964,9 @@ registerSpells([
       }
       _shuffleInPlace(spellbook, 'FeastForCrows');
       pushLog(g, 'Opponent shuffles their spellbook.');
+      // Finish the search and banishment before resolving reveal triggers. An
+      // Inquisition named by Feast for Crows is already banished and cannot summon.
+      await helpers?.onOpponentSeesCards?.(g, pid, opponent, visibleCards);
     },
   },
 
@@ -2219,7 +2037,7 @@ registerSpells([
   {
     code: 'POWER_OF_FLIGHT',
     targeting: 'click-unit',
-    resolve(ctx, params) {
+    async resolve(ctx, params) {
       if (params.kind !== 'click') return;
       const g: any = ctx.state;
       const pid: any = ctx.pid;
@@ -2227,11 +2045,13 @@ registerSpells([
       const units = unitsAtTileInRegion(g, params.x, params.y, region)
         .filter((u: any) => u.kind !== 'Avatar' && u.player === pid);
       if (units.length === 0) { pushLog(g, 'Power of Flight: click an allied minion.'); return; }
-      const target = units[0];
+      const target = await chooseMagicUnit(ctx,'Power Of Flight',units);
+      if (!target) return false;
+      ctx.chooseUnits?.([target]);
       const prev = !!target.airborne;
       target.airborne = true;
       const buffs = (g as any)._tempFlightBuffs ?? ((g as any)._tempFlightBuffs = []);
-      buffs.push({ unitId: target.id, prevAirborne: prev, expireTurn: _currentTurnNumber(g) + 1 });
+      buffs.push({ unitId: target.id, prevAirborne: prev, expireTurn: _currentTurnNumber(g) + (g.turn === pid ? 2 : 1) });
       pushLog(g, `${target.name} takes wing until your next turn.`);
       const drawn = _drawFromSpellbook(g, pid, 1);
       if (drawn === 0) pushLog(g, 'Power of Flight draw step finds no spells.');
@@ -2242,24 +2062,26 @@ registerSpells([
   {
     code: 'GRIEVOUS_INSULT',
     targeting: 'click-unit',
-    resolve(ctx, params) {
+    async resolve(ctx, params) {
       if (params.kind !== 'click') return;
       const g: any = ctx.state;
       const pid: any = ctx.pid;
       const region = g.viewRegion ?? 'surface';
       const targets = unitsAtTileInRegion(g, params.x, params.y, region)
-        .filter((u: any) => u.kind !== 'Avatar' && u.player !== pid);
-      if (targets.length === 0) { pushLog(g, 'Grievous Insult: target an enemy minion.'); return; }
-      const target = targets[0];
+        .filter((u:any)=>u.kind!=='Avatar');
+      if (targets.length === 0) { pushLog(g, 'Grievous Insult: target a minion.'); return; }
+      const target = await chooseMagicUnit(ctx,'Grievous Insult',targets);
+      if (!target) return false;
       const caster = findCaster(g, pid);
       if (caster) {
         const dist = _chebyshev((caster as any).x ?? 0, (caster as any).y ?? 0, target.x, target.y);
         if (dist > 1) {
-          pushLog(g, 'Grievous Insult requires a nearby enemy.');
+          pushLog(g, 'Grievous Insult requires a nearby minion.');
           return;
         }
       }
-      target.tapped = true;
+      ctx.chooseUnits?.([target]);
+      _tapUnit(g, target);
       if (target.kind !== 'Avatar') target.interactedThisTurn = true;
       const map = (g as any)._tempSilencedUnits ?? ((g as any)._tempSilencedUnits = {});
       map[target.id] = _currentTurnNumber(g);
@@ -2337,30 +2159,35 @@ registerSpells([
     },
   },
 
-  // Joust! — swap adjacent units; if swapped, they trade blows
+  // Joust! — adjacent opposing units each take a step and fight after passing.
   {
     code: 'JOUST',
     targeting: 'click-unit',
-    resolve(ctx, params) {
-      if (params.kind !== 'click') return;
+    async resolve(ctx, params) {
+      if (params.kind !== 'click') return false;
       const g: any = ctx.state;
       const pid: any = ctx.pid;
-      const caster = findCaster(g, pid);
-      if (!caster) { pushLog(g, 'Joust! fizzles — no caster found.'); return; }
-      const region = (caster as any).region ?? g.viewRegion ?? 'surface';
-      const target = unitsAtTileInRegion(g, params.x, params.y, region).find((u: any) => u.player !== pid);
-      if (!target) { pushLog(g, 'Joust!: target an adjacent enemy.'); return; }
-      const dist = _chebyshev((caster as any).x ?? 0, (caster as any).y ?? 0, target.x, target.y);
-      if (dist !== 1) { pushLog(g, 'Joust! requires adjacency.'); return; }
-      const casterPos = { x: (caster as any).x, y: (caster as any).y, region };
-      const targetPos = { x: target.x, y: target.y, region };
-      _moveUnitTo(g, caster, targetPos.x, targetPos.y, region);
-      _moveUnitTo(g, target, casterPos.x, casterPos.y, region);
-      const casterPower = Math.max(0, (caster as any).power ?? (caster as any).atk ?? 0);
-      const targetPower = Math.max(0, (target as any).power ?? (target as any).atk ?? 0);
-      if (casterPower > 0) damage(g, target, casterPower);
-      if (targetPower > 0) damage(g, caster, targetPower);
-      pushLog(g, `Joust! swaps positions; ${caster.name} and ${target.name} trade blows.`);
+      const region = g.viewRegion ?? 'surface';
+      const enemies = unitsAtTileInRegion(g, params.x, params.y, region).filter((unit: any) => unit.player !== pid);
+      const allies = _adjacentUnits(g, params.x, params.y, region).filter(unit => unit.player === pid);
+      if (!enemies.length || !allies.length) { pushLog(g, 'Joust!: choose an enemy adjacent to an ally.'); return false; }
+      const allyIndex = allies.length === 1 ? 0 : await _selectOneIndexLocal(g, pid, 'Joust!', 'Choose the ally to joust.', allies.map(unit => unit.name));
+      if (allyIndex == null) return false;
+      const enemyIndex = enemies.length === 1 ? 0 : await _selectOneIndexLocal(g, pid, 'Joust!', 'Choose that ally’s opponent.', enemies.map(unit => unit.name));
+      if (enemyIndex == null) return false;
+      const ally = allies[allyIndex], target = enemies[enemyIndex];
+      const helpers = getSpellHostHelpers();
+      const from = { x: ally.x, y: ally.y };
+      const to = { x: target.x, y: target.y };
+      const allySteps = helpers?.canTakeStep?.(g, ally, to.x, to.y, region) ?? false;
+      const enemySteps = helpers?.canTakeStep?.(g, target, from.x, from.y, region) ?? false;
+      const allyMoved = allySteps && _moveUnitTo(g, ally, to.x, to.y, region);
+      const enemyMoved = enemySteps && _moveUnitTo(g, target, from.x, from.y, region);
+      if (allyMoved && enemyMoved) {
+        pushLog(g, `Joust! swaps positions; ${ally.name} and ${target.name} fight.`);
+        helpers?.fightUnits?.(g, ally, target);
+      } else pushLog(g, 'Joust! — the units did not pass each other.');
+      return true;
     },
   },
 
@@ -2381,7 +2208,6 @@ registerSpells([
         }
       }
       if (mortals.length === 0) { pushLog(g, 'Knighthood — need an Ordinary Mortal in play.'); return; }
-      const host = mortals[0];
       const hand: any[] = g.handSpells?.[pid] ?? [];
       const knightCards = hand
         .map((card, index) => ({ card, index }))
@@ -2393,23 +2219,25 @@ registerSpells([
           return _unitHasSubtype(card, 'Dame');
         });
       if (knightCards.length === 0) { pushLog(g, 'Knighthood finds no Knight/Sir/Dame in hand.'); return; }
-      let choice = knightCards[0];
-      if (knightCards.length > 1) {
-        const idx = await _selectOneIndexLocal(
-          g,
-          pid,
-          'Knighthood',
-          `Choose a Knight, Sir, or Dame to summon at ${host.name}.`,
-          knightCards.map((entry) => `${entry.card.name}`),
-          { allowCancel: true, cancelLabel: 'Cancel' },
-        );
-        if (idx == null) {
-          pushLog(g, 'Knighthood cancelled.');
-          return;
-        }
-        choice = knightCards[idx];
+      const idx = await _selectOneIndexLocal(
+        g,
+        pid,
+        'Knighthood',
+        'You may summon a Knight, Sir, or Dame to an Ordinary Mortal you control.',
+        knightCards.map((entry) => `Summon ${entry.card.name}`),
+        { allowCancel: true, cancelLabel: 'Decline' },
+      );
+      if (idx == null) {
+        pushLog(g, 'Knighthood — optional summon declined.');
+        return;
       }
-      const [card] = hand.splice(choice.index, 1);
+      const host=await chooseMagicUnit(ctx,'Knighthood',[...new Map(mortals.map(u=>[u.id,u])).values()]);
+      if(!host)return false;
+      const chosenId = knightCards[idx].card.id;
+      const liveIndex = hand.findIndex(card => card.id === chosenId);
+      if (liveIndex < 0) return;
+      ctx.chooseUnits?.([host]);
+      const [card] = hand.splice(liveIndex, 1);
       const token = _tokenFromCard(card, pid, (host as any).x, (host as any).y, (host as any).region ?? 'surface');
       const cell = cellOfBoard(g, token.x, token.y);
       (cell.units ??= []).push(token);
@@ -2417,33 +2245,7 @@ registerSpells([
     },
   },
 
-  // Lava Flow — Fire line damaging other units on land sites
-  {
-    code: 'LAVA_FLOW',
-    targeting: 'none',
-    async resolve(ctx) {
-      const g: any = ctx.state;
-      const pid: any = ctx.pid;
-      const caster = findCaster(g, pid);
-      if (!caster) { pushLog(g, 'Lava Flow fizzles — no caster found.'); return; }
-      const dir = await _chooseCardinalDirection(g, pid, 'Lava Flow — choose a direction (N,S,E,W):');
-      if (!dir) { pushLog(g, 'Lava Flow cancelled.'); return; }
-      const deltas: Record<'N' | 'S' | 'E' | 'W', [number, number]> = { N: [0, -1], S: [0, 1], E: [1, 0], W: [-1, 0] };
-      const [dx, dy] = deltas[dir];
-      let x = (caster as any).x;
-      let y = (caster as any).y;
-      let hits = 0;
-      while (insideBoard(g, x + dx, y + dy)) {
-        x += dx; y += dy;
-        const cell = cellOfBoard(g, x, y);
-        if (!cell?.site || cell.site.rubble) break;
-        const units = unitsAtTileInRegion(g, x, y, 'surface').filter((u: any) => u.id !== (caster as any).id);
-        for (const u of units) { damage(g, u, 3, { sourceElement: 'Fire' }); hits++; }
-      }
-      if (hits === 0) pushLog(g, 'Lava Flow sputters across empty ground.');
-      else pushLog(g, `Lava Flow burns ${hits} unit(s) along its path.`);
-    },
-  },
+  // Lava Flow uses its printed damage diagram in the board host.
 
   // Shapeshift — reveal top 5 spells, pick a minion to become
   {
@@ -2454,54 +2256,48 @@ registerSpells([
       const g: any = ctx.state;
       const pid: any = ctx.pid;
       const region = g.viewRegion ?? 'surface';
-      const target = unitsAtTileInRegion(g, params.x, params.y, region)
-        .find((u: any) => u.player === pid && u.kind !== 'Avatar');
-      if (!target) { pushLog(g, 'Shapeshift: target an allied minion.'); return; }
+      const helpers = getSpellHostHelpers();
+      const canTransform = (unit: any) => unit?.kind === 'Token' && unit.player === pid && !helpers?.cannotModifyUnit?.(g, unit);
+      const target = await chooseMagicUnit(ctx,'Shapeshift',unitsAtTileInRegion(g,params.x,params.y,region).filter(canTransform));
+      if (!target) return false;
       const deck: any[] = g.decks?.[pid]?.spellbook ?? [];
       if (deck.length === 0) { pushLog(g, 'Shapeshift finds no spells to look at.'); return; }
-      const top = deck.splice(0, Math.min(5, deck.length));
+      ctx.chooseUnits?.([target]);
+      const top = deck.slice(0, Math.min(5, deck.length));
       const minions = top.filter((c) => c && c.kind === 'Unit');
-      let choice: any | null = minions[0] ?? null;
-      if (minions.length > 1) {
+      let choice: any | null = null;
+      if (minions.length > 0) {
         const idx = await _selectOneIndexLocal(
           g,
           pid,
           'Shapeshift',
-          'Choose a new form from the revealed minions.',
-          minions.map((c) => `${c.name}`),
-          { allowCancel: true, cancelLabel: 'Cancel' },
+          'You may choose a new form from the revealed minions.',
+          minions.map((c) => `Choose ${c.name}`),
+          { allowCancel: true, cancelLabel: 'Keep current form' },
         );
         if (idx == null) choice = null;
         else choice = minions[idx];
       }
+      // Peeking is not a zone change. Move the revealed cards only after the choice.
+      if (!top.every((card, index) => deck[index]?.id === card.id)) {
+        pushLog(g, 'Shapeshift — the revealed cards are no longer on top of the spellbook.');
+        return;
+      }
+      // The source's current form may have changed during an asynchronous
+      // choice (e.g. it is now immutable). Do not take a replacement in that case.
+      const liveTarget = choice ? _findUnitById(g, target.id) : target;
+      if (choice && !canTransform(liveTarget)) return false;
+      deck.splice(0, top.length);
       const rest = top.filter((c) => c !== choice);
       _shuffleInPlace(rest, 'Shapeshift');
       deck.push(...rest);
-      if (!choice) { pushLog(g, 'Shapeshift finds no suitable form.'); return; }
-      _forceDropArtifacts(g, target);
-      target.name = choice.name;
-      target.power = choice.power ?? choice.atk ?? choice.def ?? 0;
-      target.atk = choice.atk;
-      target.def = choice.def;
-      target.airborne = choice.airborne;
-      target.burrowing = choice.burrowing;
-      target.submerge = choice.submerge;
-      target.voidwalk = choice.voidwalk;
-      target.movementPlus = choice.movementPlus;
-      target.ranged = choice.ranged;
-      target.stealth = choice.stealth;
-      target.lethal = choice.lethal;
-      target.spellcaster = (choice as any).spellcaster;
-      target.subTypes = (choice as any).subTypes ? [...(choice as any).subTypes] : undefined;
-      target.size2x2 = (choice as any).size2x2 ? true : undefined;
-      target.damage = 0;
-      target.summonedThisTurn = true;
-      (target as any)._srcCard = choice;
-      const h = getSpellHostHelpers() as any;
-      if (h?.refreshUnitArtifactPassives) {
-        try { h.refreshUnitArtifactPassives(g, target); } catch { /* ignore */ }
+      if (!choice) {
+        pushLog(g, minions.length ? 'Shapeshift — the minion keeps its current form.' : 'Shapeshift finds no suitable form.');
+        return;
       }
-      pushLog(g, `${choice.name} form overwhelms ${choice.name === target.name ? 'the minion' : target.name}.`);
+      const originalName = liveTarget.name;
+      helpers?.transformIntoPhysicalForm?.(g,liveTarget,choice,pid);
+      pushLog(g, `${originalName} transforms into ${choice.name}.`);
     },
   },
 
@@ -2516,200 +2312,14 @@ registerSpells([
       if (!caster) { pushLog(g, 'Snowball fizzles — no caster found.'); return; }
       const dir = await _chooseCardinalDirection(g, pid, 'Snowball — choose a direction (N,S,E,W):');
       if (!dir) { pushLog(g, 'Snowball cancelled.'); return; }
-      const deltas: Record<'N' | 'S' | 'E' | 'W', [number, number]> = { N: [0, -1], S: [0, 1], E: [1, 0], W: [-1, 0] };
-      let x = (caster as any).x;
-      let y = (caster as any).y;
-      const region = (caster as any).region ?? g.viewRegion ?? 'surface';
-      const carried: any[] = [];
-      while (insideBoard(g, x + deltas[dir][0], y + deltas[dir][1])) {
-        x += deltas[dir][0];
-        y += deltas[dir][1];
-        const units = unitsAtTileInRegion(g, x, y, region).filter((u: any) => u.id !== (caster as any).id);
-        for (const u of units) {
-          carried.push(u);
-        }
-      }
-      if (carried.length === 0) { pushLog(g, `Snowball rolls ${dir} but picks up nothing.`); return; }
-      for (const u of carried) {
-        _moveUnitTo(g, u, x, y, region);
-      }
-      const payload = carried.length;
-      const victims = unitsAtTileInRegion(g, x, y, region);
-      for (const u of victims) damage(g, u, payload, { sourceElement: 'Water' });
-      pushLog(g, `Snowball crashes with ${payload} unit(s), dealing ${payload} to ${victims.length} unit(s) at the end.`);
+      getSpellHostHelpers()?.resolveSnowball?.(g,pid,caster,dir);
     },
   },
 
-  // Stone Rain — click site within 2; 1 damage per site in hand
-  {
-    code: 'STONE_RAIN',
-    targeting: 'click-tile',
-    async resolve(ctx, params) {
-      if (params.kind !== 'click') return;
-      const g: any = ctx.state;
-      const pid: any = ctx.pid;
-      const caster = findCaster(g, pid);
-      if (!caster) { pushLog(g, 'Stone Rain fizzles — no caster found.'); return; }
-      const dist = _chebyshev((caster as any).x ?? 0, (caster as any).y ?? 0, params.x, params.y);
-      if (dist > 2) { pushLog(g, 'Stone Rain must target within two steps.'); return; }
-      const site = siteAtSpellTarget(g, pid, params.x, params.y, false);
-      if (!site || site.rubble) { pushLog(g, 'Stone Rain targets a site.'); return; }
-      const siteCount =
-        (g.handAtlas?.[pid]?.length ?? 0) +
-        ((g.handSpells?.[pid] ?? []).filter((c: any) => c?.kind === 'Site').length);
-      if (siteCount <= 0) { pushLog(g, 'Stone Rain — no site cards in hand, no stones fall.'); return; }
-      const units = unitsAtTileInRegion(g, params.x, params.y, 'surface');
-      for (const u of units) {
-        for (let i = 0; i < siteCount; i++) damage(g, u, 1, { sourceElement: 'Earth' });
-      }
-      pushLog(g, `Stone Rain pelts ${units.length} unit(s) for ${siteCount} damage each.`);
-    },
-  },
-
-  // Tactical Move — allies gain +2 movement this turn
-  {
-    code: 'TACTICAL_MOVE',
-    targeting: 'none',
-    resolve(ctx) {
-      const g: any = ctx.state;
-      const pid: any = ctx.pid;
-      let buffed = 0;
-      for (const row of g.board ?? []) for (const cell of row ?? []) {
-        for (const unit of cell?.units ?? []) {
-          if (unit?.player !== pid) continue;
-          if (unit.kind === 'Avatar') continue;
-          const prev = unit.movementPlus ?? 0;
-          const bonus = 2;
-          unit.movementPlus = prev + bonus;
-          (unit as any)._madDashBonus = ((unit as any)._madDashBonus ?? 0) + bonus;
-          (unit as any)._madDashTurn = g.turn ?? pid;
-          buffed++;
-        }
-      }
-      pushLog(g, buffed > 0 ? `Tactical Move readies ${buffed} ally/allies with +2 movement this turn.` : 'Tactical Move has no allies to move.');
-    },
-  },
-
-  // Valor — click defending ally for +4 power this turn
-  {
-    code: 'VALOR',
-    targeting: 'click-unit',
-    resolve(ctx, params) {
-      if (params.kind !== 'click') return;
-      const g: any = ctx.state;
-      const pid: any = ctx.pid;
-      const region = g.viewRegion ?? 'surface';
-      const target = unitsAtTileInRegion(g, params.x, params.y, region)
-        .find((u: any) => u.player === pid);
-      if (!target) { pushLog(g, 'Valor: click an allied unit.'); return; }
-      const cur = (target as any)._tempPowerBonus ?? 0;
-      (target as any)._tempPowerBonus = cur + 4;
-      pushLog(g, `${target.name} steels themselves with Valor (+4 power this turn).`);
-    },
-  },
+  // Tactical Move is registered by App alongside the authoritative step/Storyline engine.
 
   // Whirlwind — rotate units/artifacts in 2×2 area
-  {
-    code: 'WHIRLWIND',
-    targeting: 'click-tile',
-    async resolve(ctx, params) {
-      if (params.kind !== 'click') return;
-      const g: any = ctx.state;
-      const pid: any = ctx.pid;
-      const dirIdx = await _selectOneIndexLocal(
-        g,
-        pid,
-        'Whirlwind',
-        'Choose the rotation direction.',
-        ['Clockwise', 'Counter-clockwise'],
-        { allowCancel: true, cancelLabel: 'Cancel' },
-      );
-      const dir = dirIdx == null ? null : (dirIdx === 0 ? 'CW' : 'CCW');
-      if (!dir) { pushLog(g, 'Whirlwind cancelled.'); return; }
-      const x = params.x;
-      const y = params.y;
-      if (!insideBoard(g, x + 1, y) || !insideBoard(g, x, y + 1) || !insideBoard(g, x + 1, y + 1)) {
-        pushLog(g, 'Whirlwind needs a full 2×2 area.'); return;
-      }
-      const cells = [
-        { x, y }, { x: x + 1, y }, { x: x + 1, y: y + 1 }, { x, y: y + 1 },
-      ];
-      const rotate = dir === 'CW'
-        ? [1, 2, 3, 0]
-        : [3, 0, 1, 2];
-      const region = 'surface';
-
-      // Units
-      const unitsByCell = cells.map((c) => unitsAtTileInRegion(g, c.x, c.y, region));
-      cells.forEach((from, idx) => {
-        const dest = cells[rotate[idx]];
-        for (const u of unitsByCell[idx]) {
-          _moveUnitTo(g, u, dest.x, dest.y, region);
-        }
-      });
-
-      // Artifacts on ground
-      const artifactsByCell = cells.map((c) => {
-        const cell = cellOfBoard(g, c.x, c.y);
-        return (cell?.artifacts ?? []).filter((a: any) => a.carriedBy == null && a.region === region);
-      });
-      cells.forEach((from, idx) => {
-        const dest = cells[rotate[idx]];
-        const destCell = cellOfBoard(g, dest.x, dest.y);
-        const srcCell = cellOfBoard(g, from.x, from.y);
-        if (!destCell || !srcCell) return;
-        for (const art of artifactsByCell[idx]) {
-          art.x = dest.x; art.y = dest.y; art.region = region;
-          if (!destCell.artifacts?.some((a: any) => a.id === art.id)) {
-            destCell.artifacts ??= [];
-            destCell.artifacts.push(art);
-          }
-        }
-        if (srcCell.artifacts) {
-          srcCell.artifacts = srcCell.artifacts.filter(
-            (a: any) => !artifactsByCell[idx].some((b: any) => b.id === a.id)
-          );
-        }
-      });
-
-      pushLog(g, `Whirlwind spins the 2×2 area ${dir === 'CW' ? 'clockwise' : 'counterclockwise'}.`);
-    },
-  },
-
-
-
-  // Waypoint Portal — click a site; links avatar site ↔ clicked site this turn (engine can treat as adjacent later)
-  {
-  code: 'WAYPOINT_PORTAL',
-  targeting: 'click-tile',
-  resolve(ctx, params) {
-    if (params.kind !== 'click') return;
-    const g: any = ctx.state;
-    const pid: any = ctx.pid;
-
-    const site = siteAtSpellTarget(g, pid, params.x, params.y, false);
-    if (!site) { g.log.unshift('Waypoint Portal: choose a site.'); return; }
-
-    // First click: remember site A
-    if (!g._pendingWaypointPortal || g._pendingWaypointPortal.pid !== pid) {
-      g._pendingWaypointPortal = { pid, a: { x: params.x, y: params.y } };
-      g.log.unshift(`Waypoint Portal: site A selected at (${params.x + 1}, ${params.y + 1}). Click a second site to link.`);
-      return;
-    }
-
-    // Second click: site B, finish
-    const a = g._pendingWaypointPortal.a;
-    const b = { x: params.x, y: params.y };
-    if (a.x === b.x && a.y === b.y) { g.log.unshift('Waypoint Portal: pick a different site for site B.'); return; }
-    if (!siteAtSpellTarget(g, pid, b.x, b.y, false)) { g.log.unshift('Waypoint Portal: site B must be a site.'); return; }
-
-    g._waypointPortals ??= [];
-    g._waypointPortals.push({ a, b, expiresTurn: g.turn });
-    delete g._pendingWaypointPortal;
-
-    g.log.unshift(`Waypoint Portal links (${a.x + 1},${a.y + 1}) ↔ (${b.x + 1},${b.y + 1}) for this turn.`);
-  },
-},
+  // Waypoint Portal uses the live site-identity resolver in App.tsx.
 
   // Cloud Spirit — Minion (Air) — Airborne, Movement +2
   {
@@ -2740,7 +2350,7 @@ registerSpells([
     const g: any = ctx.state;
     const pid: any = ctx.pid;
 
-    // Dispel centers on the clicked tile; we ignore caster range. 
+    // Dispel centers on the clicked tile; we ignore caster range.
     // Region: artifacts respect the current view; auras live on surface.
     const tx = params.x;
     const ty = params.y;
@@ -2818,7 +2428,7 @@ registerSpells([
   {
   code: 'OVERPOWER',
   targeting: 'click-unit',
-  resolve(ctx, params) {
+  async resolve(ctx, params) {
     if (params.kind !== 'click') return;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
@@ -2829,9 +2439,10 @@ registerSpells([
     if (!list.length) { g.log.unshift('Overpower: no unit here.'); return; }
 
     // Target must be friendly ("ally")
-    const target = list.find((u: any) => u.player === pid);
-    if (!target) { g.log.unshift('Overpower: target must be a friendly unit.'); return; }
+    const target = await chooseMagicUnit(ctx,'Overpower',list.filter((u:any)=>u.player===pid));
+    if (!target) return false;
 
+    ctx.chooseUnits?.([target]);
     // Apply a temporary power bonus for this turn only
     target._tempPowerBonus = (target._tempPowerBonus ?? 0) + 2;
     g.log.unshift(`Overpower: ${target.name} gets +2 power this turn.`);
@@ -2839,95 +2450,30 @@ registerSpells([
 },
 
 {
-  code: 'CRITICAL_STRIKE',
-  targeting: 'click-unit',
-  resolve(ctx, params) {
-    if (params.kind !== 'click') return;
-    const g: any = ctx.state;
-    const pid: any = ctx.pid;
-
-    // Current view region is used to disambiguate units at (x,y)
-    const region = g.viewRegion;
-    const list = g.board?.[params.y]?.[params.x]?.units?.filter((u: any) => u.region === region && u.player === pid) || [];
-    if (!list.length) { g.log.unshift('Critical Strike: target a friendly unit.'); return; }
-
-    // Choose the first friendly unit on that tile (Avatar or Token are both valid)
-    const target = list[0];
-
-    // Set a one-shot "double next strike" flag for this turn
-    target._tempCritPending = true;
-    g.log.unshift(`Critical Strike: ${target.name} will deal double damage on its next strike this turn.`);
-  },
-},
-
-{
   code: 'WHIRLING_BLADES',
   targeting: 'click-unit',
-  resolve(ctx, params) {
-    if (params.kind !== 'click') return;
-    const g: any = ctx.state;
-    const pid: any = ctx.pid;
+  async resolve(ctx, params) {
+    if (params.kind !== 'click') return false;
+    const { state: g, pid } = ctx;
+    const prepare = getSpellHostHelpers()?.prepareWhirlingBlades;
+    if (!prepare) return false;
+    const region = params.targetRegion ?? g.viewRegion;
+    const tileUnits = unitsAtTileInRegion(g, params.x, params.y, region);
+    const self = await chooseMagicUnit(ctx, 'Whirling Blades', tileUnits.filter((u: any) => u.player === pid));
+    if (!self) return false;
 
-    // Units on the clicked tile in the current view region
-    const region = g.viewRegion;
-    const tileUnits: any[] = g.board?.[params.y]?.[params.x]?.units?.filter((u: any) => u.region === region) || [];
-    if (!tileUnits.length) { g.log.unshift('Whirling Blades: no unit here.'); return; }
-
-    // Target must be an ally
-    const self = tileUnits.find((u: any) => u.player === pid);
-    if (!self) { g.log.unshift('Whirling Blades: target a friendly unit.'); return; }
-
-    // Arm a pending 2-step path sequence resolved in App.tsx
-    (g as any)._pendingWhirling = {
-      pid,
-      unitId: self.id,
-      stepsLeft: 2,
-    };
-    g.log.unshift(`Whirling Blades: choose up to two legal steps for ${self.name}. Each destination strikes enemies on that tile.`);
+    ctx.chooseUnits?.([self]);
+    prepare(g, pid, self);
+    return true;
   },
 },
 
 {
-  code: 'SLEEP',
-  targeting: 'click-unit',
-  async resolve(ctx, params) {
-    if (params.kind !== 'click') return;
-    const g: any = ctx.state;
-    const pid: any = ctx.pid;
-
-    const caster = findCaster(g, pid);
-    if (!caster) { pushLog(g, 'Sleep fizzles — no caster found.'); return; }
-
-    const region = g.viewRegion ?? (caster.region ?? 'surface');
-    const tileUnits: any[] =
-      g.board?.[params.y]?.[params.x]?.units?.filter((u: any) => u.region === region && u.kind !== 'Avatar') || [];
-    if (tileUnits.length === 0) { pushLog(g, 'Sleep: target a minion.'); return; }
-
-    let target = tileUnits[0];
-    if (tileUnits.length > 1) {
-      const idx = await _selectOneIndexLocal(
-        g,
-        pid,
-        'Sleep',
-        'Choose a minion to put to sleep.',
-        tileUnits.map((u: any) => `${u.name} (P${u.player})`),
-        { allowCancel: true, cancelLabel: 'Cancel' },
-      );
-      if (idx == null) {
-        pushLog(g, 'Sleep cancelled.');
-        return;
-      }
-      target = tileUnits[idx];
-    }
-
-    const dist = _chebyshev(caster.x ?? caster.location?.x ?? 0, caster.y ?? caster.location?.y ?? 0, target.x, target.y);
-    if (dist > 2) { pushLog(g, 'Sleep: target must be within two steps of the caster.'); return; }
-
-    target.tapped = true;
-    if (target.kind !== 'Avatar') target.interactedThisTurn = true;
-    (target as any).skipUntapOnce = true;
-    (target as any)._sleepSpell = true;
-    pushLog(g, `${target.name} drifts into a magical slumber.`);
+  code:'SLEEP',targeting:'click-unit',async resolve(ctx,params){
+    if(params.kind!=='click')return false;const g:any=ctx.state,caster=findCaster(g,ctx.pid);if(!caster)return false;
+    const region=(params as any).targetRegion??g.viewRegion??caster.region;
+    const target=await chooseMagicUnit(ctx,'Sleep',unitsAtTileInRegion(g,params.x,params.y,region).filter((u:any)=>u.kind!=='Avatar'));
+    if(!target||!getSpellHostHelpers()?.resolveSleep?.(g,caster,target))return false;ctx.chooseUnits?.([target]);return true;
   },
 },
 
@@ -2937,35 +2483,33 @@ registerSpells([
   async resolve(ctx) {
     const g: any = ctx.state;
     const pid: any = ctx.pid;
-    const caster = findCaster(g, pid);
-    if (!caster) { pushLog(g, 'Cone of Flame fizzles — no caster found.'); return; }
+    const host = getSpellHostHelpers();
+    const caster = host?.casterPosition?.(g, pid) ?? findCaster(g, pid);
+    if (!caster) { pushLog(g, 'Cone of Flame fizzles — no caster found.'); return false; }
 
     const dir = await _chooseCardinalDirection(g, pid, 'Cone of Flame — choose a direction (N, S, E, W):');
-    if (!dir) { pushLog(g, 'Cone of Flame dissipates without a direction.'); return; }
-    const deltas: Record<string, [number, number]> = { N: [0, -1], S: [0, 1], E: [1, 0], W: [-1, 0] };
-    const delta = deltas[dir];
-    if (!delta) { pushLog(g, 'Cone of Flame requires direction N, S, E, or W.'); return; }
-
-    let x = (caster as any).x ?? caster.location?.x ?? 0;
-    let y = (caster as any).y ?? caster.location?.y ?? 0;
-    const region = (caster as any).region ?? caster.location?.region ?? (g.viewRegion ?? 'surface');
-    const damages = [3, 2, 1];
-    let hits = 0;
-
-    for (const amount of damages) {
-      x += delta[0];
-      y += delta[1];
-      if (!insideBoard(g, x, y)) break;
-      const units = unitsAtTileInRegion(g, x, y, region);
-      if (!Array.isArray(units) || units.length === 0) continue;
-      for (const unit of units) {
-        damage(g, unit, amount, { sourceElement: 'Fire' });
-        hits += 1;
-      }
-    }
-
-    if (hits === 0) pushLog(g, `Cone of Flame scorches empty ground to the ${dir}.`);
-    else pushLog(g, `Cone of Flame sears ${hits} unit(s) toward the ${dir}.`);
+    if (!dir) return false;
+    const deltas = { N: [0, -1], S: [0, 1], E: [1, 0], W: [-1, 0] };
+    const [fx, fy] = deltas[dir];
+    const region = caster.region ?? caster.location?.region ?? g.viewRegion ?? 'surface';
+    // Read the printed grid from the caster outward: 5, 3/3/3,
+    // then 1/1/1/1/1. This is an area, not a projectile.
+    const grid = [5, 3, 1].flatMap((damage, row) =>
+      Array.from({ length: 2 * row + 1 }, (_, column) => {
+        const lateral = column - row;
+        return { dx: (row + 1) * fx + lateral * fy, dy: (row + 1) * fy - lateral * fx, damage };
+      }));
+    const victims = collectDamageGrid(grid, (dx, dy) => {
+      const x = caster.x + dx, y = caster.y + dy;
+      return insideBoard(g, x, y) ? unitsAtTileInRegion(g, x, y, region) : [];
+    });
+    const applyDamage = () => {
+      for (const hit of victims.values()) damage(g, hit.unit, hit.damage, { sourceElement: 'Fire', sourceMagic: true });
+    };
+    if (host?.withSimultaneousDamage) host.withSimultaneousDamage(g, applyDamage);
+    else applyDamage();
+    pushLog(g, `Cone of Flame sears ${victims.size} unit(s) toward the ${dir}.`);
+    return true;
   },
 },
 
@@ -3013,13 +2557,13 @@ registerSpells([
 
     const original = target.player;
     const prevStealth = !!target.stealth;
-    target.player = pid;
+    if(!getSpellHostHelpers()?.updateUnitControlGrant?.(g,target,pid,'infiltrate'))target.player = pid;
     if (!_canGainStealth(target)) {
       pushLog(g, `${target.name} cannot gain Stealth (suppressed).`);
     } else {
       _grantStealth(g, target);
     }
-    target.tapped = true;
+    _tapUnit(g, target);
     if (target.kind !== 'Avatar') target.interactedThisTurn = true;
     (target as any)._infiltrate = { originalPid: original, prevStealth };
 
@@ -3108,9 +2652,10 @@ registerSpells([
     const corpses = cemetery.filter((c: any) => c && c.kind === 'Unit');
     if (corpses.length === 0) { pushLog(g, 'Raise Dead finds no minions in your cemetery.'); return; }
 
-    const card = pickRandom(corpses)!;
-    const idx = cemetery.findIndex((c: any) => c.id === card.id);
-    if (idx >= 0) cemetery.splice(idx, 1);
+    const card = await _randomElement(ctx, corpses, 'Raise Dead', corpses.map(c => c.name));
+    const idx = card ? cemetery.findIndex((c: any) => c.id === card.id) : -1;
+    if (!card || idx < 0) return;
+    cemetery.splice(idx, 1);
 
     const av = g.avatars?.[pid];
     if (!av) { pushLog(g, 'Raise Dead fizzles — avatar not found.'); return; }
@@ -3151,54 +2696,7 @@ registerSpells([
   },
 },
 
-{
-  code: 'TELEKINESIS',
-  targeting: 'click-tile',
-  async resolve(ctx, params) {
-    if (params.kind !== 'click') return;
-    const g: any = ctx.state;
-    const pid: any = ctx.pid;
-    const caster = findCaster(g, pid);
-    if (!caster) { pushLog(g, 'Telekinesis fizzles — no caster found.'); return; }
-    if (caster.kind === 'Avatar') { pushLog(g, 'Telekinesis requires a minion to carry the artifact.'); return; }
-
-    const region = caster.region ?? 'surface';
-    const dx = params.x - caster.x;
-    const dy = params.y - caster.y;
-    if (Math.max(Math.abs(dx), Math.abs(dy)) > 1) { pushLog(g, 'Telekinesis can only target artifacts adjacent to the caster.'); return; }
-
-    const cell = cellOfBoard(g, params.x, params.y);
-    if (!cell) { pushLog(g, 'Telekinesis: invalid tile.'); return; }
-
-    const candidates = (cell.artifacts ?? []).filter((a: any) => a.carriedBy == null && !a.isMonument && a.region === region);
-    if (!candidates.length) { pushLog(g, 'Telekinesis finds no loose artifacts on that tile.'); return; }
-
-    let artifact = candidates[0];
-    if (candidates.length > 1) {
-      const idx = await _selectOneIndexLocal(
-        g,
-        pid,
-        'Telekinesis',
-        'Choose an artifact to snatch.',
-        candidates.map((a: any) => `${a.name}`),
-        { allowCancel: true, cancelLabel: 'Cancel' },
-      );
-      if (idx == null) { pushLog(g, 'Telekinesis cancelled.'); return; }
-      artifact = candidates[idx];
-    }
-
-    const token = caster as any;
-    if (!Array.isArray(token.carrying)) token.carrying = [];
-    token.carrying.push(artifact.id);
-    artifact.carriedBy = caster.id;
-    artifact.x = caster.x;
-    artifact.y = caster.y;
-    artifact.region = region;
-
-    cell.artifacts = cell.artifacts.filter((a: any) => a.id !== artifact.id);
-    pushLog(g, `${caster.name} snatches ${artifact.name} with Telekinesis.`);
-  },
-},
+// Telekinesis uses the shared physical carrier/ownership pipeline in App.tsx.
 
 {
   code: 'FIREBOLTS',
@@ -3365,6 +2863,7 @@ registerSpells([
     if (!allies.length) { pushLog(g, 'Blaze: target a friendly ally.'); return; }
 
     const applyBlaze = (unit: any) => {
+      ctx.chooseUnits?.([unit]);
       unit.movementPlus = (unit.movementPlus ?? 0) + 2;
       (unit as any)._madDashBonus = ((unit as any)._madDashBonus ?? 0) + 2;
       (unit as any)._madDashTurn = g.turn;
@@ -3402,18 +2901,22 @@ registerSpells([
 {
   code: 'CHARGE',
   targeting: 'click-unit',
-  resolve(ctx, params) {
+  async resolve(ctx, params) {
     if (params.kind !== 'click') return;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
     const region = g.viewRegion;
     const list = g.board?.[params.y]?.[params.x]?.units?.filter((u: any) => u.region === region && u.player === pid) || [];
     if (!list.length) { pushLog(g, 'Charge: target a friendly unit.'); return; }
-    const target = list[0];
+    const target = await chooseMagicUnit(ctx,'Charge',list);
+    if (!target) return false;
     if (target.kind === 'Avatar') { pushLog(g, 'Charge has no effect on your avatar.'); return; }
 
+    ctx.chooseUnits?.([target]);
     target.summonedThisTurn = false;
     target._chargeGrantedTurn = g.turn;
+    target._chargeGrantedTurnNumber = _currentTurnNumber(g);
+    target.charge = true;
     pushLog(g, `${target.name} gains Charge this turn.`);
   },
 },
@@ -3440,14 +2943,14 @@ registerSpells([
     const pid: any = ctx.pid;
     const width = g.width ?? 0;
     const height = g.height ?? 0;
-    const candidates: Array<{ x: number; y: number; name: string }> = [];
+    const candidates: Array<{ x: number; y: number; name: string; id: string }> = [];
     for (let y = 0; y < height; y++) {
       for (let x = 0; x < width; x++) {
         const cell = cellOfBoard(g, x, y);
         const site = cell?.site;
         if (!site || site.rubble) continue;
         if (site.controller !== pid) continue;
-        candidates.push({ x, y, name: site.name ?? 'Site' });
+        candidates.push({ x, y, id:site.id, name: site.name ?? 'Site' });
       }
     }
 
@@ -3456,12 +2959,11 @@ registerSpells([
       return;
     }
 
-    let selected = candidates;
     const picked = await _selectManyIndicesLocal(
       g,
       pid,
       'Scorched Earth',
-      'Choose which of your controlled sites to destroy. Leave empty to destroy all.',
+      'Choose which of your controlled sites to destroy. Leave empty to destroy none.',
       candidates.map((entry) => `${entry.name} @ (${entry.x + 1}, ${entry.y + 1})`),
       { allowEmpty: true, confirmLabel: 'Destroy', cancelLabel: 'Cancel' },
     );
@@ -3469,53 +2971,25 @@ registerSpells([
       pushLog(g, 'Scorched Earth cancelled.');
       return;
     }
-    if (picked.length > 0) {
-      selected = picked
-        .map((index) => candidates[index])
-        .filter((entry): entry is { x: number; y: number; name: string } => !!entry);
-      if (selected.length === 0) {
-        pushLog(g, 'Scorched Earth: no valid sites selected.');
-        return;
-      }
-    }
-
-    let razed = 0;
-    for (const entry of selected) {
-      const name = _scorchedEarthRazeSite(g, pid, entry.x, entry.y);
-      if (!name) continue;
-      razed += 1;
-      pushLog(g, `Scorched Earth razes ${name} at (${entry.x + 1}, ${entry.y + 1}).`);
-    }
-
-    if (razed === 0) {
-      pushLog(g, 'Scorched Earth finds no eligible sites to destroy.');
-    }
+    const selected=picked.map(i=>candidates[i]).filter(Boolean);
+    getSpellHostHelpers()?.razeScorchedSites?.(g,pid,selected);
   },
 },
 
 {
   code: 'SPIN_ATTACK',
   targeting: 'click-unit',
-  resolve(ctx, params) {
+  async resolve(ctx, params) {
     if (params.kind !== 'click') return;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
     const region = g.viewRegion;
     const units = g.board?.[params.y]?.[params.x]?.units?.filter((u: any) => u.region === region) || [];
     if (!units.length) { pushLog(g, 'Spin Attack: no units here.'); return; }
-    const ally = units.find((u: any) => u.player === pid);
-    if (!ally) { pushLog(g, 'Spin Attack: target a friendly unit.'); return; }
-    const enemies = units.filter((u: any) => u.player !== pid);
-    if (!enemies.length) { pushLog(g, 'Spin Attack: no enemies to strike.'); return; }
-
-    const dmg = ally.atk ?? ally.power ?? 0;
-    if (dmg <= 0) { pushLog(g, `${ally.name} lacks the power to spin attack.`); return; }
-
-    for (const foe of enemies) {
-      const amount = lethalAmountLocal(g, ally, foe, dmg);
-      damage(g, foe, amount);
-      pushLog(g, `Spin Attack: ${ally.name} hits ${foe.name} for ${amount >= 999 ? 'lethal damage' : amount}.`);
-    }
+    const ally = await chooseMagicUnit(ctx,'Spin Attack',units.filter((u:any)=>u.player===pid));
+    if (!ally) return false;
+    const enemies=[...new Map<string,any>(units.filter((u:any)=>u.player!==pid).map((u:any)=>[u.id,u])).values()];
+    ctx.chooseUnits?.([ally]);getSpellHostHelpers()?.strikeEachUnitSimultaneously?.(g,ally,enemies);
   },
 },
 
@@ -3588,46 +3062,39 @@ registerSpells([
 
 {
   code: 'PLAGUE_OF_FROGS',
-  targeting: 'none',
-  resolve(ctx) {
+  targeting: 'click-tile',
+  resolve(ctx, params) {
+    if (params.kind !== 'click') return false;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
-    const caster = findCaster(g, pid);
-    if (!caster) { pushLog(g, 'Plague of Frogs fizzles — no caster found.'); return; }
-    const queue: Array<{ x: number; y: number }> = [{ x: caster.x, y: caster.y }];
-    const seen = new Set<string>();
-    const positions: Array<{ x: number; y: number }> = [];
-    const key = (qx: number, qy: number) => `${qx},${qy}`;
-    while (queue.length && positions.length < 7) {
-      const cur = queue.shift()!;
-      if (seen.has(key(cur.x, cur.y))) continue;
-      seen.add(key(cur.x, cur.y));
-      if (!insideBoard(g, cur.x, cur.y)) continue;
-      const cell = cellOfBoard(g, cur.x, cur.y);
-      if (cell.site) positions.push(cur);
-      for (const [dx, dy] of neighbors8(g, cur.x, cur.y)) {
-        queue.push({ x: dx, y: dy });
-      }
+    const casterRegion = g.viewRegion ?? 'surface'; // The casting host temporarily uses the caster's region.
+    const region = params.targetRegion ?? casterRegion;
+    if (!canChoosePlagueOfFrogsLocation(g, pid, params.x, params.y, region)) {
+      pushLog(g, PLAGUE_OF_FROGS_LOCATION_MESSAGE);
+      return false;
     }
-
-    if (positions.length === 0) { pushLog(g, 'Plague of Frogs finds nowhere to spawn.'); return; }
-
+    const cell = cellOfBoard(g, params.x, params.y);
+    const hostSummon = getSpellHostHelpers()?.summonFrogToken;
     let count = 0;
-    for (const pos of positions.slice(0, 7)) {
-      const cell = cellOfBoard(g, pos.x, pos.y);
+    for (let index = 0; index < 7; index += 1) {
+      if (hostSummon) {
+        if (hostSummon(g, pid, params.x, params.y, region)) count += 1;
+        continue;
+      }
       const frog = {
         id: _rngId(),
         kind: 'Token' as const,
         name: 'Frog',
         element: 'Water',
         player: pid,
-        x: pos.x,
-        y: pos.y,
-        region: 'surface' as const,
+        x: params.x,
+        y: params.y,
+        region,
         tapped: false,
-        power: 1,
-        atk: 1,
-        def: 1,
+        power: 0,
+        atk: 0,
+        def: 0,
+        submerge: true,
         carrying: [] as string[],
         summonedThisTurn: true,
         damage: 0,
@@ -3636,21 +3103,26 @@ registerSpells([
       (cell.units ??= []).push(frog);
       count++;
     }
-    pushLog(g, `Plague of Frogs summons ${count} frog token(s).`);
+    const explanation = count > 0 && region !== casterRegion ? ' Its tokens can be summoned outside the caster’s region.' : '';
+    pushLog(g, `Plague of Frogs summons ${count} Frog token(s) together at (${params.x + 1}, ${params.y + 1}) ${region}.${explanation}`);
+    return true;
   },
 },
 
 {
   code: 'GIGANTISM',
   targeting: 'click-unit',
-  resolve(ctx, params) {
+  async resolve(ctx, params) {
     if (params.kind !== 'click') return;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
     const region = g.viewRegion;
     const list = g.board?.[params.y]?.[params.x]?.units?.filter((u: any) => u.region === region && u.player === pid) || [];
     if (!list.length) { pushLog(g, 'Gigantism: target a friendly unit.'); return; }
-    const target = list[0];
+    const target = await chooseMagicUnit(ctx,'Gigantism',list);
+    if (!target) return false;
+    ctx.chooseUnits?.([target]);
+    if (getSpellHostHelpers()?.cannotModifyUnit?.(g,target)) return;
     (target as any)._tempPowerBonus = ((target as any)._tempPowerBonus ?? 0) + 6;
     pushLog(g, `Gigantism grants ${target.name} +6 power this turn.`);
   },
@@ -3688,78 +3160,60 @@ registerSpells([
   code: 'FLANKING_MANEUVER',
   targeting: 'click-tile',
   async resolve(ctx, params) {
-    if (params.kind !== 'click') return;
+    if (params.kind !== 'click' || !insideBoard(ctx.state, params.x, params.y)) return false;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
-    const region = g.viewRegion;
-    const cell = cellOfBoard(g, params.x, params.y);
-    const allies: any[] = (cell?.units || []).filter((u: any) => u.player === pid && u.region === region);
-    if (!allies.length) { pushLog(g, 'Flanking Maneuver: no allies at the chosen location.'); return; }
-    const deltas: Array<[number, number]> = [[1,2],[2,1],[-1,2],[-2,1],[1,-2],[2,-1],[-1,-2],[-2,-1]];
-    const candidates: Array<{ x: number; y: number }> = [];
-    for (const [dx, dy] of deltas) {
-      const nx = params.x + dx;
-      const ny = params.y + dy;
-      if (!insideBoard(g, nx, ny)) continue;
-      const destCell = cellOfBoard(g, nx, ny);
-      if (allies.every((u) => _regionAllowedForUnitAtCell(u, u.region, destCell))) {
-        candidates.push({ x: nx, y: ny });
-      }
-    }
-    if (!candidates.length) { pushLog(g, 'Flanking Maneuver: no legal knight-move destinations.'); return; }
-    const helpers: any = getSpellHostHelpers();
-    const requestSync = typeof helpers?.requestGameSync === 'function' ? helpers.requestGameSync : null;
+    const title = 'Flanking Maneuver';
+    const helpers = getSpellHostHelpers();
+    const region = params.targetRegion ?? g.viewRegion ?? 'surface';
+    const allies = unitsAtTileInRegion(g, params.x, params.y, region).filter(unit => unit.player === pid);
+    const indices = allies.length > 1 ? await _selectManyIndicesLocal(
+      g, pid, title, 'Choose any allies at this location to teleport.',
+      allies.map(unit => unit.name),
+      { initialSelected: allies.map((_, index) => index), allowEmpty: true, confirmLabel: 'Choose destination', cancelLabel: 'Skip teleport' },
+    ) : allies.map((_, index) => index);
+    const travelers = [...new Set(indices ?? [])].map(index => allies[index]);
 
-    const moveAlliesTo = (dest: { x: number; y: number }) => {
-      const destCell = cellOfBoard(g, dest.x, dest.y);
-      const stillAllies = allies.filter((u) =>
-        u.player === pid && u.region === region && u.x === params.x && u.y === params.y
-      );
-      if (!stillAllies.length) {
-        pushLog(g, 'Flanking Maneuver fizzles — allied units have moved.');
-        if (requestSync) requestSync();
-        return;
+    if (travelers.length) {
+      const deltas = [[1,2],[2,1],[-1,2],[-2,1],[1,-2],[2,-1],[-1,-2],[-2,-1]];
+      const destinations = deltas.flatMap(([dx, dy]) => {
+        const x = params.x + dx, y = params.y + dy;
+        if (!insideBoard(g, x, y)) return [];
+        const site = cellOfBoard(g, x, y).site;
+        const regions = site ? ['surface', isSiteWaterLocal(g, site, x, y) ? 'underwater' : 'underground'] : ['void'];
+        return regions.filter(destination => travelers.every(unit =>
+          (unit.kind !== 'Avatar' || destination === 'surface') && !helpers?.avatarQuestBlocksDepth?.(g, unit, destination)
+        )).map(region => ({ x, y, region }));
+      });
+      let index: number | null = null;
+      if (_isCpuPlayerLocal(g, pid)) {
+        index = destinations.findIndex(({ x, y, region }) => {
+          const cell = cellOfBoard(g, x, y);
+          return travelers.every(unit => _regionAllowedForUnitAtCell(g, unit, region, cell, x, y));
+        });
+      } else if (destinations.length) {
+        index = await _selectOneIndexLocal(
+          g, pid, title, 'Choose one location a knight’s move away for the selected allies.',
+          destinations.map(destination => `(${destination.x + 1}, ${destination.y + 1}) · ${destination.region}`),
+          { allowCancel: true, cancelLabel: 'Skip teleport' },
+        );
       }
-      if (!stillAllies.every((u) => _regionAllowedForUnitAtCell(u, u.region, destCell))) {
-        pushLog(g, 'Flanking Maneuver: destination is no longer legal.');
-        if (requestSync) requestSync();
-        return;
+      const dest = index == null ? null : destinations[index];
+      if (dest) {
+        const travelerIds = new Set(travelers.map(unit => unit.id));
+        const present = unitsAtTileInRegion(g, params.x, params.y, region)
+          .filter(unit => unit.player === pid && travelerIds.has(unit.id));
+        ctx.chooseUnits?.(present);
+        const moved = present.filter(unit => _moveUnitTo(g, unit, dest.x, dest.y, dest.region, { teleport: true }));
+        if (moved.length) pushLog(g, `Flanking Maneuver teleports ${moved.length} unit(s) to (${dest.x + 1}, ${dest.y + 1}) · ${dest.region}.`);
+        for (const unit of moved) helpers?.enforceUnitRegionSurvival?.(g, unit, title);
       }
-      for (const unit of stillAllies) {
-        _moveUnitTo(g, unit, dest.x, dest.y, unit.region);
-      }
-      pushLog(g, `Flanking Maneuver repositions ${stillAllies.length} ally(s) to (${dest.x + 1}, ${dest.y + 1}).`);
-      const drawn = _drawFromSpellbook(g, pid, 1);
-      if (drawn > 0) pushLog(g, 'Flanking Maneuver — drew 1 card.');
-      else pushLog(g, 'Flanking Maneuver — no cards left to draw.');
-      if (requestSync) requestSync();
-    };
-
-    if (candidates.length === 1) {
-      moveAlliesTo(candidates[0]);
-      return;
     }
 
-    const idx = await _selectOneIndexLocal(
-      g,
-      pid,
-      'Flanking Maneuver',
-      'Choose a destination to reposition your allies.',
-      candidates.map((p) => `(${p.x + 1}, ${p.y + 1})`),
-      { allowCancel: true, cancelLabel: 'Cancel' },
-    );
-    if (idx == null) {
-      pushLog(g, 'Flanking Maneuver cancelled.');
-      if (requestSync) requestSync();
-      return;
-    }
-    const dest = candidates[idx];
-    if (!dest) {
-      pushLog(g, 'Flanking Maneuver cancelled.');
-      if (requestSync) requestSync();
-      return;
-    }
-    moveAlliesTo(dest);
+    const drawn = await _drawCards(g, pid, title);
+    if (drawn > 0) pushLog(g, 'Flanking Maneuver — drew 1 card.');
+    helpers?.requestGameSync?.();
+    return true;
   },
 },
 
@@ -3797,7 +3251,9 @@ registerSpells([
     const units = unitsAtTileInRegion(g, params.x, params.y, region);
     const count = units.filter((u: any) => u.player === pid && _isSpellcasterUnitLocal(g, u)).length;
     if (count <= 0) { pushLog(g, 'Occult Ritual: no allied Spellcasters at this location.'); return; }
-    g.mana[pid] = (g.mana[pid] ?? 0) + (2 * count);
+    const gain = getSpellHostHelpers()?.gainMana;
+    if (gain) gain(g, pid, 2 * count);
+    else g.mana[pid] = (g.mana[pid] ?? 0) + (2 * count);
     pushLog(g, `Occult Ritual yields (${2 * count}) mana this turn.`);
   },
 },
@@ -3862,17 +3318,7 @@ registerSpells([
       }
     }
     if (!rarities.size) { pushLog(g, 'Unlikely Alliance: no allied minions with recorded rarities.'); return; }
-    let drawn = 0;
-    const total = rarities.size;
-    for (let i = 0; i < total; i++) {
-      const ok = await _drawOneWithChoiceLocal(
-        g,
-        pid,
-        `Unlikely Alliance — choose a deck to draw from (${total - i} draw(s) remaining).`
-      );
-      if (!ok) break;
-      drawn += 1;
-    }
+    const drawn = (await getSpellHostHelpers()?.drawCards?.(g, pid, rarities.size, 'Unlikely Alliance')) ?? 0;
     if (drawn > 0) pushLog(g, `Unlikely Alliance draws ${drawn} card(s) for diverse allies.`);
     else pushLog(g, 'Unlikely Alliance — no cards left to draw.');
   },
@@ -3896,30 +3342,6 @@ registerSpells([
       damage(g, unit, 3);
     }
     pushLog(g, `Minor Explosion blasts ${units.length} unit(s) for 3 damage at (${params.x + 1}, ${params.y + 1}).`);
-  },
-},
-
-{
-  code: 'BOIL',
-  targeting: 'click-tile',
-  resolve(ctx, params) {
-    if (params.kind !== 'click') return;
-    const g: any = ctx.state;
-    const pid: any = ctx.pid;
-    const caster = findCaster(g, pid);
-    if (!caster) { pushLog(g, 'Boil fizzles — no caster found.'); return; }
-    const dist = Math.max(Math.abs(caster.x - params.x), Math.abs(caster.y - params.y));
-    if (dist > 2) { pushLog(g, 'Boil: target out of range (2).'); return; }
-    const cell = cellOfBoard(g, params.x, params.y);
-    const site = siteAtSpellTarget(g, pid, params.x, params.y, false);
-    if (!site || !site.isWater) { pushLog(g, 'Boil requires a water site.'); return; }
-    const victims = (cell.units || []).filter((u: any) => u.kind !== 'Avatar' && (u.region === 'surface' || u.region === 'underwater'));
-    if (!victims.length) { pushLog(g, 'Boil: no minions occupying the water site.'); return; }
-    for (const unit of victims) {
-      const lethal = unitThresholdHPPlus(g, unit);
-      damage(g, unit, lethal);
-    }
-    pushLog(g, `Boil scalds ${victims.length} minion(s) at (${params.x + 1}, ${params.y + 1}).`);
   },
 },
 
@@ -3980,10 +3402,13 @@ registerSpells([
     const legal: Array<{ x: number; y: number }> = [];
     for (let y = 0; y < g.height; y++) for (let x = 0; x < g.width; x++) {
       const destCell = cellOfBoard(g, x, y);
-      if (_regionAllowedForUnitAtCell(target, target.region, destCell)) legal.push({ x, y });
+      if (_regionAllowedForUnitAtCell(g, target, target.region, destCell, x, y)) legal.push({ x, y });
     }
     if (!legal.length) { pushLog(g, 'Chaos Twister cannot find a legal landing spot.'); return; }
-    const landing = _randomElement(legal)!;
+    const landing = await _randomElement(ctx, legal, 'Chaos Twister landing', legal.map(
+      point => `(${point.x + 1}, ${point.y + 1})`,
+    ));
+    if (!landing) return;
     _moveUnitTo(g, target, landing.x, landing.y, target.region);
     pushLog(g, `Chaos Twister flings ${target.name} to (${landing.x + 1}, ${landing.y + 1}).`);
     const base = target.atk ?? target.power ?? 0;
@@ -4031,6 +3456,7 @@ registerSpells([
     );
     if (picks == null || picks.length === 0) { pushLog(g, 'Recall cancelled.'); return; }
     const selected = picks.map((index) => allies[index]?.unit).filter(Boolean);
+    ctx.chooseUnits?.(selected);
     for (const unit of selected) {
       _moveUnitTo(g, unit, caster.x, caster.y, caster.region ?? 'surface');
       pushLog(g, `${unit.name} recalls to (${caster.x + 1}, ${caster.y + 1}).`);
@@ -4070,12 +3496,17 @@ registerSpells([
         if (located) unit = located;
       }
       if (!unit) { pushLog(g, 'Teleport fizzles — chosen unit missing.'); if (requestSync) requestSync(); return; }
-      if (!_regionAllowedForUnitAtCell(unit, 'surface', destCell)) {
+      if (!_regionAllowedForUnitAtCell(g, unit, 'surface', destCell, params.x, params.y)) {
         pushLog(g, `${unit.name} cannot stand on that site.`);
         if (requestSync) requestSync();
         return;
       }
-      _moveUnitTo(g, unit, params.x, params.y, 'surface');
+      ctx.chooseUnits?.([unit]);
+      if (!_moveUnitTo(g, unit, params.x, params.y, 'surface', { teleport: true })) {
+        pushLog(g, `${unit.name} fails to teleport.`);
+        if (requestSync) requestSync();
+        return;
+      }
       pushLog(g, `${unit.name} teleports to (${params.x + 1}, ${params.y + 1}) surface.`);
       if (requestSync) requestSync();
     };
@@ -4104,93 +3535,59 @@ registerSpells([
   },
 },
 
-{
-  code: 'WINDBLAST',
-  targeting: 'none',
-  async resolve(ctx) {
-    const g: any = ctx.state;
-    const pid: any = ctx.pid;
-    const dir = await _chooseCardinalDirection(g, pid, 'Windblast — choose a direction (N, S, E, W):');
-    if (!dir) { pushLog(g, 'Windblast cancelled.'); return; }
-    const map: Record<string, [number, number]> = { N: [0, -1], S: [0, 1], E: [1, 0], W: [-1, 0] };
-    const delta = map[dir];
-    if (!delta) { pushLog(g, 'Windblast: invalid direction.'); return; }
-    const moves: Array<{ unit: any; x: number; y: number; region: any }> = [];
-    for (let y = 0; y < g.height; y++) for (let x = 0; x < g.width; x++) {
-      const cell = cellOfBoard(g, x, y);
-      if (!cell.site) continue;
-      for (const unit of cell.units || []) {
-        if (unit.region !== 'surface') continue;
-        const nx = x + delta[0], ny = y + delta[1];
-        if (!insideBoard(g, nx, ny)) continue;
-        const dest = cellOfBoard(g, nx, ny);
-        if (_regionAllowedForUnitAtCell(unit, 'surface', dest)) moves.push({ unit, x: nx, y: ny, region: 'surface' });
-      }
-    }
-    if (!moves.length) { pushLog(g, 'Windblast has no effect.'); return; }
-    for (const move of moves) {
-      _moveUnitTo(g, move.unit, move.x, move.y, move.region);
-    }
-    pushLog(g, `Windblast pushes ${moves.length} unit(s) ${dir}.`);
-  },
-},
+// Windblast lives with the simultaneous movement and aura rules in App.tsx.
 
 {
   code: 'BACKSTAB',
   targeting: 'click-tile',
   async resolve(ctx, params) {
-    if (params.kind !== 'click') return;
+    if (params.kind !== 'click') return false;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
     const region = g.viewRegion;
-    const enemies = unitsAtTileInRegion(g, params.x, params.y, region).filter((u: any) => u.player !== pid && u.kind !== 'Avatar' && u.tapped);
-    if (!enemies.length) { pushLog(g, 'Backstab: choose a tile with a tapped enemy minion.'); return; }
-    let target = enemies[0];
-    if (enemies.length > 1) {
+    const targets = unitsAtTileInRegion(g, params.x, params.y, region).filter((unit: any) => unit.kind !== 'Avatar' && unit.tapped);
+    if (!targets.length) { pushLog(g, 'Backstab: choose a tile with a tapped minion.'); return false; }
+    let target = targets[0];
+    if (targets.length > 1) {
       const idx = await _selectOneIndexLocal(
         g,
         pid,
         'Backstab',
         'Choose the victim.',
-        enemies.map((u: any) => `${u.name} (P${u.player})`),
+        targets.map((u: any) => `${u.name} (P${u.player})`),
         { allowCancel: true, cancelLabel: 'Cancel' },
       );
-      if (idx == null) { pushLog(g, 'Backstab cancelled.'); return; }
-      target = enemies[idx];
+      if (idx == null) return false;
+      target = targets[idx];
     }
-    const allies: Array<any> = [];
-    for (let y = 0; y < g.height; y++) for (let x = 0; x < g.width; x++) {
-      const cell = cellOfBoard(g, x, y);
-      for (const unit of cell.units || []) {
-        if (unit.player === pid && unit.kind !== 'Avatar' && unit.region === region && _chebyshev(unit.x, unit.y, params.x, params.y) <= 1) allies.push(unit);
-      }
-    }
-    if (!allies.length) { pushLog(g, 'Backstab: no adjacent allied minion.'); return; }
-    let attacker = allies[0];
-    if (allies.length > 1) {
+    const attackers = _adjacentUnits(g, params.x, params.y, region)
+      .filter(unit => unit.kind !== 'Avatar' && unit.id !== target.id);
+    if (!attackers.length) { pushLog(g, 'Backstab: no other adjacent minion can strike.'); return false; }
+    let attacker = attackers[0];
+    if (attackers.length > 1) {
       const idx = await _selectOneIndexLocal(
         g,
         pid,
         'Backstab',
         'Choose the attacker.',
-        allies.map((u: any) => `${u.name} @ (${u.x + 1}, ${u.y + 1})`),
+        attackers.map((u: any) => `${u.name} @ (${u.x + 1}, ${u.y + 1})`),
         { allowCancel: true, cancelLabel: 'Cancel' },
       );
-      if (idx == null) { pushLog(g, 'Backstab cancelled.'); return; }
-      attacker = allies[idx];
+      if (idx == null) return false;
+      attacker = attackers[idx];
     }
     if (_chebyshev(attacker.x, attacker.y, params.x, params.y) > 0) {
       const destCell = cellOfBoard(g, params.x, params.y);
-      if (!_regionAllowedForUnitAtCell(attacker, attacker.region, destCell)) {
+      if (!_regionAllowedForUnitAtCell(g, attacker, attacker.region, destCell, params.x, params.y) ||
+        !getSpellHostHelpers()?.canTakeStep?.(g, attacker, params.x, params.y, region) ||
+        !_moveUnitTo(g, attacker, params.x, params.y, attacker.region)) {
         pushLog(g, `${attacker.name} cannot move onto that tile.`);
         return;
       }
-      _moveUnitTo(g, attacker, params.x, params.y, attacker.region);
     }
-    const base = attacker.atk ?? attacker.power ?? 0;
-    const amount = lethalAmountLocal(g, attacker, target, base);
-    damage(g, target, amount);
-    pushLog(g, `Backstab — ${attacker.name} strikes ${target.name} for ${amount >= 999 ? 'lethal damage' : amount}.`);
+    const power = getSpellHostHelpers()?.strikePower?.(g, attacker) ?? attacker.atk ?? attacker.power ?? 0;
+    damage(g, target, power, { sourceUnit: attacker, isRangedStrike: false, lethal: unitHasLethalLocal(g, attacker) });
+    return true;
   },
 },
 
@@ -4201,11 +3598,15 @@ registerSpells([
     if (params.kind !== 'click') return;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
-    const caster = findCaster(g, pid);
+    const caster = getSpellHostHelpers()?.casterPosition?.(g, pid) ?? findCaster(g, pid);
     if (!caster) { pushLog(g, 'Fire Harpoons fizzles — no caster found.'); return false; }
-    const region = g.viewRegion;
-    const cell = cellOfBoard(g, params.x, params.y);
-    const targets = cell?.units?.filter((u: any) => u.region === region && u.kind !== 'Avatar') || [];
+    if (!_adjacentCoords(g, caster.x, caster.y).some(([x, y]) => x === params.x && y === params.y)) {
+      pushLog(g, 'Fire Harpoons: choose an adjacent Water site.'); return false;
+    }
+    const site = siteAtSpellTarget(g, pid, params.x, params.y, false);
+    if (!site || !isSiteWaterLocal(g, site, params.x, params.y)) { pushLog(g, 'Fire Harpoons requires a Water site.'); return false; }
+    const targets = ['surface', 'underwater'].flatMap(region => unitsAtTileInRegion(g, params.x, params.y, region))
+      .filter((unit: any) => unit.kind !== 'Avatar');
     if (!targets.length) { pushLog(g, 'Fire Harpoons: target a minion.'); return false; }
     let target = targets[0];
     if (targets.length > 1) {
@@ -4220,14 +3621,11 @@ registerSpells([
       if (idx == null) { pushLog(g, 'Fire Harpoons cancelled.'); return false; }
       target = targets[idx];
     }
-    const d = _chebyshev(caster.x, caster.y, target.x, target.y);
-    if (d !== 1) { pushLog(g, 'Fire Harpoons: target must be adjacent to the caster.'); return false; }
-    const site = siteAtSpellTarget(g, pid, params.x, params.y, false);
-    if (!site || !site.isWater) { pushLog(g, 'Fire Harpoons requires the minion to be atop a water site.'); return false; }
     damage(g, target, 1);
-    _moveUnitTo(g, target, caster.x, caster.y, caster.region ?? target.region);
-    pushLog(g, `Fire Harpoons drags ${target.name} to the caster.`);
-    const drawn = _drawFromSpellbook(g, pid, 1);
+    if (_findUnitById(g, target.id) && _moveUnitTo(g, target, caster.x, caster.y, caster.region ?? target.region)) {
+      pushLog(g, `Fire Harpoons drags ${target.name} to the caster.`);
+    }
+    const drawn = await _drawCards(g, pid, 'Fire Harpoons!');
     if (drawn > 0) pushLog(g, 'Fire Harpoons — drew 1 card.');
     return true;
   },
@@ -4242,7 +3640,7 @@ registerSpells([
     const pid: any = ctx.pid;
     const cell = cellOfBoard(g, params.x, params.y);
     const site = siteAtSpellTarget(g, ctx.pid, params.x, params.y, false);
-    if (!site || !site.isWater) { pushLog(g, 'Drown requires a water site.'); return false; }
+    if (!site || !isSiteWaterLocal(g, site, params.x, params.y)) { pushLog(g, 'Drown requires a water site.'); return false; }
     const units = cell.units?.filter((u: any) => u.region === 'surface' && u.kind !== 'Avatar') || [];
     const artifacts = (cell.artifacts || []).filter((a: any) => !a.carriedBy && a.region === 'surface');
     if (!units.length && !artifacts.length) { pushLog(g, 'Drown finds nothing on the surface.'); return false; }
@@ -4286,125 +3684,11 @@ registerSpells([
   },
 },
 
-{
-  code: 'ICE_LANCE',
-  targeting: 'none',
-  async resolve(ctx) {
-    const g: any = ctx.state;
-    const pid: any = ctx.pid;
-    const caster = findCaster(g, pid);
-    if (!caster) { pushLog(g, 'Ice Lance fizzles — no caster found.'); return; }
-    const helpers = getSpellHostHelpers();
-    const selectOne = typeof helpers?.selectOne === 'function' ? helpers.selectOne : null;
-    const requestSync = typeof helpers?.requestGameSync === 'function' ? helpers.requestGameSync : null;
-    const map: Record<'N' | 'S' | 'E' | 'W', [number, number]> = {
-      N: [0, -1],
-      S: [0, 1],
-      E: [1, 0],
-      W: [-1, 0],
-    };
-    const damages = [3, 2, 1];
+// Ice Lance uses the host's shared region-aware projectile resolver.
 
-    const resolveInDirection = async (dir: 'N' | 'S' | 'E' | 'W') => {
-      const delta = map[dir];
-      for (let step = 1; step <= 3; step++) {
-        const tx = caster.x + delta[0] * step;
-        const ty = caster.y + delta[1] * step;
-        if (!insideBoard(g, tx, ty)) break;
-        const candidates = unitsAtTileInRegion(g, tx, ty, caster.region ?? 'surface');
-        if (!candidates.length) continue;
+// Immolation is declared and resolved by the board host.
 
-        const defaultTarget =
-          candidates.find((u: any) => u.player !== pid) ?? candidates[0];
-
-        let victim = defaultTarget;
-        if (candidates.length > 1 && selectOne) {
-          const choice = await selectOne({
-            title: 'Ice Lance',
-            message: `Choose a target at (${tx + 1}, ${ty + 1}).`,
-            options: candidates.map((u: any, i: number) => ({
-              label: `${u.name} (P${u.player})`,
-              value: i,
-            })),
-            allowCancel: true,
-            cancelLabel: 'Default target',
-          });
-          if (choice != null && choice >= 0 && choice < candidates.length) {
-            victim = candidates[choice];
-          }
-        }
-
-        if (!victim) continue;
-        const amount = lethalAmountLocal(g, caster, victim, damages[step - 1]);
-        damage(g, victim, amount, { sourceElement: 'Water' });
-        pushLog(g, `Ice Lance pierces ${victim.name} for ${amount >= 999 ? 'lethal damage' : amount}.`);
-      }
-      if (requestSync) requestSync();
-    };
-
-    const pendingDir = (g as any)._pendingIceLanceDir as 'N' | 'S' | 'E' | 'W' | undefined;
-    if (pendingDir) {
-      delete (g as any)._pendingIceLanceDir;
-      await resolveInDirection(pendingDir);
-      return;
-    }
-
-    const dir = await _chooseCardinalDirection(g, pid, 'Ice Lance — choose a direction (N, S, E, W):');
-    if (!dir) { pushLog(g, 'Ice Lance cancelled.'); if (requestSync) requestSync(); return; }
-    await resolveInDirection(dir);
-  },
-},
-
-{
-  code: 'IMMOLATION',
-  targeting: 'click-unit',
-  resolve(ctx, params) {
-    if (params.kind !== 'click') return;
-    const g: any = ctx.state;
-    const pid: any = ctx.pid;
-    const caster = findCaster(g, pid);
-    if (!caster) { pushLog(g, 'Immolation fizzles — no caster found.'); return; }
-    const target = unitsAtTileInRegion(g, params.x, params.y, g.viewRegion).find((u: any) => u.kind !== 'Avatar');
-    if (!target) { pushLog(g, 'Immolation: target a minion.'); return; }
-    if (_chebyshev(caster.x, caster.y, params.x, params.y) > 1) { pushLog(g, 'Immolation: target must be nearby.'); return; }
-    damage(g, target, lethalAmountLocal(g, caster, target, 7), { sourceElement: 'Fire' });
-    pushLog(g, `Immolation engulfs ${target.name}.`);
-  },
-},
-
-{
-  code: 'HEAT_RAY',
-  targeting: 'none',
-  resolve(ctx) {
-    const g: any = ctx.state;
-    const pid: any = ctx.pid;
-    const caster = findCaster(g, pid);
-    if (!caster) { pushLog(g, 'Heat Ray fizzles — no caster found.'); return; }
-    const pendingDir = (g as any)._pendingHeatRayDir as 'N' | 'S' | 'E' | 'W' | undefined;
-    if (pendingDir) delete (g as any)._pendingHeatRayDir;
-    if (!pendingDir) { pushLog(g, 'Heat Ray cancelled — no direction selected.'); return; }
-    const dir = pendingDir;
-    const map: Record<string, [number, number]> = { N: [0, -1], S: [0, 1], E: [1, 0], W: [-1, 0] };
-    const delta = map[dir];
-    if (!delta) { pushLog(g, 'Heat Ray: invalid direction.'); return; }
-    let tx = caster.x + delta[0];
-    let ty = caster.y + delta[1];
-    let hits = 0;
-    while (insideBoard(g, tx, ty)) {
-      const candidates = unitsAtTileInRegion(g, tx, ty, caster.region ?? 'surface');
-      if (candidates.length) {
-        const victim = candidates.find((u: any) => u.player !== pid) || candidates[0];
-        const amount = lethalAmountLocal(g, caster, victim, 2);
-        damage(g, victim, amount, { sourceElement: 'Fire' });
-        pushLog(g, `Heat Ray scorches ${victim.name} for ${amount >= 999 ? 'lethal damage' : amount}.`);
-        hits++;
-      }
-      tx += delta[0];
-      ty += delta[1];
-    }
-    if (!hits) pushLog(g, 'Heat Ray burns a smoking line with no victims.');
-  },
-},
+// HEAT_RAY is registered by the board host: one live projectile resolver for casts and copies.
 
 {
   code: 'DISINTEGRATE',
@@ -4441,57 +3725,26 @@ registerSpells([
     const caster = findCaster(g, pid);
     if (!caster) { pushLog(g, 'Poison Nova fizzles — no caster found.'); return; }
     let affected = 0;
-    for (let y = caster.y - 1; y <= caster.y + 1; y++) for (let x = caster.x - 1; x <= caster.x + 1; x++) {
-      if (!insideBoard(g, x, y)) continue;
-      const units = unitsAtTileInRegion(g, x, y, caster.region ?? 'surface');
-      for (const unit of units) {
-        if (unit.kind !== 'Avatar' && !(unit.id === caster.id && unit.player === pid)) {
-          const amount = lethalAmountLocal(g, caster, unit, 1);
-          damage(g, unit, amount, { sourceElement: 'Poison' });
-          affected++;
+    const applyDamage = () => {
+      for (let y = caster.y - 1; y <= caster.y + 1; y++) for (let x = caster.x - 1; x <= caster.x + 1; x++) {
+        if (!insideBoard(g, x, y)) continue;
+        const units = [...unitsAtTileInRegion(g, x, y, caster.region ?? 'surface')];
+        for (const unit of units) {
+          if (unit.kind !== 'Avatar' && !(unit.id === caster.id && unit.player === pid)) {
+            damage(g, unit, 1, { sourceElement: 'Poison', lethal: true });
+            affected++;
+          }
         }
       }
-    }
+    };
+    const batch = getSpellHostHelpers()?.withSimultaneousDamage;
+    if (batch) batch(g, applyDamage);
+    else applyDamage();
     pushLog(g, `Poison Nova envenoms ${affected} nearby minion(s).`);
   },
 },
 
-{
-  code: 'INCINERATE',
-  targeting: 'click-tile',
-  resolve(ctx, params) {
-    if (params.kind !== 'click') return;
-    const g: any = ctx.state;
-    const pid: any = ctx.pid;
-    const caster = findCaster(g, pid);
-    if (!caster) { pushLog(g, 'Incinerate fizzles — no caster found.'); return; }
-    const distCaster = _chebyshev(caster.x, caster.y, params.x, params.y);
-    let inRange = distCaster <= 1;
-    if (!inRange) {
-      outer: for (let y = 0; y < g.height; y++) for (let x = 0; x < g.width; x++) {
-        const cell = cellOfBoard(g, x, y);
-        for (const u of cell.units || []) {
-          if (u.player === pid && _unitHasSubtype(u, 'Dragon') && _chebyshev(u.x, u.y, params.x, params.y) <= 1) {
-            inRange = true;
-            break outer;
-          }
-        }
-      }
-    }
-    if (!inRange) { pushLog(g, 'Incinerate: target must be near the caster or an allied Dragon.'); return; }
-    const region = g.viewRegion;
-    const cell = cellOfBoard(g, params.x, params.y);
-    const dragonsHere = (cell.units || []).filter((u: any) => u.player === pid && _unitHasSubtype(u, 'Dragon'));
-    const units = unitsAtTileInRegion(g, params.x, params.y, region);
-    if (!units.length) { pushLog(g, 'Incinerate: no units at that location.'); return; }
-    for (const unit of units) {
-      if (dragonsHere.some((d: any) => d.id === unit.id)) continue;
-      const amount = lethalAmountLocal(g, caster, unit, 4);
-      damage(g, unit, amount, { sourceElement: 'Fire' });
-    }
-    pushLog(g, `Incinerate sears units at (${params.x + 1}, ${params.y + 1}).`);
-  },
-},
+// Incinerate is resolved by the board host against the chosen region.
 
 {
   code: 'LEAP_ATTACK',
@@ -4538,7 +3791,8 @@ registerSpells([
     const ny = ally.y + delta[1];
     if (!insideBoard(g, nx, ny)) { pushLog(g, 'Leap Attack: leap would leave the board.'); return; }
     const dest = cellOfBoard(g, nx, ny);
-    if (!_regionAllowedForUnitAtCell(ally, ally.region, dest)) { pushLog(g, `${ally.name} cannot land there.`); return; }
+    if (!_regionAllowedForUnitAtCell(g, ally, ally.region, dest, nx, ny)) { pushLog(g, `${ally.name} cannot land there.`); return; }
+    ctx.chooseUnits?.([ally]);
     _moveUnitTo(g, ally, nx, ny, ally.region);
     const enemies = unitsAtTileInRegion(g, nx, ny, ally.region).filter((u: any) => u.player !== pid && u.kind !== 'Avatar');
     if (!enemies.length) { pushLog(g, `${ally.name} lands with no foes to strike.`); return; }
@@ -4558,18 +3812,9 @@ registerSpells([
     if (params.kind !== 'click') return;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
-    const cell = cellOfBoard(g, params.x, params.y);
     const site = siteAtSpellTarget(g, pid, params.x, params.y, false);
-    if (!site || !site.isWater) { pushLog(g, 'Riptide requires a water site.'); return; }
-    const adj: Array<{ x: number; y: number }> = [[1,0],[-1,0],[0,1],[0,-1]]
-      .map(([dx, dy]) => ({ x: params.x + dx, y: params.y + dy }))
-      .filter(p => insideBoard(g, p.x, p.y));
-    const candidates: Array<any> = [];
-    for (const pos of adj) {
-      const list = unitsAtTileInRegion(g, pos.x, pos.y, 'surface').filter((u: any) => u.kind !== 'Avatar');
-      candidates.push(...list);
-    }
-    if (!candidates.length) { pushLog(g, 'Riptide finds no aboveground units adjacent to the site.'); return; }
+    if (!site || !isSiteWaterLocal(g, site, params.x, params.y)) { pushLog(g, 'Riptide requires a water site.'); return; }
+    const candidates = _adjacentUnits(g, params.x, params.y, 'surface');
     let target = candidates[0];
     if (candidates.length > 1) {
       const idx = await _selectOneIndexLocal(
@@ -4578,14 +3823,17 @@ registerSpells([
         'Riptide',
         'Choose a unit to drag into the whirlpool.',
         candidates.map((u: any) => `${u.name} (P${u.player}) @ (${u.x + 1}, ${u.y + 1})`),
-        { allowCancel: true, cancelLabel: 'Cancel' },
       );
-      if (idx == null) { pushLog(g, 'Riptide cancelled.'); return; }
+      if (idx == null || !candidates[idx]) return false;
       target = candidates[idx];
     }
-    _moveUnitTo(g, target, params.x, params.y, 'surface');
-    pushLog(g, `Riptide pulls ${target.name} into (${params.x + 1}, ${params.y + 1}).`);
-    const drawn = _drawFromSpellbook(g, pid, 1);
+    if (target && (target.x !== params.x || target.y !== params.y)) {
+      ctx.chooseUnits?.([target]);
+      if (_moveUnitTo(g, target, params.x, params.y, 'surface')) {
+        pushLog(g, `Riptide pulls ${target.name} into (${params.x + 1}, ${params.y + 1}).`);
+      }
+    }
+    const drawn = await _drawCards(g, pid, 'Riptide');
     if (drawn > 0) pushLog(g, 'Riptide — drew 1 card.');
   },
 },
@@ -4621,6 +3869,8 @@ registerSpells([
     }
     const clone = _cloneDeep(source);
     clone.id = _rngId();
+    clone._tokenCard = true;
+    if (clone._srcCard) clone._srcCard = { ...clone._srcCard, id: clone.id, _tokenCard: true };
     clone.carriedBy = caster.id;
     clone.x = caster.x;
     clone.y = caster.y;
@@ -4686,19 +3936,7 @@ registerSpells([
     const pid: any = ctx.pid;
     const caster = findCaster(g, pid);
     if (!caster) { pushLog(g, 'Frost Nova fizzles — no caster found.'); return; }
-    let frozen = 0;
-    for (let y = caster.y - 1; y <= caster.y + 1; y++) for (let x = caster.x - 1; x <= caster.x + 1; x++) {
-      if (!insideBoard(g, x, y)) continue;
-      const units = unitsAtTileInRegion(g, x, y, caster.region ?? 'surface');
-      for (const unit of units) {
-        if (unit.player === pid || unit.kind === 'Avatar') continue;
-        unit.tapped = true;
-        (unit as any).skipUntapOnce = true;
-        (g as any)._disableAreas ??= [];
-        (g as any)._disableAreas.push({ x: unit.x, y: unit.y, expiresOnPid: pid });
-        frozen++;
-      }
-    }
+    const frozen = getSpellHostHelpers()?.freezeNearby?.(g,caster,true,'Frost Nova') ?? 0;
     pushLog(g, `Frost Nova freezes ${frozen} enemy minion(s) until your next turn.`);
   },
 },
@@ -4710,20 +3948,27 @@ registerSpells([
     if (params.kind !== 'click') return;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
-    const caster = findCaster(g, pid);
-    if (!caster) { pushLog(g, 'Major Explosion fizzles — no caster found.'); return; }
-    if (_chebyshev(caster.x, caster.y, params.x, params.y) > 2) { pushLog(g, 'Major Explosion: target out of range (2).'); return; }
-    let affected = 0;
-    for (let y = params.y - 1; y <= params.y + 1; y++) for (let x = params.x - 1; x <= params.x + 1; x++) {
-      if (!insideBoard(g, x, y)) continue;
-      const units = unitsAtTileInRegion(g, x, y, g.viewRegion);
-      for (const unit of units) {
-        const amount = lethalAmountLocal(g, caster, unit, 3);
-        damage(g, unit, amount, { sourceElement: 'Fire' });
-        affected++;
-      }
+    const host = getSpellHostHelpers();
+    const caster = host?.casterPosition ? host.casterPosition(g, pid) : findCaster(g, pid);
+    if (!caster) { pushLog(g, 'Major Explosion cannot resolve — no caster found.'); return false; }
+    const region = caster.region ?? 'surface';
+    const legal = host?.majorExplosionTargetAllowed?.(g, pid, params.x, params.y) ??
+      (insideBoard(g, params.x, params.y) && g.viewRegion === region &&
+        Math.abs(caster.x - params.x) + Math.abs(caster.y - params.y) <= 2);
+    if (!legal) {
+      pushLog(g, 'Major Explosion: target a location up to two steps away in the caster’s region.');
+      return false;
     }
-    pushLog(g, `Major Explosion devastates ${affected} unit(s) around (${params.x + 1}, ${params.y + 1}).`);
+    const victims = collectDamageGrid(MAJOR_EXPLOSION_DAMAGE_GRID, (dx, dy) => {
+      const x = params.x + dx, y = params.y + dy;
+      return insideBoard(g, x, y) ? unitsAtTileInRegion(g, x, y, region) : [];
+    });
+    const applyDamage = () => {
+      for (const hit of victims.values()) damage(g, hit.unit, hit.damage, { sourceElement: 'Fire', sourceMagic: true });
+    };
+    if (host?.withSimultaneousDamage) host.withSimultaneousDamage(g, applyDamage);
+    else applyDamage();
+    pushLog(g, `Major Explosion devastates ${victims.size} unit(s) around (${params.x + 1}, ${params.y + 1}).`);
   },
 },
 
@@ -4763,53 +4008,10 @@ registerSpells([
 },
 
 {
-  code: 'PACT_WITH_THE_DEVIL',
-  targeting: 'none',
-  async resolve(ctx) {
-    const g: any = ctx.state;
-    const pid: any = ctx.pid;
-    const caster = findCaster(g, pid);
-    if (!caster) { pushLog(g, 'Pact with the Devil fizzles — no caster found.'); return; }
-    const choice = await _selectOneIndexLocal(
-      g,
-      pid,
-      'Pact with the Devil',
-      'Choose how to pay the pact.',
-      ['Sacrifice the caster', 'Lose half your life (rounded up)'],
-      { allowCancel: true, cancelLabel: 'Cancel' },
-    );
-    if (choice == null) { pushLog(g, 'Pact with the Devil cancelled.'); return; }
-    if (choice === 0) {
-      const prev = (caster as any)._banishOnDeath;
-      (caster as any)._banishOnDeath = true;
-      const lethal = unitThresholdHPPlus(g, caster) + 999;
-      damage(g, caster, lethal);
-      if ((caster as any).life > 0) {
-        if (prev === undefined) delete (caster as any)._banishOnDeath;
-        else (caster as any)._banishOnDeath = prev;
-      }
-      pushLog(g, `${caster.name} is sacrificed to dark powers.`);
-    } else if (choice === 1) {
-      const av = g.avatars?.[pid];
-      if (!av) { pushLog(g, 'Pact with the Devil: avatar not found.'); return; }
-      const loss = Math.ceil(Math.max(0, av.life ?? 0) / 2);
-      if (loss === 0) { pushLog(g, 'Pact with the Devil: no life to pay.'); return; }
-      av.life = Math.max(0, (av.life ?? 0) - loss);
-      pushLog(g, `Pact with the Devil exacts ${loss} life from you.`);
-    } else {
-      pushLog(g, 'Pact with the Devil cancelled.');
-      return;
-    }
-    const drawn = _drawFromSpellbook(g, pid, 3);
-    if (drawn > 0) pushLog(g, 'Pact with the Devil — drew 3 cards.');
-  },
-},
-
-{
   code: 'DREAM_QUEST',
   targeting: 'click-unit',
-  resolve(ctx, params) {
-    if (params.kind !== 'click') return;
+  async resolve(ctx, params) {
+    if (params.kind !== 'click') return false;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
     const region = g.viewRegion;
@@ -4831,7 +4033,7 @@ registerSpells([
       ...artifactCandidates,
       ...siteCandidate,
     ];
-    const target = candidates.find((u: any) =>
+    const eligible = [...new Map(candidates.filter((u: any) =>
       u.kind === 'Avatar'
         ? true
         : u.kind === 'Artifact'
@@ -4839,33 +4041,28 @@ registerSpells([
           : u.type === 'Site'
             ? /River of Flame/i.test(String(u.name ?? ''))
             : _isSpellcasterUnitLocal(g, u)
-    );
-    if (!target) { pushLog(g, 'Dream-Quest: choose an allied Spellcaster, Omphalos/River of Flame, or your avatar.'); return; }
-    if (typeof (target as any).tapped === 'boolean') {
-      (target as any).tapped = true;
+    ).map((u: any) => [u.id, u] as const)).values()];
+    if (!eligible.length) {
+      pushLog(g, 'Dream-Quest: choose an allied Spellcaster, Omphalos, or River of Flame.');
+      return false;
     }
+    const index = eligible.length === 1 ? 0 : await _selectOneIndexLocal(
+      g, pid, 'Dream-Quest', 'Choose the allied Spellcaster to put to sleep.',
+      eligible.map((u: any) => u.name), { allowCancel: true, cancelLabel: 'Cancel' },
+    );
+    if (index == null || !eligible[index]) return false;
+    const target = eligible[index];
+    // The FAQ expressly allows the spell on your Avatar but Avatars cannot
+    // be disabled, so this resolves without a sleep marker or a future search.
+    if (target.kind === 'Avatar') {
+      pushLog(g, 'Dream-Quest has no effect on an Avatar.');
+      return true;
+    }
+    ctx.chooseUnits?.([target]);
     (target as any)._dreamQuest = { pid, readyTurn: (g.turnNumber ?? 0) + 1 };
     (target as any)._dreamQuestAsleep = true;
     pushLog(g, `${target.name} begins a dream-quest.`);
-  },
-},
-
-{
-  code: 'ARC_LIGHTNING',
-  targeting: 'click-unit',
-  resolve(ctx, params) {
-    if (params.kind !== 'click') return;
-    const g: any = ctx.state;
-    const pid: any = ctx.pid;
-    const caster = findCaster(g, pid);
-    if (!caster) { pushLog(g, 'Arc Lightning fizzles — no caster found.'); return; }
-    const region = g.viewRegion;
-    const target = unitsAtTileInRegion(g, params.x, params.y, region)[0];
-    if (!target) { pushLog(g, 'Arc Lightning: no unit at that location.'); return; }
-    if (_chebyshev(caster.x, caster.y, target.x, target.y) > 1) { pushLog(g, 'Arc Lightning: target must be nearby.'); return; }
-    const amount = lethalAmountLocal(g, caster, target, 4);
-    damage(g, target, amount, { sourceElement: 'Lightning' });
-    pushLog(g, `Arc Lightning blasts ${target.name} for ${amount >= 999 ? 'lethal damage' : amount}.`);
+    return true;
   },
 },
 
@@ -4873,13 +4070,12 @@ registerSpells([
   code: 'DUEL',
   targeting: 'click-tile',
   async resolve(ctx, params) {
-    if (params.kind !== 'click') return;
+    if (params.kind !== 'click') return false;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
     const region = g.viewRegion;
-    const cell = cellOfBoard(g, params.x, params.y);
-    const allies = cell?.units?.filter((u: any) => u.player === pid && u.region === region && u.kind !== 'Avatar') || [];
-    if (!allies.length) { pushLog(g, 'Duel: choose a tile with an allied minion.'); return; }
+    const allies = unitsAtTileInRegion(g, params.x, params.y, region).filter((unit: any) => unit.player === pid);
+    if (!allies.length) { pushLog(g, 'Duel: choose a tile with an ally.'); return false; }
     let ally = allies[0];
     if (allies.length > 1) {
       const idx = await _selectOneIndexLocal(
@@ -4890,15 +4086,11 @@ registerSpells([
         allies.map((u: any) => u.name),
         { allowCancel: true, cancelLabel: 'Cancel' },
       );
-      if (idx == null) { pushLog(g, 'Duel cancelled.'); return; }
+      if (idx == null) return false;
       ally = allies[idx];
     }
-    const foes: any[] = [];
-    for (let y = ally.y - 1; y <= ally.y + 1; y++) for (let x = ally.x - 1; x <= ally.x + 1; x++) {
-      if (!insideBoard(g, x, y) || (x === ally.x && y === ally.y)) continue;
-      foes.push(...unitsAtTileInRegion(g, x, y, ally.region).filter((u: any) => u.player !== pid && u.kind !== 'Avatar'));
-    }
-    if (!foes.length) { pushLog(g, 'Duel: no adjacent enemies.'); return; }
+    const foes = _adjacentUnits(g, params.x, params.y, region).filter(unit => unit.player !== pid);
+    if (!foes.length) { pushLog(g, 'Duel: no adjacent enemies.'); return false; }
     let enemy = foes[0];
     if (foes.length > 1) {
       const idx = await _selectOneIndexLocal(
@@ -4909,14 +4101,12 @@ registerSpells([
         foes.map((u: any) => u.name),
         { allowCancel: true, cancelLabel: 'Cancel' },
       );
-      if (idx == null) { pushLog(g, 'Duel cancelled.'); return; }
+      if (idx == null) return false;
       enemy = foes[idx];
     }
-    const allyDamage = lethalAmountLocal(g, ally, enemy, ally.atk ?? ally.power ?? 0);
-    const enemyDamage = lethalAmountLocal(g, enemy, ally, enemy.atk ?? enemy.power ?? 0);
-    damage(g, enemy, allyDamage);
-    damage(g, ally, enemyDamage);
-    pushLog(g, `Duel — ${ally.name} and ${enemy.name} trade blows (${allyDamage}/${enemyDamage}).`);
+    pushLog(g, `Duel — ${ally.name} and ${enemy.name} fight.`);
+    getSpellHostHelpers()?.fightUnits?.(g, ally, enemy);
+    return true;
   },
 },
 
@@ -4936,22 +4126,15 @@ registerSpells([
   code: 'VANISHMENT',
   targeting: 'none',
   resolve(ctx) {
-    const g: any = ctx.state;
-    const pid: any = ctx.pid;
-    let count = 0;
-    for (let y = 0; y < g.height; y++) for (let x = 0; x < g.width; x++) {
-      const cell = cellOfBoard(g, x, y);
-      for (const unit of cell.units || []) {
-        if (unit.player === pid && unit.kind !== 'Avatar') {
-          if (_canGainStealth(unit)) {
-            _grantStealth(g, unit);
-            count++;
-          }
-        }
-      }
+    const g:any=ctx.state,pid=ctx.pid,seen=new Set<string>();
+    let cloaked=0;
+    for(const cell of g.board.flat())for(const u of cell.units??[]){
+      if(u.kind==='Avatar'||u.player!==pid||seen.has(u.id))continue;
+      seen.add(u.id);
+      if(_canGainStealth(u)&&_grantStealth(g,u))cloaked++;
     }
-    const drawn = _drawFromSpellbook(g, pid, 1);
-    pushLog(g, `Vanishment cloaks ${count} allied minion(s) and draws ${drawn} card(s).`);
+    const drawn=_drawFromSpellbook(g,pid,1);
+    pushLog(g,`Vanishment cloaks ${cloaked} allied minion(s) and draws ${drawn} card(s).`);
   },
 },
 
@@ -4964,6 +4147,7 @@ registerSpells([
     const cemetery = g.cemetery?.[pid] || [];
     const units = cemetery.filter((c: any) => c.kind === 'Unit');
     if (!units.length) { pushLog(g, 'Rescue: no minions in your cemetery.'); return; }
+    if(!await (getSpellHostHelpers()?.openCemeteryForSearch?.(g,pid,pid,'Rescue',ctx.declaredCemeteryAccess)??true))return;
     let pick = units[0];
     if (units.length > 1) {
       const idx = await _selectOneIndexLocal(
@@ -4978,7 +4162,8 @@ registerSpells([
       pick = units[idx];
     }
     const index = cemetery.findIndex((c: any) => c.id === pick.id);
-    if (index >= 0) cemetery.splice(index, 1);
+    if (index < 0) return;
+    cemetery.splice(index, 1);
     const hand = g.handSpells?.[pid] ?? (g.handSpells[pid] = []);
     hand.push(pick);
     pushLog(g, `Rescue returns ${pick.name} to your hand.`);
@@ -4988,18 +4173,19 @@ registerSpells([
 {
   code: 'MESMERISM',
   targeting: 'click-unit',
-  resolve(ctx, params) {
+  async resolve(ctx, params) {
     if (params.kind !== 'click') return;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
     const caster = findCaster(g, pid);
     if (!caster) { pushLog(g, 'Mesmerism fizzles — no caster found.'); return; }
     const region = g.viewRegion;
-    const unit = unitsAtTileInRegion(g, params.x, params.y, region).find((u: any) => u.kind !== 'Avatar');
-    if (!unit) { pushLog(g, 'Mesmerism: target a minion.'); return; }
+    const unit = await chooseMagicUnit(ctx,'Mesmerism',unitsAtTileInRegion(g,params.x,params.y,region).filter((u:any)=>u.kind!=='Avatar'));
+    if (!unit) return false;
     if (_chebyshev(caster.x, caster.y, unit.x, unit.y) > 1) { pushLog(g, 'Mesmerism: target must be nearby.'); return; }
-    unit.player = pid;
-    unit.tapped = true;
+    ctx.chooseUnits?.([unit]);
+    if(!getSpellHostHelpers()?.updateUnitControlGrant?.(g,unit,pid,'permanent'))unit.player = pid;
+    _tapUnit(g, unit);
     if (_canGainStealth(unit)) {
       _grantStealth(g, unit);
     } else {
@@ -5012,17 +4198,18 @@ registerSpells([
 {
   code: 'SHRINK',
   targeting: 'click-unit',
-  resolve(ctx, params) {
+  async resolve(ctx, params) {
     if (params.kind !== 'click') return;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
     const caster = findCaster(g, pid);
     if (!caster) { pushLog(g, 'Shrink fizzles — no caster found.'); return; }
     const region = g.viewRegion;
-    const target = unitsAtTileInRegion(g, params.x, params.y, region).find((u: any) => u.kind !== 'Avatar');
-    if (!target) { pushLog(g, 'Shrink: target a minion.'); return; }
+    const target = await chooseMagicUnit(ctx,'Shrink',unitsAtTileInRegion(g,params.x,params.y,region));
+    if (!target) return false;
     if (_chebyshev(caster.x, caster.y, target.x, target.y) > 1) { pushLog(g, 'Shrink: target must be nearby.'); return; }
 
+    ctx.chooseUnits?.([target]);
     applyShrinkEffect(target, pid, g.turnNumber ?? 0);
 
     pushLog(g, `${target.name} is shrunk down until your next turn.`);
@@ -5051,7 +4238,7 @@ registerSpells([
     const dest = cellOfBoard(g, destX, destY);
     let moved = 0;
     for (const enemy of enemies) {
-      if (_regionAllowedForUnitAtCell(enemy, enemy.region, dest)) {
+      if (_regionAllowedForUnitAtCell(g, enemy, enemy.region, dest, destX, destY)) {
         _moveUnitTo(g, enemy, destX, destY, enemy.region);
         moved++;
       }
@@ -5181,26 +4368,36 @@ registerSpells([
 
 {
   code: 'MAD_DASH',
-  targeting: 'click-unit',
-  resolve(ctx, params) {
-    if (params.kind !== 'click') return;
+  targeting: 'none',
+  async resolve(ctx) {
     const g: any = ctx.state;
     const pid: any = ctx.pid;
-    _drawFromSpellbook(g, pid, 1);
-    const region = g.viewRegion;
-    const unit = unitsAtTileInRegion(g, params.x, params.y, region).find((u: any) => u.player === pid && u.kind !== 'Avatar');
-    if (!unit) { pushLog(g, 'Mad Dash: target an allied minion.'); return; }
-    unit.movementPlus = (unit.movementPlus ?? 0) + 1;
-    (unit as any)._madDashBonus = ((unit as any)._madDashBonus ?? 0) + 1;
-    (unit as any)._madDashTurn = g.turn;
-    pushLog(g, `${unit.name} gets a burst of speed and cannot be intercepted this turn.`);
+    await _drawCards(g, pid, 'Mad Dash');
+    const allies = [...new Set<any>(g.board.flatMap((row: any[]) => row.flatMap(cell => cell.units)))]
+      .filter(unit => unit.player === pid);
+    if (!allies.length) return;
+    const idx = allies.length === 1 ? 0 : await _selectOneIndexLocal(
+      g, pid, 'Mad Dash', 'Choose an ally to gain Movement +1 this turn.',
+      allies.map(unit => `${unit.name} @ (${unit.x + 1}, ${unit.y + 1})`),
+    );
+    if (idx == null || !allies[idx]) return;
+    const unit = allies[idx];
+    ctx.chooseUnits?.([unit]);
+    const current = unit._madDashMovement;
+    unit._madDashMovement = {
+      turn: g.turnNumber,
+      bonus: (current?.turn === g.turnNumber ? current.bonus : 0) + 1,
+    };
+    const helpers = getSpellHostHelpers();
+    helpers?.refreshUnitArtifactPassives?.(g, unit);
+    pushLog(g, `${unit.name} gains Movement +1 this turn.`);
   },
 },
 
 {
   code: 'STAR_SEEDS_OF_UHR',
   targeting: 'none',
-  resolve(ctx) {
+  async resolve(ctx) {
     const g: any = ctx.state;
     const empties: Array<{ x: number; y: number }> = [];
     for (let y = 0; y < g.height; y++) for (let x = 0; x < g.width; x++) {
@@ -5209,7 +4406,10 @@ registerSpells([
     }
     if (!empties.length) { pushLog(g, 'Star-seeds of Uhr — no voids to fill.'); return; }
     let filled = 0;
-    for (const pos of empties.slice(0, 13)) {
+    let selected:number[]=[];
+    if(_isCpuPlayerLocal(g,ctx.pid))selected=empties.slice(0,13).map((_,i)=>i);
+    else do{selected=[...new Set(await _selectManyIndicesLocal(g,ctx.pid,'Star-seeds of Uhr','Choose zero to thirteen voids to fill.',empties.map(p=>'Tile '+(p.y*g.width+p.x+1)),{allowEmpty:true})??[])];}while(selected.length>13);
+    for (const i of selected) { const pos=empties[i];if(!pos||cellOfBoard(g,pos.x,pos.y).site)continue;
       const cell = cellOfBoard(g, pos.x, pos.y);
       cell.site = {
         id: _rngId(),
@@ -5229,51 +4429,15 @@ registerSpells([
 },
 
 {
-  code: 'UNRAVEL',
-  targeting: 'click-tile',
-  resolve(ctx, params) {
-    if (params.kind !== 'click') return;
-    const g: any = ctx.state;
-    const pid: any = ctx.pid;
-    const caster = findCaster(g, pid);
-    if (!caster) { pushLog(g, 'Unravel fizzles — no caster found.'); return; }
-    if (_chebyshev(caster.x, caster.y, params.x, params.y) > 2) { pushLog(g, 'Unravel: target out of range (2).'); return; }
-    const region = g.viewRegion;
-    const cell = cellOfBoard(g, params.x, params.y);
-    let minions = 0;
-    for (const unit of unitsAtTileInRegion(g, params.x, params.y, region)) {
-      if (_isDemonOrUndead(unit)) {
-        const prev = (unit as any)._banishOnDeath;
-        (unit as any)._banishOnDeath = true;
-        damage(g, unit, unitThresholdHPPlus(g, unit) + 999);
-        const still = cell.units?.some((u: any) => u.id === unit.id);
-        if (still) {
-          if (prev === undefined) delete (unit as any)._banishOnDeath;
-          else (unit as any)._banishOnDeath = prev;
-        } else minions++;
-      }
-    }
-    let artifacts = 0;
-    cell.artifacts = (cell.artifacts || []).filter((art: any) => {
-      const isUndeadArt = _unitHasSubtype(art, 'Undead') || /undead/i.test(String(art.name ?? ''));
-      if (isUndeadArt) { artifacts++; return false; }
-      return true;
-    });
-    pushLog(g, `Unravel obliterates ${minions} minion(s) and ${artifacts} artifact(s).`);
-  },
-},
-
-{
   code: 'SHATTER_STRIKE',
   targeting: 'click-tile',
   async resolve(ctx, params) {
-    if (params.kind !== 'click') return;
+    if (params.kind !== 'click') return false;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
     const region = g.viewRegion;
-    const cell = cellOfBoard(g, params.x, params.y);
-    const enemies = cell.units?.filter((u: any) => u.player !== pid && u.region === region && u.kind !== 'Avatar') || [];
-    if (!enemies.length) { pushLog(g, 'Shatter Strike: no enemies here.'); return; }
+    const enemies = unitsAtTileInRegion(g, params.x, params.y, region).filter((unit: any) => unit.player !== pid);
+    if (!enemies.length) { pushLog(g, 'Shatter Strike: no enemies here.'); return false; }
     let enemy = enemies[0];
     if (enemies.length > 1) {
       const idx = await _selectOneIndexLocal(
@@ -5284,15 +4448,11 @@ registerSpells([
         enemies.map((u: any) => u.name),
         { allowCancel: true, cancelLabel: 'Cancel' },
       );
-      if (idx == null) { pushLog(g, 'Shatter Strike cancelled.'); return; }
+      if (idx == null) return false;
       enemy = enemies[idx];
     }
-    const adjAllies: any[] = [];
-    for (let y = enemy.y - 1; y <= enemy.y + 1; y++) for (let x = enemy.x - 1; x <= enemy.x + 1; x++) {
-      if (!insideBoard(g, x, y)) continue;
-      adjAllies.push(...unitsAtTileInRegion(g, x, y, enemy.region).filter((u: any) => u.player === pid && u.kind !== 'Avatar'));
-    }
-    if (!adjAllies.length) { pushLog(g, 'Shatter Strike: no adjacent allies.'); return; }
+    const adjAllies = _adjacentUnits(g, params.x, params.y, region).filter(unit => unit.player === pid);
+    if (!adjAllies.length) { pushLog(g, 'Shatter Strike: no adjacent allies.'); return false; }
     let attacker = adjAllies[0];
     if (adjAllies.length > 1) {
       const idx = await _selectOneIndexLocal(
@@ -5303,68 +4463,43 @@ registerSpells([
         adjAllies.map((u: any) => u.name),
         { allowCancel: true, cancelLabel: 'Cancel' },
       );
-      if (idx == null) { pushLog(g, 'Shatter Strike cancelled.'); return; }
+      if (idx == null) return false;
       attacker = adjAllies[idx];
     }
-    if ((enemy.carrying ?? []).length > 0) {
-      const artId = enemy.carrying!.shift();
-      if (artId) {
-        const art = (g.artifacts || []).find((a: any) => a.id === artId);
-        if (art) {
-          art.carriedBy = null;
-          art.x = enemy.x;
-          art.y = enemy.y;
-          art.region = enemy.region;
-          (cell.artifacts ??= []).push(art);
-          pushLog(g, `${attacker.name} shatters ${art.name}.`);
-        }
-      }
-    } else {
-      pushLog(g, `${enemy.name} carried no artifact to shatter.`);
+    const helpers = getSpellHostHelpers();
+    const artifacts = helpers?.getCarriedArtifacts?.(g, enemy) ?? [];
+    if (artifacts.length > 0) {
+      const index = artifacts.length === 1 ? 0 : await _selectOneIndexLocal(g, pid, 'Shatter Strike', 'Choose an artifact to destroy.', artifacts.map(artifact => artifact.name));
+      if (index == null) return false;
+      const artifact = artifacts[index];
+      if (helpers?.destroyCarriedArtifact?.(g, attacker, artifact)) pushLog(g, `${attacker.name} shatters ${artifact.name}.`);
     }
-    const dmg = lethalAmountLocal(g, attacker, enemy, attacker.atk ?? attacker.power ?? 0);
-    damage(g, enemy, dmg);
-    pushLog(g, `Shatter Strike deals ${dmg >= 999 ? 'lethal damage' : dmg} to ${enemy.name}.`);
+    const power = helpers?.strikePower?.(g, attacker) ?? attacker.atk ?? attacker.power ?? 0;
+    damage(g, enemy, power, { sourceUnit: attacker, isRangedStrike: false, lethal: unitHasLethalLocal(g, attacker) });
+    return true;
   },
 },
 
 {
   code: 'ARCANE_BARRAGE',
   targeting: 'none',
-  async resolve(ctx) {
+  async resolve(ctx, params) {
+    if (params.kind !== 'immediate' || params.declaredX == null || !Number.isInteger(params.declaredX) || params.declaredX < 0) return false;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
     const caster = findCaster(g, pid);
-    if (!caster) { pushLog(g, 'Arcane Barrage fizzles — no caster found.'); return; }
-    const dirRaw = await _chooseCardinalDirection(g, pid, 'Arcane Barrage — choose a direction (N, S, E, W):');
-    if (!dirRaw) { pushLog(g, 'Arcane Barrage cancelled.'); return; }
-    const map: Record<string, [number, number]> = { N: [0, -1], S: [0, 1], E: [1, 0], W: [-1, 0] };
-    const delta = map[dirRaw.trim().toUpperCase()];
-    if (!delta) { pushLog(g, 'Arcane Barrage: invalid direction.'); return; }
-    const shots = await _promptIntLocal(
-      g,
-      pid,
-      'Arcane Barrage',
-      'How many projectiles do you want to fire? (1-10)',
-      3,
-      { min: 1, max: 10, allowEmpty: false, confirmLabel: 'Fire', cancelLabel: 'Cancel' },
-    );
-    if (shots == null || shots <= 0) { pushLog(g, 'Arcane Barrage cancelled.'); return; }
-    for (let i = 0; i < shots; i++) {
-      let x = caster.x;
-      let y = caster.y;
-      while (insideBoard(g, x + delta[0], y + delta[1])) {
-        x += delta[0];
-        y += delta[1];
-        const list = unitsAtTileInRegion(g, x, y, caster.region ?? 'surface');
-        if (list.length) {
-          const victim = list.find((u: any) => u.player !== pid) || list[0];
-          damage(g, victim, lethalAmountLocal(g, caster, victim, 1), { sourceElement: 'Arcane' });
-          pushLog(g, `Arcane Barrage hits ${victim.name} for 1.`);
-          break;
-        }
-      }
+    if (!caster) return false;
+    if (params.declaredX === 0) return true;
+    const dir = params.declaredDirection;
+    const shoot = getSpellHostHelpers()?.shootCustomProjectile;
+    if (!dir || !shoot) return false;
+    const from = { x: caster.x, y: caster.y, region: caster.region ?? 'surface' };
+    // Reevaluate the projectile line after every shot, e.g. when the first
+    // projectile kills the unit shielding the next one.
+    for (let i = 0; i < params.declaredX && !g.winner; i++) {
+      await shoot(g, { from, dir, amount: 1, label: 'Arcane Barrage', opts: { shooter: caster, sourceElement: 'Air' } });
     }
+    return true;
   },
 },
 
@@ -5400,50 +4535,19 @@ registerSpells([
 },
 
 {
-  code: 'PEASANT_REVOLT',
-  targeting: 'none',
-  resolve(ctx) {
-    const g: any = ctx.state;
-    let removed = 0;
-    for (let y = 0; y < g.height; y++) for (let x = 0; x < g.width; x++) {
-      const cell = cellOfBoard(g, x, y);
-      const nextUnits: any[] = [];
-      for (const unit of cell.units || []) {
-        if (unit.kind === 'Avatar') { nextUnits.push(unit); continue; }
-        const rarity = unit.rarity ?? unit._srcCard?.rarity;
-        const elite = typeof rarity === 'string' && /^(unique|elite)$/i.test(rarity);
-        if (elite) {
-          removed++;
-          _clearMultiTileIndex(g, unit);
-        } else {
-          nextUnits.push(unit);
-        }
-      }
-      cell.units = nextUnits;
-      cell.artifacts = (cell.artifacts || []).filter((a: any) => {
-        const rarity = a.rarity;
-        const elite = typeof rarity === 'string' && /^(unique|elite)$/i.test(rarity);
-        if (elite) removed++;
-        return !elite;
-      });
-    }
-    pushLog(g, `Peasant Revolt destroys ${removed} elite permanents.`);
-  },
-},
-
-{
   code: 'POLLIMORPH',
   targeting: 'click-unit',
-  resolve(ctx, params) {
+  async resolve(ctx, params) {
     if (params.kind !== 'click') return;
     const g: any = ctx.state;
     const pid: any = ctx.pid;
     const caster = findCaster(g, pid);
     if (!caster) { pushLog(g, 'Pollimorph fizzles — no caster found.'); return; }
     const region = g.viewRegion;
-    const unit = unitsAtTileInRegion(g, params.x, params.y, region).find((u: any) => u.kind !== 'Avatar');
-    if (!unit) { pushLog(g, 'Pollimorph: target a minion.'); return; }
+    const unit = await chooseMagicUnit(ctx,'Pollimorph',unitsAtTileInRegion(g,params.x,params.y,region).filter((u:any)=>u.kind!=='Avatar'));
+    if (!unit) return false;
     if (_chebyshev(caster.x, caster.y, unit.x, unit.y) > 1) { pushLog(g, 'Pollimorph: target must be nearby.'); return; }
+    ctx.chooseUnits?.([unit]);
     const cell = cellOfBoard(g, unit.x, unit.y);
     for (const artId of unit.carrying ?? []) {
       const art = (g.artifacts || []).find((a: any) => a.id === artId);
@@ -5489,24 +4593,19 @@ registerSpells([
     const g: any = ctx.state;
     const cell = cellOfBoard(g, params.x, params.y);
     const site = siteAtSpellTarget(g, ctx.pid, params.x, params.y, false);
-    if (!site || !site.isWater) { pushLog(g, 'Stormy Seas requires a water site.'); return; }
+    if (!site || !isSiteWaterLocal(g, site, params.x, params.y)) { pushLog(g, 'Stormy Seas requires a water site.'); return; }
     let moved = 0;
     let drowned = 0;
     for (const unit of [...(cell.units || [])]) {
       if (unit.kind === 'Avatar') continue;
       if (unit.region === 'underwater') continue;
-      if (forceSubmergeUnitLocal(g, unit, params.x, params.y, cell, `${unit.name} cannot survive underwater and drowns.`)) {
-        moved++;
-      } else {
-        drowned++;
-      }
+      const submerged = forceSubmergeUnitLocal(g, unit, params.x, params.y, cell, `${unit.name} cannot survive underwater and drowns.`);
+      if (!_findUnitById(g, unit.id)) drowned++;
+      else if (submerged && unit.region === 'underwater') moved++;
     }
-    for (const art of cell.artifacts || []) {
-      if (!art.carriedBy && art.region !== 'underwater') {
-        art.region = 'underwater';
-        moved++;
-      }
-    }
+    const sinkArtifacts = getSpellHostHelpers()?.submergeArtifactsAt;
+    if (sinkArtifacts) moved += sinkArtifacts(g,params.x,params.y);
+    else for (const art of cell.artifacts || []) if (!art.carriedBy && art.region === 'surface') { art.region='underwater';moved++; }
     const detail = drowned > 0
       ? `submerges ${moved} permanent(s) and drowns ${drowned} minion(s)`
       : `submerges ${moved} permanents`;
@@ -5555,7 +4654,7 @@ registerSpells([
           entries.push(`${unit.name} (+${healed})`);
         }
       } else {
-        const healed = _healTokenDamageLocal(unit, amount);
+        const healed = _healTokenDamageLocal(unit,getSpellHostHelpers()?.modifiedHealing?.(g,amount)??amount);
         if (healed > 0) {
           totalHealed += healed;
           entries.push(`${unit.name} (+${healed})`);
@@ -5582,222 +4681,32 @@ registerSpells([
   },
 },
 
-{
-  code: 'TWIST_OF_FATE',
-  targeting: 'none',
-  resolve(ctx) {
-    const g: any = ctx.state;
-    const pid: any = ctx.pid;
-    const caster = findCaster(g, pid);
-    if (!caster) { pushLog(g, 'Twist of Fate fizzles — no caster found.'); return; }
-    const opponent = pid === 1 ? 2 : 1;
-    const mine = g.avatars?.[pid];
-    const foe = g.avatars?.[opponent];
-    if (!mine || !foe) { pushLog(g, 'Twist of Fate requires both avatars.'); return; }
-    const myLife = Math.max(0, mine.life ?? 0);
-    const oppLife = Math.max(0, foe.life ?? 0);
-    const diff = Math.abs(myLife - oppLife);
-
-    mine.life = oppLife;
-    foe.life = myLife;
-
-    if (mine.life > 0) {
-      mine.deathsDoor = false;
-      delete (mine as any)._deathDoorTurn;
-      if (g.protectedDD) g.protectedDD[pid] = false;
-    } else {
-      mine.deathsDoor = true;
-      if (g.protectedDD) g.protectedDD[pid] = true;
-      (mine as any)._deathDoorTurn = g.turnNumber;
-    }
-
-    if (foe.life > 0) {
-      foe.deathsDoor = false;
-      delete (foe as any)._deathDoorTurn;
-      if (g.protectedDD) g.protectedDD[opponent] = false;
-    } else {
-      foe.deathsDoor = true;
-      if (g.protectedDD) g.protectedDD[opponent] = true;
-      (foe as any)._deathDoorTurn = g.turnNumber;
-    }
-
-    pushLog(g, `Twist of Fate exchanges life totals — (X) = ${diff}.`);
-  },
-},
-
-{
-  code: 'UPWELLING',
-  targeting: 'click-tile',
-  resolve(ctx, params) {
-    if (params.kind !== 'click') return;
-    const g: any = ctx.state;
-    const pid: any = ctx.pid;
-    const caster = findCaster(g, pid);
-    if (!caster) { pushLog(g, 'Upwelling fizzles — no caster found.'); return; }
-    if (_chebyshev(caster.x, caster.y, params.x, params.y) > 1) {
-      pushLog(g, 'Upwelling: target must be a nearby site.');
-      return;
-    }
-    const cell = cellOfBoard(g, params.x, params.y);
-    const site = siteAtSpellTarget(g, pid, params.x, params.y, false);
-    if (!site || site.rubble) {
-      pushLog(g, 'Upwelling: choose a standing site.');
-      return;
-    }
-
-    const targetUnits: any[] = [];
-    for (const unit of cell.units || []) {
-      if (unit.kind === 'Avatar') continue;
-      if (unit.x !== params.x || unit.y !== params.y) continue;
-      const region = unit.region ?? 'surface';
-      if (region !== 'surface' && region !== 'underwater') continue;
-      targetUnits.push(unit);
-    }
-
-    let returnedUnits = 0;
-    for (const unit of [...targetUnits]) {
-      if (returnUnitToHandLocal(g, unit)) returnedUnits++;
-    }
-
-    const artifactsAfter = cell.artifacts || [];
-    let returnedArtifacts = 0;
-    for (const art of [...artifactsAfter]) {
-      if (art?.carriedBy) continue;
-      if (returnArtifactToHandLocal(g, art)) returnedArtifacts++;
-    }
-
-    if (returnedUnits === 0 && returnedArtifacts === 0) {
-      pushLog(g, 'Upwelling finds nothing to return.');
-    } else {
-      pushLog(g, `Upwelling returns ${returnedUnits} minion(s) and ${returnedArtifacts} artifact(s) to their owners' hands.`);
-    }
-  },
-},
-
-{
-  code: 'WRATH_OF_THE_SEA',
-  targeting: 'none',
-  resolve(ctx) {
-    const g: any = ctx.state;
-    const pid: any = ctx.pid;
-    const caster = findCaster(g, pid);
-    if (!caster) { pushLog(g, 'Wrath of the Sea fizzles — no caster found.'); return; }
-
-    const waterTiles = new Set<string>();
-    for (let y = 0; y < g.height; y++) for (let x = 0; x < g.width; x++) {
-      const cell = cellOfBoard(g, x, y);
-      const site = cell?.site;
-      if (!site || site.rubble) continue;
-      if (isSiteWaterLocal(g, site, x, y)) waterTiles.add(`${x},${y}`);
-    }
-
-    const flooded = new Set<string>();
-    const directions: Array<[number, number]> = [[1,0],[-1,0],[0,1],[0,-1]];
-    for (const key of Array.from(waterTiles)) {
-      const [sx, sy] = key.split(',').map((n) => parseInt(n, 10));
-      for (const [dx, dy] of directions) {
-        const nx = sx + dx;
-        const ny = sy + dy;
-        if (!insideBoard(g, nx, ny)) continue;
-        const cell = cellOfBoard(g, nx, ny);
-        const site = cell?.site;
-        if (!site || site.rubble) continue;
-        if (isSiteWaterLocal(g, site, nx, ny)) continue;
-        const key2 = `${nx},${ny}`;
-        if (flooded.has(key2)) continue;
-        if (!site.floodplainTemp) {
-          site.floodplainTemp = {
-            prevIsWater: !!site.isWater,
-            prevFloodedByPid: site.floodedByPid ?? null,
-            turnNumber: g.turnNumber,
-          };
-        } else {
-          site.floodplainTemp.prevIsWater = site.floodplainTemp.prevIsWater ?? !!site.isWater;
-          site.floodplainTemp.prevFloodedByPid = site.floodplainTemp.prevFloodedByPid ?? site.floodedByPid ?? null;
-          site.floodplainTemp.turnNumber = g.turnNumber;
-        }
-        site.isWater = true;
-        site.floodedByPid = pid;
-        site.justPlaced = true;
-        flooded.add(key2);
-      }
-    }
-
-    let submerged = 0;
-    let drowned = 0;
-    for (let y = 0; y < g.height; y++) for (let x = 0; x < g.width; x++) {
-      const cell = cellOfBoard(g, x, y);
-      const site = cell?.site;
-      if (!site || site.rubble) continue;
-      if (!isSiteWaterLocal(g, site, x, y)) continue;
-      for (const unit of [...(cell.units || [])]) {
-        if (unit.kind === 'Avatar') continue;
-        if (unit.region === 'underwater') continue;
-        if (forceSubmergeUnitLocal(g, unit, x, y, cell, `${unit.name} cannot survive underwater and drowns.`)) {
-          submerged++;
-        } else {
-          drowned++;
-        }
-      }
-      for (const art of cell.artifacts || []) {
-        if (art?.carriedBy) continue;
-        if (art.region !== 'underwater') {
-          art.region = 'underwater';
-          submerged++;
-        }
-      }
-    }
-
-    const summaryParts: string[] = [`floods ${flooded.size} site(s)`];
-    summaryParts.push(`submerges ${submerged} permanent(s)`);
-    if (drowned > 0) summaryParts.push(`drowns ${drowned} minion(s)`);
-    pushLog(g, `Wrath of the Sea ${summaryParts.join(' and ')}.`);
-  }
-  },
   {
     code: 'GEYSER',
     targeting: 'click-tile',
-    resolve(ctx, params) {
+    async resolve(ctx, params) {
       if (params.kind !== 'click') return;
       const g: any = ctx.state;
       const pid: any = ctx.pid;
-      const caster = findCaster(g, pid);
-      if (!caster) { pushLog(g, 'Geyser fizzles — no caster found.'); return; }
       const cell = cellOfBoard(g, params.x, params.y);
       const site = cell?.site;
-      if (!site || site.rubble) {
-        pushLog(g, 'Geyser requires a standing site.');
-        return;
+      if (!site) { pushLog(g,'Geyser requires a site.'); return false; }
+      const helpers = getSpellHostHelpers();
+      helpers?.applyGeyserFlood?.(g,pid,site,params.x,params.y);
+      const minions = (cell.units ?? []).filter((unit: any) => unit.kind !== 'Avatar' && !helpers?.cannotModifyUnit?.(g,unit));
+      for (const unit of minions) {
+        unit._geyserAirborneTurn = g.turnNumber;
+        helpers?.refreshUnitArtifactPassives?.(g, unit);
       }
 
-      site.floodplainTemp = {
-        prevIsWater: !!site.isWater,
-        prevFloodedByPid: site.floodedByPid ?? null,
-        turnNumber: g.turnNumber,
-      };
-      site.isWater = true;
-      site.floodedByPid = pid;
-
-      let airborne = 0;
-      for (const unit of cell.units || []) {
-        if (unit.kind === 'Avatar') continue;
-        if (unit.player !== pid) continue;
-        if ((unit.region ?? 'surface') !== 'surface') continue;
-        if (!unit.airborne) {
-          unit.airborne = true;
-          airborne++;
-        }
-      }
-
-      const drawn = _drawFromSpellbook(g, pid, 1);
+      const drawn = await _drawCards(g, pid, 'Geyser');
       const siteLabel = `(${params.x + 1}, ${params.y + 1})`;
-      const airborneText = airborne > 0
-        ? `${airborne} allied minion${airborne === 1 ? '' : 's'} gain Airborne.`
-        : 'No allied minions were present to gain Airborne.';
-      const drawText = drawn > 0 ? 'You draw a card.' : 'Your spellbook is empty.';
+      const airborneText = minions.length > 0
+        ? `${minions.length} minion(s) gain Airborne this turn.`
+        : 'No minions were present to gain Airborne.';
+      const drawText = drawn > 0 ? 'You draw a card.' : 'No card was drawn.';
       pushLog(g, `Geyser floods ${siteLabel} for the turn. ${airborneText} ${drawText}`);
 
-      const helpers = getSpellHostHelpers();
       const requestSync = typeof helpers?.requestGameSync === 'function' ? helpers.requestGameSync : null;
       if (requestSync) requestSync();
     },

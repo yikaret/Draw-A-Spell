@@ -32,6 +32,9 @@ function delegate(name: string): AvatarAbility {
     onCardCast(ctx: AbilityCtx, card: unknown) {
       resolve(name)?.onCardCast?.(ctx, card);
     },
+    async beforeCardResolve(ctx: AbilityCtx, card: unknown) {
+      return resolve(name)?.beforeCardResolve?.(ctx, card);
+    },
     onCosting(ctx: AbilityCtx, card: unknown, baseCost?: number) {
       const ability = resolve(name);
       const fn = ability?.onCosting as
@@ -48,6 +51,9 @@ function delegate(name: string): AvatarAbility {
     },
     tapSecondary(ctx: AbilityCtx) {
       resolve(name)?.tapSecondary?.(ctx);
+    },
+    activate(ctx: AbilityCtx) {
+      return resolve(name)?.activate?.(ctx) ?? false;
     },
     oncePerTurn(ctx: AbilityCtx) {
       resolve(name)?.oncePerTurn?.(ctx);

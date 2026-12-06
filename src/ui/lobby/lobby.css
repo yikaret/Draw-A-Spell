@@ -1,0 +1,855 @@
+/* MANUAL GUIDE: Lobby colors, fonts and spacing start with the variables below.
+ * Keep layout and control rules under lobby-specific selectors so edits do not
+ * change the board or in-game dialogs. */
+.app.landing-shell.has-clean-lobby {
+  width: 100%;
+  max-width: none;
+  min-height: 100dvh;
+  padding: 0;
+  border-radius: 0;
+  background: #0d120f;
+  --lobby-bg: #0d120f;
+  --lobby-surface: #151c17;
+  --lobby-control: #1d2620;
+  --lobby-hover: #29352c;
+  --lobby-line: #303d33;
+  --lobby-field-line: #617160;
+  --lobby-ink: #f3efe4;
+  --lobby-muted: #b1b9ac;
+  --lobby-gold: #dec287;
+  --lobby-gold-hover: #eed39b;
+  --lobby-focus: #f4d89a;
+  --lobby-serif: "Spectral", Georgia, serif;
+  --lobby-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --lobby-wrap: 68rem;
+  --lobby-gutter: clamp(1rem, 4vw, 2.25rem);
+}
+
+.app.landing-shell.has-clean-lobby::before,
+.app.landing-shell.has-clean-lobby::after {
+  content: none;
+}
+
+.lobby-ui {
+  display: flex;
+  flex: 1 0 auto;
+  min-width: 0;
+  flex-direction: column;
+  color: var(--lobby-ink);
+  background: var(--lobby-bg);
+  color-scheme: dark;
+  font: 400 1rem/1.5 var(--lobby-sans);
+}
+
+.has-clean-lobby :is(.lobby-ui, .lobby-dialog, .lobby-setup-dialog) *,
+.has-clean-lobby :is(.lobby-ui, .lobby-dialog, .lobby-setup-dialog) *::before,
+.has-clean-lobby :is(.lobby-ui, .lobby-dialog, .lobby-setup-dialog) *::after {
+  box-sizing: border-box;
+}
+
+:is(.lobby-ui, .lobby-dialog, .lobby-setup-dialog) :where(h1, h2, h3, p) {
+  margin: 0;
+}
+
+:is(.lobby-ui, .lobby-dialog, .lobby-setup-dialog) :where(h1, h2, h3) {
+  font-family: var(--lobby-serif);
+  font-weight: 650;
+  line-height: 1.12;
+  text-wrap: balance;
+}
+
+:is(.lobby-ui, .lobby-dialog, .lobby-setup-dialog) h2 {
+  font-size: clamp(1.4rem, 2.7vw, 1.75rem);
+}
+
+:is(.lobby-ui, .lobby-dialog, .lobby-setup-dialog) .lobby-muted {
+  color: var(--lobby-muted);
+  font-size: .9375rem;
+}
+
+:is(.lobby-ui, .lobby-dialog, .lobby-setup-dialog) :where(button, select, input, textarea, a, summary):focus-visible {
+  outline: 2px solid var(--lobby-focus);
+  outline-offset: 3px;
+}
+
+.lobby-ui .lobby-header {
+  background: #111813;
+  border-bottom: 1px solid var(--lobby-line);
+}
+
+.lobby-ui .lobby-header-inner,
+.lobby-ui .lobby-main {
+  width: 100%;
+  max-width: var(--lobby-wrap);
+  margin: 0 auto;
+  padding-inline: var(--lobby-gutter);
+}
+
+.lobby-ui .lobby-header-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: clamp(.3rem, 2vw, 1rem);
+  min-height: 4.25rem;
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.lobby-ui .lobby-logo {
+  display: flex;
+  flex: 0 1 9.5rem;
+  min-width: 0;
+  min-height: 2.75rem;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.lobby-ui img.lobby-logo,
+.lobby-ui .lobby-logo img {
+  display: block;
+  width: min(100%, 9.5rem);
+  height: auto;
+  min-height: 0;
+  object-fit: contain;
+}
+
+.lobby-ui .lobby-nav {
+  display: flex;
+  gap: .15rem;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.lobby-ui .lobby-nav button.lobby-btn {
+  position: relative;
+  min-height: 2.75rem;
+  padding: .45rem clamp(.4rem, 1.6vw, 1rem);
+  border: 0;
+  border-radius: 6px;
+  color: var(--lobby-muted);
+  background: transparent;
+  font: 600 .9375rem/1.2 var(--lobby-sans);
+  text-transform: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.lobby-ui .lobby-nav button.lobby-btn:is([aria-current="page"], [aria-pressed="true"], [aria-expanded="true"], .is-active) {
+  color: var(--lobby-ink);
+  background: var(--lobby-control);
+}
+
+.lobby-ui .lobby-profile.lobby-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  gap: .5rem;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  margin: 0;
+  padding: .3rem .65rem;
+  border: 1px solid var(--lobby-line);
+  border-radius: 7px;
+  background: var(--lobby-control);
+  color: var(--lobby-ink);
+  font: 600 .875rem/1.25 var(--lobby-sans);
+  text-transform: none;
+  cursor: pointer;
+}
+
+.lobby-ui .lobby-profile-mark {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  border-radius: 50%;
+  background: #334439;
+  color: #ededdc;
+  font-variant-numeric: tabular-nums;
+}
+
+.lobby-ui .lobby-profile span:not(.lobby-profile-mark) {
+  max-width: 10rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lobby-ui .lobby-main {
+  display: grid;
+  gap: clamp(1rem, 2vw, 1.5rem);
+  padding-top: clamp(1rem, 3vw, 2rem);
+  padding-bottom: calc(2.5rem + env(safe-area-inset-bottom, 0px));
+}
+
+.lobby-ui .lobby-hero {
+  position: relative;
+  display: grid;
+  align-items: end;
+  isolation: isolate;
+  min-height: clamp(9rem, 21vw, 12.75rem);
+  overflow: hidden;
+  border: 1px solid var(--lobby-line);
+  border-radius: 12px;
+  background: #202d23;
+}
+
+.lobby-ui .lobby-hero::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  content: "";
+  background-image:
+    linear-gradient(90deg, rgba(12, 18, 14, .98) 0%, rgba(14, 23, 17, .84) 32%, rgba(17, 24, 18, .15) 100%),
+    linear-gradient(0deg, rgba(12, 18, 14, .46), transparent 60%);
+  background-repeat: no-repeat;
+  background-size: cover;
+}
+
+/* MANUAL GUIDE: Hero art crop for sideways Site card images. Adjust this
+ * area for framing; the image itself is chosen in App.tsx's Landing. */
+.lobby-ui .lobby-hero-art {
+  position: absolute;
+  z-index: -2;
+  inset: 0 0 0 24%;
+  overflow: hidden;
+  container-type: size;
+}
+
+.lobby-ui .lobby-hero-art img {
+  position: absolute;
+  top: 55%;
+  top: calc(50% + max(7cqw, 17cqh));
+  left: 50%;
+  width: max(70cqw, 170cqh);
+  max-width: none;
+  height: auto;
+  transform: translate(-50%, -50%) rotate(90deg);
+}
+
+.lobby-ui .lobby-hero-copy {
+  display: grid;
+  gap: .35rem;
+  padding: clamp(1rem, 4vw, 2.5rem);
+}
+
+.lobby-ui .lobby-eyebrow {
+  color: #e3cd9e;
+  font-size: .8125rem;
+  font-weight: 700;
+  letter-spacing: .045em;
+}
+
+.lobby-ui .lobby-hero h1 {
+  font-size: clamp(2.05rem, 5vw, 3.25rem);
+  line-height: 1;
+}
+
+.lobby-ui .lobby-hero p {
+  max-width: 36ch;
+  color: #e0e4d8;
+}
+
+:is(.lobby-ui, .lobby-setup-dialog, .lobby-dialog) :is(.lobby-switch, .lobby-segment) {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: .2rem;
+  width: fit-content;
+  max-width: 100%;
+  padding: .2rem;
+  border: 1px solid var(--lobby-line);
+  border-radius: 9px;
+  background: #101712;
+}
+
+:is(.lobby-ui, .lobby-setup-dialog, .lobby-dialog) :is(.lobby-switch, .lobby-segment) button {
+  min-width: 0;
+  min-height: 2.75rem;
+  padding: .5rem .85rem;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--lobby-muted);
+  font: 650 .9375rem/1.2 var(--lobby-sans);
+  text-transform: none;
+  white-space: normal;
+  cursor: pointer;
+}
+
+:is(.lobby-ui, .lobby-setup-dialog, .lobby-dialog) :is(.lobby-switch, .lobby-segment) button:is([aria-pressed="true"], [aria-selected="true"], [aria-current="page"], .is-active) {
+  border-color: var(--lobby-field-line);
+  background: var(--lobby-hover);
+  color: var(--lobby-ink);
+}
+
+.lobby-ui .lobby-switch {
+  min-width: min(15rem, 100%);
+}
+
+.lobby-ui .lobby-mode-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+}
+
+.lobby-ui .lobby-mode-row > .lobby-btn {
+  flex: 0 0 auto;
+}
+
+.lobby-ui .lobby-content {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.lobby-ui .lobby-section {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+  padding: clamp(.875rem, 2.2vw, 1.35rem);
+  border: 1px solid var(--lobby-line);
+  border-radius: 10px;
+  background: var(--lobby-surface);
+}
+
+.lobby-ui .lobby-section-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: .65rem 1rem;
+}
+
+.lobby-ui .lobby-section-header > div,
+.lobby-ui .lobby-room-copy,
+:is(.lobby-ui, .lobby-setup-dialog) .lobby-seat-copy {
+  display: grid;
+  min-width: 0;
+  gap: .2rem;
+  overflow-wrap: anywhere;
+}
+
+:is(.lobby-ui, .lobby-dialog, .lobby-setup-dialog) .lobby-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .45rem;
+  min-width: 0;
+  min-height: 2.75rem;
+  margin: 0;
+  padding: .55rem .85rem;
+  border: 1px solid var(--lobby-line);
+  border-radius: 7px;
+  background: var(--lobby-control);
+  color: var(--lobby-ink);
+  font: 650 .9375rem/1.22 var(--lobby-sans);
+  text-align: center;
+  text-transform: none;
+  white-space: normal;
+  cursor: pointer;
+}
+
+:is(.lobby-ui, .lobby-dialog, .lobby-setup-dialog) .lobby-btn.is-subtle {
+  background: transparent;
+  color: var(--lobby-ink);
+}
+
+:is(.lobby-ui, .lobby-dialog, .lobby-setup-dialog) .lobby-btn.is-primary {
+  border-color: var(--lobby-gold);
+  background: var(--lobby-gold);
+  color: #171711;
+}
+
+:is(.lobby-ui, .lobby-dialog, .lobby-setup-dialog) :is(.lobby-btn, .lobby-profile, .lobby-nav button, .lobby-switch button, .lobby-segment button):disabled {
+  cursor: not-allowed;
+  opacity: .52;
+}
+
+@media (hover: hover) {
+  :is(.lobby-ui, .lobby-dialog, .lobby-setup-dialog) :is(.lobby-btn, .lobby-profile, .lobby-nav button, .lobby-switch button, .lobby-segment button):hover:not(:disabled) {
+    background: var(--lobby-hover);
+    color: var(--lobby-ink);
+  }
+  :is(.lobby-ui, .lobby-dialog, .lobby-setup-dialog) .lobby-btn.is-primary:hover:not(:disabled) {
+    background: var(--lobby-gold-hover);
+    color: #171711;
+  }
+}
+
+:is(.lobby-ui, .lobby-dialog, .lobby-setup-dialog) :is(.lobby-config, .lobby-toolbar, .lobby-footer, .lobby-seat-actions) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .65rem;
+  min-width: 0;
+}
+
+.lobby-ui .lobby-match-actions .lobby-btn {
+  flex: 0 1 12rem;
+}
+
+.lobby-ui .lobby-footer {
+  justify-content: space-between;
+  padding-top: .875rem;
+  border-top: 1px solid var(--lobby-line);
+}
+
+.lobby-ui .lobby-footer > :last-child:is(.lobby-btn) {
+  margin-left: auto;
+}
+
+.lobby-ui .lobby-footer .lobby-btn.is-primary {
+  min-width: min(11rem, 100%);
+}
+
+.lobby-ui .lobby-list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+:is(.lobby-ui, .lobby-setup-dialog) :is(.lobby-seat-row, .lobby-room-row) {
+  display: flex;
+  align-items: center;
+  gap: clamp(.65rem, 2vw, 1rem);
+  min-width: 0;
+  padding-block: .75rem;
+  border-top: 1px solid var(--lobby-line);
+}
+
+:is(.lobby-ui, .lobby-setup-dialog) :is(.lobby-seat-row, .lobby-room-row):last-child {
+  padding-bottom: 0;
+}
+
+:is(.lobby-ui, .lobby-setup-dialog) :is(.lobby-seat-copy, .lobby-room-copy) {
+  flex: 1 1 auto;
+}
+
+:is(.lobby-ui, .lobby-setup-dialog) .lobby-seat-art {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 2.8rem;
+  aspect-ratio: 63 / 88;
+  overflow: hidden;
+  border: 1px solid var(--lobby-line);
+  border-radius: 5px;
+  background: var(--lobby-control);
+  color: var(--lobby-muted);
+  object-fit: cover;
+}
+
+:is(.lobby-ui, .lobby-setup-dialog) .lobby-seat-art img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+:is(.lobby-ui, .lobby-setup-dialog) :is(.lobby-seat-meta, .lobby-count, .lobby-room-code) {
+  color: var(--lobby-muted);
+  font-size: .8125rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.lobby-ui .lobby-count {
+  display: inline-block;
+  min-width: 1.45rem;
+  margin-inline-start: .5rem;
+  padding: .15em .45em;
+  border-radius: 99px;
+  background: var(--lobby-control);
+  font: 650 .8125rem/1.35 var(--lobby-sans);
+  text-align: center;
+  vertical-align: .16em;
+}
+
+.lobby-ui h2 .lobby-room-code {
+  color: var(--lobby-ink);
+  font-size: .88em;
+}
+
+.lobby-ui .lobby-seat-actions {
+  justify-content: flex-end;
+}
+
+:is(.lobby-ui, .lobby-setup-dialog, .lobby-dialog) details.lobby-config {
+  display: block;
+}
+
+:is(.lobby-ui, .lobby-setup-dialog, .lobby-dialog) details.lobby-config > summary {
+  display: flex;
+  width: fit-content;
+  min-height: 2.75rem;
+  align-items: center;
+  gap: .55rem;
+  padding: .35rem .15rem;
+  border-radius: 4px;
+  color: var(--lobby-muted);
+  font-size: .9375rem;
+  font-weight: 600;
+  list-style: none;
+  cursor: pointer;
+}
+
+:is(.lobby-ui, .lobby-setup-dialog, .lobby-dialog) details.lobby-config > summary::-webkit-details-marker {
+  display: none;
+}
+
+:is(.lobby-ui, .lobby-setup-dialog, .lobby-dialog) details.lobby-config > summary::after {
+  content: "";
+  width: .45rem;
+  height: .45rem;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+
+:is(.lobby-ui, .lobby-setup-dialog, .lobby-dialog) details.lobby-config[open] > summary::after {
+  transform: translateY(2px) rotate(225deg);
+}
+
+:is(.lobby-ui, .lobby-setup-dialog, .lobby-dialog) .lobby-config-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: .6rem .85rem;
+  margin-top: .65rem;
+}
+
+.lobby-ui .lobby-empty {
+  display: grid;
+  gap: .2rem;
+  justify-items: start;
+  padding: 1rem 0 .3rem;
+  border-top: 1px solid var(--lobby-line);
+}
+
+:is(.lobby-ui, .lobby-dialog, .lobby-setup-dialog) .lobby-notice {
+  padding: .65rem .8rem;
+  border-left: 2px solid #9b7351;
+  color: #f3d8c3;
+  background: #252319;
+  font-size: .9375rem;
+  overflow-wrap: anywhere;
+}
+
+:is(.lobby-ui, .lobby-dialog, .lobby-setup-dialog) .lobby-select {
+  min-width: 0;
+  min-height: 2.75rem;
+  max-width: 100%;
+  padding: .5rem 2rem .5rem .75rem;
+  appearance: none;
+  border: 1px solid var(--lobby-field-line);
+  border-radius: 7px;
+  color: var(--lobby-ink);
+  background: var(--lobby-control) url("data:image/svg+xml,%3Csvg width='12' height='8' viewBox='0 0 12 8' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%23b1b9ac' stroke-width='1.5'/%3E%3C/svg%3E") right .7rem center / 12px 8px no-repeat;
+  font: 550 1rem/1.25 var(--lobby-sans);
+}
+
+:is(.lobby-ui, .lobby-dialog, .lobby-setup-dialog) .lobby-learn-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: .6rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+:is(.lobby-ui, .lobby-dialog, .lobby-setup-dialog) .lobby-learn-list .lobby-btn {
+  display: grid;
+  width: 100%;
+  min-height: 3.5rem;
+  justify-content: stretch;
+  justify-items: start;
+  gap: .25rem;
+  padding: .7rem .8rem;
+  text-align: left;
+}
+
+:is(.lobby-ui, .lobby-dialog) .lobby-learn-list .lobby-muted {
+  font-weight: 400;
+}
+
+.lobby-ui .lobby-chat-badge {
+  min-width: 1.4rem;
+  padding: .1rem .3rem;
+  border-radius: 99px;
+  background: #4a3e27;
+  color: #f2dca8;
+  font-size: .8125rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.has-clean-lobby :is(.lobby-dialog, .lobby-setup-dialog) {
+  box-sizing: border-box;
+  width: min(34rem, calc(100% - 2rem));
+  max-width: none;
+  max-height: calc(100dvh - 2rem);
+  margin: auto;
+  padding: 1rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--lobby-line);
+  border-radius: 12px;
+  background: var(--lobby-surface);
+  color: var(--lobby-ink);
+  color-scheme: dark;
+  font: 400 1rem/1.5 var(--lobby-sans);
+}
+
+.has-clean-lobby :is(.lobby-dialog, .lobby-setup-dialog)[open] {
+  display: grid;
+  gap: 1rem;
+}
+
+.has-clean-lobby :is(.lobby-dialog, .lobby-setup-dialog)::backdrop {
+  background: rgb(3 8 4 / .76);
+}
+
+.has-clean-lobby .lobby-dialog-header,
+.has-clean-lobby .lobby-dialog-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .65rem;
+}
+
+.has-clean-lobby .lobby-dialog-content {
+  display: grid;
+  gap: 1rem;
+  padding: 1rem;
+}
+
+.has-clean-lobby dialog.lobby-dialog {
+  padding: 0;
+}
+
+.has-clean-lobby .lobby-dialog-actions {
+  justify-content: flex-end;
+  padding-top: .85rem;
+  border-top: 1px solid var(--lobby-line);
+}
+
+.has-clean-lobby .lobby-setup-body {
+  display: grid;
+  min-width: 0;
+  gap: .85rem;
+}
+
+.has-clean-lobby .lobby-setup-dialog.so-modal-panel {
+  display: grid;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+  box-shadow: 0 18px 60px rgb(0 0 0 / .5);
+}
+
+.has-clean-lobby .lobby-setup-dialog .so-modal-header,
+.has-clean-lobby .lobby-setup-dialog .so-modal-footer {
+  padding: .9rem 1rem;
+  background: transparent;
+  border-color: var(--lobby-line);
+}
+
+.has-clean-lobby .lobby-setup-dialog .so-modal-header {
+  color: var(--lobby-ink);
+  font: 650 1.45rem/1.2 var(--lobby-serif);
+  letter-spacing: normal;
+  text-transform: none;
+  text-shadow: none;
+}
+
+.has-clean-lobby .lobby-setup-dialog .so-modal-body {
+  padding: 1rem;
+  font: 400 1rem/1.5 var(--lobby-sans);
+}
+
+.has-clean-lobby .lobby-setup-dialog .lobby-dialog-actions {
+  padding: 0;
+  border: 0;
+}
+
+.has-clean-lobby .lobby-setup-dialog h3 + :is(.lobby-muted, .lobby-learn-list) {
+  margin-top: .7rem;
+}
+
+.has-clean-lobby .lobby-field {
+  display: grid;
+  min-width: 0;
+  gap: .35rem;
+  color: var(--lobby-muted);
+  font-size: .875rem;
+}
+
+.lobby-directory-group + .lobby-directory-group {
+  margin-top: 1rem;
+}
+
+.lobby-directory-group > h3 {
+  margin: 0 0 .5rem;
+  font-size: .95rem;
+  color: var(--lobby-muted, #bac4b1);
+}
+
+.lobby-room-policy {
+  min-inline-size: 0;
+  display: grid;
+  gap: .25rem;
+  padding: .5rem .75rem;
+  margin: 0;
+  border: 1px solid var(--lobby-field-line, #617160);
+  border-radius: .65rem;
+}
+
+.lobby-room-policy legend {
+  padding: 0 .35rem;
+  font-weight: 700;
+}
+
+.lobby-room-policy label {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  gap: .7rem;
+}
+
+.lobby-room-policy small {
+  display: block;
+  color: var(--lobby-muted, #bac4b1);
+}
+
+.has-clean-lobby :is(.lobby-field input, .lobby-field textarea, .lobby-chat-compose input) {
+  width: 100%;
+  min-width: 0;
+  min-height: 2.75rem;
+  padding: .5rem .7rem;
+  border: 1px solid var(--lobby-field-line);
+  border-radius: 7px;
+  color: var(--lobby-ink);
+  background: var(--lobby-bg);
+  font: 400 1rem/1.35 var(--lobby-sans);
+}
+
+.has-clean-lobby .lobby-back-link {
+  justify-self: start;
+}
+
+.has-clean-lobby .lobby-dialog.lobby-chat-drawer {
+  width: min(28rem, calc(100% - 2rem));
+  max-height: calc(100dvh - 2rem);
+  margin: 1rem 1rem 1rem auto;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.has-clean-lobby .lobby-chat-log {
+  display: grid;
+  align-content: start;
+  gap: .65rem;
+  min-height: 7rem;
+  max-height: min(19rem, 38dvh);
+  padding: .8rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--lobby-line);
+  border-radius: 8px;
+  background: var(--lobby-bg);
+}
+
+.has-clean-lobby .lobby-chat-message {
+  overflow-wrap: anywhere;
+}
+
+.has-clean-lobby .lobby-chat-message strong {
+  margin-inline-end: .45em;
+  color: var(--lobby-gold);
+}
+
+.has-clean-lobby .lobby-chat-compose {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: .5rem;
+}
+
+/* MANUAL GUIDE: Phone lobby layout. This controls how the header, player
+ * rows and chat drawer fit in a narrow viewport, not the portrait game board. */
+@media (max-width: 600px) {
+  .lobby-ui .lobby-header-inner {
+    min-height: 3.6rem;
+  }
+
+  .lobby-ui .lobby-logo {
+    flex-basis: 7.5rem;
+  }
+
+  .lobby-ui .lobby-profile span:not(.lobby-profile-mark) {
+    display: none;
+  }
+
+  .lobby-ui .lobby-profile.lobby-btn {
+    padding-inline: .3rem;
+  }
+
+  .lobby-ui .lobby-hero {
+    min-height: 8.5rem;
+  }
+
+  .lobby-ui .lobby-hero::before {
+    background-image:
+      linear-gradient(90deg, rgba(12, 18, 14, .98) 0%, rgba(14, 22, 16, .77) 46%, rgba(16, 24, 18, .34) 100%),
+      linear-gradient(0deg, rgba(12, 18, 14, .38), transparent 65%);
+  }
+
+  .lobby-ui .lobby-switch {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
+  }
+
+  .lobby-ui .lobby-switch button {
+    padding-inline: .4rem;
+  }
+
+  .lobby-ui .lobby-seat-row {
+    flex-wrap: wrap;
+  }
+
+  .lobby-ui .lobby-seat-copy {
+    flex-basis: 8rem;
+  }
+
+  .lobby-ui .lobby-seat-actions .lobby-segment button {
+    padding-inline: .65rem;
+  }
+
+  .lobby-ui .lobby-match-actions .lobby-btn {
+    flex: 1 1 8rem;
+  }
+
+  .has-clean-lobby .lobby-dialog.lobby-chat-drawer {
+    width: calc(100% - 1rem);
+    max-height: min(36rem, calc(100dvh - 1rem));
+    margin: auto auto max(.5rem, env(safe-area-inset-bottom, 0px));
+  }
+}
+
+@media (max-width: 375px) {
+  .lobby-ui {
+    --lobby-gutter: .75rem;
+  }
+
+  .lobby-ui .lobby-nav button.lobby-btn {
+    padding-inline: .35rem;
+  }
+}

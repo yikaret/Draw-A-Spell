@@ -26,6 +26,7 @@ export interface CardInfo {
   threshold?: Threshold;       // e.g. {water: 2}
   power?: number;              // for minions; if split power, store avg or store {atk,def}
   keywords?: string[];         // e.g. ["Airborne", "Ranged 1", "Voidwalk"]
+  text?: string;               // normalized rules text used by strategic classifiers
   // free-form tags computed from CardTags.ts
   tags?: string[];
 }
@@ -37,6 +38,7 @@ export interface Unit {
   location: Location;
   tapped: boolean;
   canTapForAbilities: boolean; // false if summoning sickness this turn
+  remainingHealth?: number;   // effective defense less damage; damage does not reduce strike power
   power?: number;              // use engine's view; if split, engine should expose both
   keywords?: string[];
   summonedThisTurn?: boolean;
@@ -44,15 +46,21 @@ export interface Unit {
 
 export interface Site {
   id: string;
+  name?: string;
+  // Presence of a face-down Trap is public; only its controller knows the printed face.
+  faceDownTrap?: { name?: string; cost?: number };
   controller?: PlayerID;       // undefined for rubble
   location: Location;          // surface exists; subsurface implied by region
   thresholds: Threshold;       // affinity granted by site (static)
+  isWater?: boolean;
 }
 
 export interface Avatar {
   id: string;
   controller: PlayerID;
   life: number;
+  deathsDoor?: boolean;
+  deathProofThisTurn?: boolean;
   baseAttack?: number;
   location: Location;          // middle of back row at setup; never enters void (rulebook)
   tapped: boolean;
@@ -76,6 +84,8 @@ export interface PlayerView {
 
 export interface GameState {
   activePlayer: PlayerID;
+  // Keep the root observer fixed even if a forecast gives the opponent a turn.
+  observer?: PlayerID;
   players: Record<PlayerID, PlayerView>;
   turn: number;
   phase: 'start' | 'main' | 'end' | 'opponent-reaction';

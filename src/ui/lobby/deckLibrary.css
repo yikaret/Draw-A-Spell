@@ -1,0 +1,172 @@
+/* Match the shared lobby's sections and controls; these rules never style the board. */
+.lobby-ui[data-lobby-page="decks"] .lobby-main {
+  --lobby-wrap: 84rem;
+  min-width: 0;
+}
+
+.lobby-ui[data-lobby-page="decks"] .lobby-hero {
+  min-height: 0;
+}
+
+.lobby-ui[data-lobby-page="decks"] .lobby-hero-copy {
+  padding: clamp(.9rem, 2.7vw, 1.75rem);
+}
+
+.lobby-ui[data-lobby-page="decks"] .lobby-hero p {
+  max-width: 45ch;
+}
+
+/* #root's normal app-frame overflow would otherwise become a scroll ancestor
+ * for the workshop's sticky tray. Clip only the x axis without a scroll box. */
+html:has(.deck-workshop-page),
+body:has(.deck-workshop-page),
+#root:has(.deck-workshop-page) {
+  overflow-x: clip;
+  overflow-y: visible;
+}
+
+.deck-workshop-page,
+.deck-workshop-seat,
+.deck-library,
+.deck-library__list,
+.deck-library__row,
+.deck-library__header {
+  min-width: 0;
+}
+
+.deck-workshop-page,
+.deck-workshop-seat {
+  display: grid;
+  gap: .9rem;
+}
+
+.deck-workshop-seat.lobby-section {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .75rem 1.25rem;
+}
+
+.lobby-ui .deck-workshop-seat h2 {
+  font-size: clamp(1.1rem, 2.4vw, 1.35rem);
+}
+
+.deck-workshop-seat p {
+  overflow-wrap: anywhere;
+}
+
+.deck-library__header {
+  display: grid;
+  gap: .2rem;
+}
+
+.deck-library__header h2 {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+}
+
+.deck-library__list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
+  gap: .5rem;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.deck-library__row {
+  display: flex;
+  align-items: stretch;
+  gap: .3rem;
+}
+
+:is(.lobby-ui, .lobby-dialog) .deck-library__deck.lobby-btn {
+  flex: 1 1 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: .6rem;
+  justify-content: stretch;
+  min-height: 3.75rem;
+  padding: .42rem .62rem .42rem .42rem;
+  text-align: start;
+}
+
+:is(.lobby-ui, .lobby-dialog) .deck-library__deck[aria-current="true"] {
+  border-color: var(--lobby-gold);
+}
+
+.deck-library__art {
+  display: grid;
+  place-items: center;
+  color: var(--lobby-gold);
+  background: var(--lobby-bg);
+  border: 1px solid var(--lobby-line);
+  border-radius: 5px;
+  width: 2.25rem;
+  aspect-ratio: 5 / 6;
+  overflow: hidden;
+}
+
+.deck-library__art img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 22%;
+}
+
+.deck-library__copy {
+  min-width: 0;
+  display: grid;
+  gap: .2rem;
+  overflow-wrap: anywhere;
+}
+
+.deck-library__copy small,
+.deck-library__action {
+  color: var(--lobby-muted);
+  font-size: .8125rem;
+}
+
+.deck-library__action {
+  text-align: end;
+}
+
+.deck-library__deck[aria-current="true"] .deck-library__action {
+  color: var(--lobby-gold);
+}
+
+:is(.lobby-ui, .lobby-dialog) .deck-library__delete.lobby-btn {
+  padding-inline: .45rem;
+}
+
+.lobby-dialog .deck-library {
+  display: grid;
+  gap: .55rem;
+}
+
+.lobby-dialog .deck-library__header h2 {
+  font-size: 1.2rem;
+}
+
+.lobby-dialog .deck-library__header .lobby-count {
+  color: var(--lobby-muted);
+  font: 650 .82rem/1.2 var(--lobby-sans);
+}
+
+.lobby-dialog .deck-library .lobby-empty {
+  color: var(--lobby-muted);
+  font-size: .875rem;
+}
+
+@media (max-width: 36rem) {
+  .deck-workshop-seat.lobby-section {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .deck-workshop-seat .lobby-segment {
+    width: 100%;
+  }
+  .deck-library__list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

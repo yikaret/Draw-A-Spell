@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdir, readdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -51,6 +51,21 @@ export async function generateArtPackManifest({
     totalBytes,
     files,
   };
+
+  // A rebuild is not an artwork update. Keep the manifest byte-for-byte stable
+  // when its inventory is unchanged, avoiding spurious CDN uploads and diffs.
+  try {
+    const previous = JSON.parse(await readFile(outputManifestPath, 'utf8'));
+    if (previous.version === manifest.version && previous.root === manifest.root &&
+        previous.fileCount === manifest.fileCount && previous.totalBytes === manifest.totalBytes &&
+        typeof previous.generatedAt === 'string' &&
+        JSON.stringify(previous.files) === JSON.stringify(manifest.files)) {
+      console.log(`Unchanged ${outputManifestPath} (${files.length} image entries).`);
+      return previous;
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+  }
 
   await mkdir(path.dirname(outputManifestPath), { recursive: true });
   await writeFile(outputManifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');

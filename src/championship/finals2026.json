@@ -1,0 +1,637 @@
+{
+  "id": "aotr-2026-final",
+  "title": "Avatar of the Realm 2026 — Championship Final",
+  "eventName": "Avatar of the Realm 2026 Championship",
+  "eventDate": "2026-11-15",
+  "verifiedAt": "2026-11-19",
+  "finalists": [
+    {
+      "name": "Benjamin W",
+      "deckName": "Water / Earth / Air Imposter",
+      "deck": {
+        "avatar": "Imposter",
+        "atlas": [
+          {
+            "name": "Floodplain",
+            "count": 2
+          },
+          {
+            "name": "Mirror Realm",
+            "count": 1
+          },
+          {
+            "name": "Pond",
+            "count": 4
+          },
+          {
+            "name": "Dark Tower",
+            "count": 1
+          },
+          {
+            "name": "Lone Tower",
+            "count": 1
+          },
+          {
+            "name": "Gothic Tower",
+            "count": 1
+          },
+          {
+            "name": "Troll Bridge",
+            "count": 3
+          },
+          {
+            "name": "Mount Ussar Sanctuary",
+            "count": 1
+          },
+          {
+            "name": "Kelp Cavern",
+            "count": 1
+          },
+          {
+            "name": "Pillar of Zeiros",
+            "count": 1
+          },
+          {
+            "name": "Kingdom of Agartha",
+            "count": 1
+          },
+          {
+            "name": "Fertile Earth",
+            "count": 3
+          },
+          {
+            "name": "Aqueduct",
+            "count": 3
+          },
+          {
+            "name": "Windmill",
+            "count": 2
+          },
+          {
+            "name": "River Rapids",
+            "count": 2
+          },
+          {
+            "name": "Babbling Brook",
+            "count": 3
+          }
+        ],
+        "spellbook": [
+          {
+            "name": "Sacred Stag",
+            "count": 2
+          },
+          {
+            "name": "Failed Mutation",
+            "count": 3
+          },
+          {
+            "name": "Pollimorph",
+            "count": 2
+          },
+          {
+            "name": "Questing Beast",
+            "count": 1
+          },
+          {
+            "name": "Abaddon Succubus",
+            "count": 2
+          },
+          {
+            "name": "Atlantean Fate",
+            "count": 1
+          },
+          {
+            "name": "Pied Piper of Hameln",
+            "count": 1
+          },
+          {
+            "name": "Selfsame Simulacrum",
+            "count": 1
+          },
+          {
+            "name": "Ring of Morrigan",
+            "count": 1
+          },
+          {
+            "name": "Amulet of Niniane",
+            "count": 1
+          },
+          {
+            "name": "Four Waters of Paradise",
+            "count": 1
+          },
+          {
+            "name": "Abundance",
+            "count": 2
+          },
+          {
+            "name": "Order of the Sacred Oak",
+            "count": 3
+          },
+          {
+            "name": "Call of the Sea",
+            "count": 2
+          },
+          {
+            "name": "Acid Rain",
+            "count": 1
+          },
+          {
+            "name": "Aquamarine Core",
+            "count": 1
+          },
+          {
+            "name": "The Green Knight",
+            "count": 1
+          },
+          {
+            "name": "Plague of Frogs",
+            "count": 1
+          },
+          {
+            "name": "Mesmerism",
+            "count": 1
+          },
+          {
+            "name": "Lugbog Cat",
+            "count": 3
+          },
+          {
+            "name": "Adept Illusionist",
+            "count": 2
+          },
+          {
+            "name": "Archangel Raphael",
+            "count": 1
+          },
+          {
+            "name": "Arjaro Exorcist",
+            "count": 2
+          },
+          {
+            "name": "Craterize",
+            "count": 2
+          },
+          {
+            "name": "Autumn Unicorn",
+            "count": 3
+          },
+          {
+            "name": "Algor Omphalos",
+            "count": 1
+          },
+          {
+            "name": "Gargantula",
+            "count": 2
+          },
+          {
+            "name": "Sister Stefánia",
+            "count": 1
+          },
+          {
+            "name": "Archangel Michael",
+            "count": 1
+          },
+          {
+            "name": "Lilith",
+            "count": 1
+          },
+          {
+            "name": "Swap",
+            "count": 1
+          },
+          {
+            "name": "Kettletop Leprechaun",
+            "count": 2
+          },
+          {
+            "name": "Grapple Shot",
+            "count": 1
+          },
+          {
+            "name": "Mix Aqua",
+            "count": 1
+          },
+          {
+            "name": "Blink",
+            "count": 1
+          },
+          {
+            "name": "Lightning Bolt",
+            "count": 2
+          },
+          {
+            "name": "Magic Missiles",
+            "count": 1
+          },
+          {
+            "name": "Key to the City",
+            "count": 1
+          },
+          {
+            "name": "Onyx Core",
+            "count": 1
+          },
+          {
+            "name": "Hyperparasite",
+            "count": 1
+          },
+          {
+            "name": "Ruler of Thul",
+            "count": 1
+          }
+        ],
+        "collection": [
+          {
+            "name": "Avatar of Earth",
+            "count": 1
+          },
+          {
+            "name": "Ironclad",
+            "count": 1
+          },
+          {
+            "name": "Sorcerer",
+            "count": 1
+          },
+          {
+            "name": "Archimago",
+            "count": 1
+          },
+          {
+            "name": "Pathfinder",
+            "count": 1
+          },
+          {
+            "name": "Witch",
+            "count": 1
+          },
+          {
+            "name": "Deathspeaker",
+            "count": 1
+          },
+          {
+            "name": "Enchantress",
+            "count": 1
+          },
+          {
+            "name": "Waveshaper",
+            "count": 1
+          },
+          {
+            "name": "Interrogator",
+            "count": 1
+          }
+        ]
+      },
+      "deckSource": {
+        "label": "Official frozen event decklist",
+        "url": "https://sorcerytcg.com/events/cmvrgzj9w004x08l0myf1wpen/players",
+        "publisher": "Erik’s Curiosa"
+      }
+    },
+    {
+      "name": "Christian J",
+      "deckName": "Smooth criminal",
+      "deck": {
+        "avatar": "Necromancer",
+        "atlas": [
+          {
+            "name": "Dark Tower",
+            "count": 1
+          },
+          {
+            "name": "Gothic Tower",
+            "count": 1
+          },
+          {
+            "name": "Lone Tower",
+            "count": 1
+          },
+          {
+            "name": "Watchtower",
+            "count": 2
+          },
+          {
+            "name": "Lighthouse",
+            "count": 3
+          },
+          {
+            "name": "Babbling Brook",
+            "count": 3
+          },
+          {
+            "name": "Joyous Garde",
+            "count": 1
+          },
+          {
+            "name": "Troll Bridge",
+            "count": 3
+          },
+          {
+            "name": "Bureau of Occult Control",
+            "count": 2
+          },
+          {
+            "name": "Garden of Eden",
+            "count": 1
+          },
+          {
+            "name": "Gilman House",
+            "count": 1
+          },
+          {
+            "name": "Mismanaged Mortuary",
+            "count": 2
+          },
+          {
+            "name": "River Rapids",
+            "count": 2
+          },
+          {
+            "name": "Thin Ice",
+            "count": 3
+          },
+          {
+            "name": "Wuthering Heights",
+            "count": 2
+          },
+          {
+            "name": "Floodplain",
+            "count": 1
+          },
+          {
+            "name": "Innsmouth Dock",
+            "count": 1
+          }
+        ],
+        "spellbook": [
+          {
+            "name": "Pollimorph",
+            "count": 2
+          },
+          {
+            "name": "Daperyll Vampire",
+            "count": 3
+          },
+          {
+            "name": "Grapple Shot",
+            "count": 3
+          },
+          {
+            "name": "Whirling Blades",
+            "count": 3
+          },
+          {
+            "name": "Fey Changeling",
+            "count": 2
+          },
+          {
+            "name": "Ruler of Thul",
+            "count": 1
+          },
+          {
+            "name": "Selfsame Simulacrum",
+            "count": 2
+          },
+          {
+            "name": "Atlantean Fate",
+            "count": 1
+          },
+          {
+            "name": "Coy Nixie",
+            "count": 3
+          },
+          {
+            "name": "Lugbog Cat",
+            "count": 3
+          },
+          {
+            "name": "Mesmerism",
+            "count": 1
+          },
+          {
+            "name": "Ring of Morrigan",
+            "count": 1
+          },
+          {
+            "name": "Shapeshift",
+            "count": 2
+          },
+          {
+            "name": "Sir Pelleas",
+            "count": 1
+          },
+          {
+            "name": "The Green Knight",
+            "count": 1
+          },
+          {
+            "name": "Swap",
+            "count": 2
+          },
+          {
+            "name": "Abaddon Succubus",
+            "count": 2
+          },
+          {
+            "name": "Archangel Raphael",
+            "count": 1
+          },
+          {
+            "name": "Dank Omphalos",
+            "count": 1
+          },
+          {
+            "name": "Dormant Monstrosity",
+            "count": 2
+          },
+          {
+            "name": "Failed Mutation",
+            "count": 2
+          },
+          {
+            "name": "Gnarled Wendigo",
+            "count": 3
+          },
+          {
+            "name": "Lacuna Entity",
+            "count": 2
+          },
+          {
+            "name": "Order of the Sacred Oak",
+            "count": 3
+          },
+          {
+            "name": "Pied Piper of Hameln",
+            "count": 1
+          },
+          {
+            "name": "Sacred Stag",
+            "count": 2
+          },
+          {
+            "name": "Meat Hook",
+            "count": 1
+          },
+          {
+            "name": "Symmetric Suffering",
+            "count": 1
+          },
+          {
+            "name": "Pnakotic Manuscript",
+            "count": 1
+          },
+          {
+            "name": "Highland Princess",
+            "count": 1
+          },
+          {
+            "name": "Lilith",
+            "count": 1
+          },
+          {
+            "name": "Adept Illusionist",
+            "count": 2
+          },
+          {
+            "name": "Scatter",
+            "count": 3
+          }
+        ],
+        "collection": [
+          {
+            "name": "Disenchant",
+            "count": 1
+          },
+          {
+            "name": "Grapple Shot",
+            "count": 1
+          },
+          {
+            "name": "Drown",
+            "count": 1
+          },
+          {
+            "name": "Riptide",
+            "count": 1
+          },
+          {
+            "name": "Horrible Hybrids",
+            "count": 4
+          },
+          {
+            "name": "Murder of Crows",
+            "count": 1
+          },
+          {
+            "name": "Zap!",
+            "count": 1
+          }
+        ]
+      },
+      "deckSource": {
+        "label": "Official frozen event decklist",
+        "url": "https://sorcerytcg.com/events/cmvrgzj9w004x08l0myf1wpen/players",
+        "publisher": "Erik’s Curiosa"
+      }
+    }
+  ],
+  "sources": [
+    {
+      "label": "Official final-round result",
+      "url": "https://sorcerytcg.com/events/cmvrgzj9w004x08l0myf1wpen/round",
+      "publisher": "Erik’s Curiosa"
+    },
+    {
+      "label": "Official final standings and frozen decklists",
+      "url": "https://sorcerytcg.com/events/cmvrgzj9w004x08l0myf1wpen",
+      "publisher": "Erik’s Curiosa"
+    },
+    {
+      "label": "Official Sunday finals livestream",
+      "url": "https://www.youtube.com/watch?v=nIvqOMrVc0M",
+      "publisher": "SorceryTCG"
+    },
+    {
+      "label": "Official November15 Top8 announcement linking Sunday stream",
+      "url": "https://bsky.app/profile/sorcerytcg.bsky.social/post/3n2eagoaijr26",
+      "publisher": "SorceryTCG"
+    },
+    {
+      "label": "Official event card-pool announcement",
+      "url": "https://sorcerytcg.com/news/experience-avatar-of-the-realm",
+      "publisher": "SorceryTCG"
+    }
+  ],
+  "studyMoments": [
+    {
+      "title": "Threshold sequencing",
+      "summary": "Commentary highlights Air threshold shortages in the three-element Imposter deck.",
+      "question": "Which site sequence unlocks your next decisive spell?",
+      "source": {
+        "label": "3:08:31 — Finals commentary",
+        "url": "https://www.youtube.com/watch?v=nIvqOMrVc0M",
+        "publisher": "SorceryTCG",
+        "timestampSeconds": 11311
+      }
+    },
+    {
+      "title": "Resource denial",
+      "summary": "Garden of Eden limits the draw engine available through a Sorcerer mask.",
+      "question": "Should you answer the restriction before changing masks?",
+      "source": {
+        "label": "3:12:20 — Finals commentary",
+        "url": "https://www.youtube.com/watch?v=nIvqOMrVc0M",
+        "publisher": "SorceryTCG",
+        "timestampSeconds": 11540
+      }
+    },
+    {
+      "title": "Swing effects",
+      "summary": "Atlantean Fate changes the board while shutting down site abilities.",
+      "question": "Which opposing and friendly abilities would your aura suppress?",
+      "source": {
+        "label": "3:16:34 — Finals commentary",
+        "url": "https://www.youtube.com/watch?v=nIvqOMrVc0M",
+        "publisher": "SorceryTCG",
+        "timestampSeconds": 11794
+      }
+    },
+    {
+      "title": "Survive Death’s Door",
+      "summary": "Benjamin reaches Death’s Door; commentators consider mask-based escape and recovery.",
+      "question": "Which line prevents the next death blow?",
+      "source": {
+        "label": "3:36:19 — Finals commentary",
+        "url": "https://www.youtube.com/watch?v=nIvqOMrVc0M",
+        "publisher": "SorceryTCG",
+        "timestampSeconds": 12979
+      }
+    },
+    {
+      "title": "Turn defense into pressure",
+      "summary": "Mesmerism accompanies a comeback that leaves both Avatars at Death’s Door.",
+      "question": "Can your survival play also create a winning threat?",
+      "source": {
+        "label": "3:45:14 — Finals commentary",
+        "url": "https://www.youtube.com/watch?v=nIvqOMrVc0M",
+        "publisher": "SorceryTCG",
+        "timestampSeconds": 13514
+      }
+    },
+    {
+      "title": "Ward sequencing",
+      "summary": "Commentators emphasize needing separate hits against a warded death-blow target.",
+      "question": "What removes Ward before your finishing hit?",
+      "source": {
+        "label": "3:49:12 — Finals commentary",
+        "url": "https://www.youtube.com/watch?v=nIvqOMrVc0M",
+        "publisher": "SorceryTCG",
+        "timestampSeconds": 13752
+      }
+    }
+  ],
+  "notes": "Exact frozen tournament submissions. The event did not permit Frost Mage vs Lavamancer cards. Automatic finals captions were reviewed for study prompts; no full replay or hidden-information record has been verified. Study matches use current implemented rules rather than reconstructing event play."
+}

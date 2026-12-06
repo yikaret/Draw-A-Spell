@@ -16,6 +16,11 @@ export const RampProfile: Profile = {
     useAllManaBias: 0.25,
     thresholdProgress: 1.1,
     protectAvatar: 0.8,
+    boardPowerLead: 0.75,
+    handAdvantage: 0.8,
+    positionalControl: 0.7,
+    overextensionRisk: -1.0,
+    threatConversion: 1.0,
   },
   drawPolicy: {
     earlyAtlasBiasTurns: 5,

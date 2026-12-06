@@ -1,8 +1,10 @@
 // src/ai/simpleRulesAdapter.ts
-// Minimal adapter + tiny pure "engine" so the CPU can start doing things now.
-// Expand/replace with your real engine as you go.
+// MANUAL GUIDE: List candidate actions and predict their outcomes on a copied
+// game view for the AI. This is not the live rules engine. Change shared rules
+// in App.tsx and keep this model in step when they affect AI decisions.
 
 import { RulesAdapter } from './rulesAdapter';
+import { isUnknownCardSlot } from './observation';
 import {
   Action,
   GameState,
@@ -37,30 +39,6 @@ function setGameOver(next: GameState, winner: PlayerID | undefined, reason: stri
   pushLog(next, `GAME OVER — ${reason}${winner ? ` | Winner: ${winner}` : ''}`);
 }
 
-// check lethal after any action
-function checkAvatarLethal(next: GameState): void {
-  const [a, b] = Object.keys(next.players);
-  const pa = next.players[a];
-  const pb = next.players[b];
-  if (pa.avatar.life <= 0 && pb.avatar.life <= 0) { setGameOver(next, undefined, 'Double lethal'); return; }
-  if (pa.avatar.life <= 0) { setGameOver(next, b, 'Avatar reduced to 0'); return; }
-  if (pb.avatar.life <= 0) { setGameOver(next, a, 'Avatar reduced to 0'); return; }
-}
-
-
-function manhattan(a: Location, b: Location) {
-  return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
-}
-
-function stepToward(from: Location, to: Location, bounds: {w:number; h:number}): Location[] {
-  // Take a single 4-dir step that reduces distance if possible
-  const candidates: Location[] = [
-    { x: from.x + Math.sign(to.x - from.x), y: from.y, region: from.region },
-    { x: from.x, y: from.y + Math.sign(to.y - from.y), region: from.region },
-  ];
-  return candidates.filter(p => p.x >= 0 && p.y >= 0 && p.x < bounds.w && p.y < bounds.h);
-}
-
 function neighbors(state: GameState, loc: Location): Location[] {
   const n: Location[] = [
     { x: loc.x + 1, y: loc.y, region: loc.region },
@@ -71,20 +49,17 @@ function neighbors(state: GameState, loc: Location): Location[] {
   return n.filter(p => p.x >= 0 && p.y >= 0 && p.x < state.grid.width && p.y < state.grid.height);
 }
 
-function isTileEmpty(state: GameState, loc: Location): boolean {
-  for (const p of Object.values(state.players)) {
-    if (p.avatar && locEq(p.avatar.location, loc)) return false;
-    if (p.units.some(u => locEq(u.location, loc))) return false;
-    if (p.sites.some(s => locEq(s.location, loc) && s.controller)) return false; // occupied site
-  }
-  return true;
-}
-
 function locationHasSite(state: GameState, loc: Location): boolean {
   for (const p of Object.values(state.players)) {
     if (p.sites.some(s => locEq(s.location, loc) && s.controller)) return true;
   }
   return false;
+}
+
+function locationHasAnySite(state: GameState, loc: Location): boolean {
+  return Object.values(state.players).some(player =>
+    player.sites.some(site => site.location.x === loc.x && site.location.y === loc.y),
+  );
 }
 
 function isUnitSlotFree(state: GameState, loc: Location): boolean {
@@ -110,21 +85,6 @@ function canUnitEnter(state: GameState, unit: Unit, loc: Location): boolean {
     if (region === 'void') return unitHasKeyword(unit, 'voidwalk');
   }
   return false;
-}
-
-function unitsAt(state: GameState, loc: Location): Unit[] {
-  const arr: Unit[] = [];
-  for (const p of Object.values(state.players)) {
-    for (const u of p.units) if (locEq(u.location, loc)) arr.push(u);
-  }
-  return arr;
-}
-
-function enemyUnitsAdj(state: GameState, me: PlayerID, loc: Location): Unit[] {
-  const opp = otherPlayer(state, me);
-  const oppUnits = state.players[opp].units;
-  const adj = neighbors(state, loc);
-  return oppUnits.filter(u => adj.some(a => locEq(a, u.location)));
 }
 
 function thresholdsMet(available: Threshold | undefined, required: Threshold | undefined): boolean {
@@ -159,8 +119,8 @@ function legalSitePlays(state: GameState, me: PlayerID): Action[] {
   const meView = state.players[me];
   const avatar = meView.avatar;
   if (!avatar || avatar.tapped) return [];
-  const siteCardId = meView.hand.atlas[0]; // super basic: if we have any site, consider the first
-  if (!siteCardId) return [];
+  const siteCardIds = meView.hand.atlas.filter(id => !isUnknownCardSlot(id));
+  if (siteCardIds.length === 0) return [];
 
   const candidates: Location[] = [];
   const mustPlayOpeningSite = state.turnFlags?.[me]?.mustPlayOpeningSite === true;
@@ -172,19 +132,23 @@ function legalSitePlays(state: GameState, me: PlayerID): Action[] {
   }
 
   if (!mustPlayOpeningSite) {
-    for (const loc of neighbors(state, avatar.location)) {
-      if (isTileEmpty(state, loc)) {
-        candidates.push(loc);
+    const anchors = [avatar.location, ...meView.sites.map(site => site.location)];
+    for (const anchor of anchors) {
+      for (const loc of neighbors(state, anchor)) {
+        if (!locationHasAnySite(state, loc)) candidates.push(loc);
       }
     }
   }
 
-  return candidates.map(loc => ({
-    type: 'AvatarPlayOrDrawSite' as const,
-    choice: 'play' as const,
-    siteCardId,
-    location: loc,
-  }));
+  const uniqueCandidates = candidates.filter((candidate, index) =>
+    candidates.findIndex(loc => locEq(loc, candidate)) === index,
+  );
+  return siteCardIds.flatMap(siteCardId => uniqueCandidates.map(loc => ({
+      type: 'AvatarPlayOrDrawSite' as const,
+      choice: 'play' as const,
+      siteCardId,
+      location: loc,
+    })));
 }
 
 function legalCastMinions(state: GameState, me: PlayerID): Action[] {
@@ -254,129 +218,31 @@ function legalCastMinions(state: GameState, me: PlayerID): Action[] {
   return actions;
 }
 
-function legalAttacksVsAvatarOrSites(state: GameState, me: PlayerID): Action[] {
-  if (state.phase !== 'main' || state.activePlayer !== me) return [];
-  const meView = state.players[me];
-  const oppId = otherPlayer(state, me);
-  const oppView = state.players[oppId];
-  const actions: Action[] = [];
-
-  for (const u of meView.units) {
-    if (u.tapped || u.summonedThisTurn) continue;
-
-    const canEnter = (loc: Location) => canUnitEnter(state, u, loc);
-    const adjs = neighbors(state, u.location);
-
-    // Adjacent enemy avatar
-    const avatarLoc = oppView.avatar.location;
-    if (adjs.some(l => locEq(l, avatarLoc)) && canEnter(avatarLoc)) {
-      actions.push({
-        type: 'MoveAndAttack',
-        unitId: u.id,
-        path: [avatarLoc],
-        attack: { kind: 'avatar', playerId: oppId }
-      });
-      continue;
-    }
-
-    // Adjacent enemy units
-    const adjEnemies = enemyUnitsAdj(state, me, u.location);
-    for (const enemy of adjEnemies) {
-      if (!canEnter(enemy.location)) continue;
-      actions.push({
-        type: 'MoveAndAttack',
-        unitId: u.id,
-        path: [enemy.location],
-        attack: { kind: 'unit', unitId: enemy.id }
-      });
-    }
-
-    // Adjacent enemy sites
-    const adjSite = oppView.sites.find(s => adjs.some(a => locEq(a, s.location)) && canEnter(s.location));
-    if (adjSite) {
-      actions.push({
-        type: 'MoveAndAttack',
-        unitId: u.id,
-        path: [adjSite.location],
-        attack: { kind: 'site', siteId: adjSite.id }
-      });
-      continue;
-    }
-
-    // Otherwise move toward avatar
-    const steps = stepToward(u.location, oppView.avatar.location, { w: state.grid.width, h: state.grid.height })
-      .filter(loc => isUnitSlotFree(state, loc) && canEnter(loc));
-    if (steps.length) {
-      actions.push({
-        type: 'MoveAndAttack',
-        unitId: u.id,
-        path: [steps[0]]
-      });
-    }
-  }
-
-  return actions;
-}
-
-
+// This fallback only knows ordinary one-step geometry; the live client
+// replaces these roots with board-engine actions before searching. Never
+// synthesize a melee attack on someone a second square beyond the destination.
 function legalMovesAndAttacks(state: GameState, me: PlayerID): Action[] {
   if (state.phase !== 'main' || state.activePlayer !== me) return [];
-  const meView = state.players[me];
-  const oppId = otherPlayer(state, me);
-  const oppView = state.players[oppId];
+  const p = state.players[me], foe = otherPlayer(state,me), enemies = state.players[foe];
+  const av = p.avatar;
+  const actors: Unit[] = [...p.units, {
+    id:av.id,controller:me,cardId:av.id,tapped:av.tapped,canTapForAbilities:!av.tapped,
+    power:av.baseAttack,location:av.location,
+  }];
   const actions: Action[] = [];
-
-  for (const u of meView.units) {
-    if (u.tapped || u.summonedThisTurn) continue;
-    const canEnter = (loc: Location) => canUnitEnter(state, u, loc);
-    // Move 1 step into empty neighbor; attack if enemy is adjacent after move or already adjacent
-    const adjs = neighbors(state, u.location);
-
-    // Attack without moving if already adjacent to enemy
-    const adjacentEnemies = enemyUnitsAdj(state, me, u.location);
-    for (const enemy of adjacentEnemies) {
-      if (!canEnter(enemy.location)) continue;
-      actions.push({
-        type: 'MoveAndAttack',
-        unitId: u.id,
-        path: [enemy.location],
-        attack: { kind: 'unit', unitId: enemy.id } as Target
-      });
-    }
-
-    // Try simple one-step moves into empty tiles
-    for (const step of adjs) {
-      if (!isUnitSlotFree(state, step)) continue;
-      if (!canEnter(step)) continue;
-      // Attack after moving if enemy then adjacent
-      const wouldBeAdjEnemies = enemyUnitsAdj(state, me, step);
-      if (wouldBeAdjEnemies.length) {
-        for (const enemy of wouldBeAdjEnemies) {
-          actions.push({
-            type: 'MoveAndAttack',
-            unitId: u.id,
-            path: [step],
-            attack: { kind: 'unit', unitId: enemy.id } as Target
-          });
-        }
-      } else {
-        const enemySiteAtStep = oppView.sites.find(s => locEq(s.location, step));
-        if (enemySiteAtStep) {
-          actions.push({
-            type: 'MoveAndAttack',
-            unitId: u.id,
-            path: [step],
-            attack: { kind: 'site', siteId: enemySiteAtStep.id }
-          });
-          continue;
-        }
-        // Or just move (no attack field)
-        actions.push({
-          type: 'MoveAndAttack',
-          unitId: u.id,
-          path: [step],
-        });
-      }
+  for (const u of actors) {
+    if (u.tapped || !u.canTapForAbilities || (u.id===av.id && state.turnFlags?.[me]?.mustPlayOpeningSite)) continue;
+    for (const to of [u.location,...neighbors(state,u.location)]) {
+      const staying=locEq(to,u.location);
+      if (!staying && !canUnitEnter(state,u,to)) continue;
+      const move = {type:'MoveAndAttack' as const,unitId:u.id,path:[to]};
+      if (!staying) actions.push(move);
+      if (locEq(enemies.avatar.location,to)) actions.push({...move,attack:{kind:'avatar',playerId:foe}});
+      for (const enemy of enemies.units) if (locEq(to,enemy.location) && !unitHasKeyword(enemy,'stealth') &&
+        (!unitHasKeyword(enemy,'airborne') || unitHasKeyword(u,'airborne')))
+        actions.push({...move,attack:{kind:'unit',unitId:enemy.id}});
+      for(const site of enemies.sites) if(site.controller===foe && locEq(site.location,to))
+        actions.push({...move,attack:{kind:'site',siteId:site.id}});
     }
   }
   return actions;
@@ -404,8 +270,12 @@ function drawOneCard(next: GameState, player: PlayerID, deck: 'atlas' | 'spellbo
     setGameOver(next, opp, `Decked on ${deck} draw`);
     return;
   }
-  const cardId = lib.shift()!;           // pull top card
-  p.hand[deck].push(cardId);             // add to hand
+  const cardId = lib.shift()!;
+  // Only an explicitly revealed top has a face. Its public type determines
+  // the destination (a Magician can draw a Site from their Spellbook).
+  const known = !isUnknownCardSlot(cardId) ? next.cardIndex?.[cardId] : undefined;
+  p.hand[known ? (known.type === 'site' ? 'atlas' : 'spellbook') : deck].push(cardId);
+  if (known) (p.handInfo ??= {})[cardId] = known;
   // mark draw for this turn
   if (!next.turnFlags) next.turnFlags = {};
   next.turnFlags[player] = { ...(next.turnFlags[player] ?? {}), drewThisTurn: true };
@@ -426,7 +296,7 @@ function placeSite(next: GameState, player: PlayerID, siteCardId: string, locati
   const thresholds = info?.threshold ?? {};
   // Create a simple site
   const newSite: Site = {
-    id: `site-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    id: `site-${siteCardId}`,
     controller: player,
     location,
     thresholds: { ...thresholds },
@@ -434,7 +304,7 @@ function placeSite(next: GameState, player: PlayerID, siteCardId: string, locati
   p.sites.push(newSite);
   if (
     next.turnFlags?.[player]?.mustPlayOpeningSite &&
-    locEq(location, p.avatar.location)
+    location.x === p.avatar.location.x && location.y === p.avatar.location.y
   ) {
     next.turnFlags[player] = {
       ...next.turnFlags[player],
@@ -455,36 +325,45 @@ function placeSite(next: GameState, player: PlayerID, siteCardId: string, locati
   }
 }
 
-function moveUnit(next: GameState, player: PlayerID, unitId: string, path: Location[]) {
-  const u = next.players[player].units.find(x => x.id === unitId);
-  if (!u) return;
-  if (path.length) u.location = path[path.length - 1];
-  u.tapped = true;
-}
-
-function dealCombat(next: GameState, attackerPlayer: PlayerID, unitId: string, target: Target | undefined) {
-  if (!target) return;
-
-  const me = attackerPlayer;
-  const opp = otherPlayer(next, me);
-  const myUnit = next.players[me].units.find(u => u.id === unitId);
-  if (!myUnit || myUnit.power == null) return;
-
-  if (target.kind === 'unit') {
-    const enemy = next.players[opp].units.find(u => u.id === target.unitId);
-    if (!enemy) return;
-    // super naive: attacker kills enemy if attacker power >= enemy power; otherwise enemy survives
-    if ((myUnit.power ?? 0) >= (enemy.power ?? 0)) {
-      next.players[opp].units = next.players[opp].units.filter(u => u.id !== enemy.id);
+/** Forecast a single declared strike, never a terminal just because life hit
+ * zero. The target is protected for the remainder of the turn it hits zero.
+ * Siege is life loss, which cannot itself deliver a Death Blow. Defense,
+ * replacements and interrupts are resolved only by the actual board engine. */
+function projectCombat(next: GameState, me: PlayerID, action: Extract<Action,{type:'MoveAndAttack'}>) {
+  const foe = otherPlayer(next,me), own = next.players[me], enemy = next.players[foe];
+  const actor = own.avatar.id===action.unitId ? own.avatar : own.units.find(u=>u.id===action.unitId);
+  if (!actor || actor.tapped) return;
+  const to=action.path[action.path.length-1] ?? actor.location, attack=action.attack;
+  const target = attack?.kind==='unit' ? enemy.units.find(u=>u.id===attack.unitId)
+    : attack?.kind==='avatar' && attack.playerId===foe ? enemy.avatar : undefined;
+  const site = attack?.kind==='site' ? enemy.sites.find(s=>s.id===attack.siteId && s.controller===foe) : undefined;
+  // Explicit targets must still occupy the proposed battle location.
+  if (attack && (!target && !site || !locEq((target ?? site)!.location,to))) return;
+  actor.location = {...to}; actor.tapped=true;
+  const power=(u:Unit|Avatar)=>Math.max(0,'life' in u ? u.baseAttack??0 : u.power??0);
+  const deaths:PlayerID[]=[];
+  const hit=(u:Unit|Avatar,n:number,lethal=false,lifeLoss=false)=>{
+    if (n<=0) return;
+    if ('life' in u) {
+      if (u.deathsDoor || u.life===0) {
+        if (!lifeLoss && !u.deathProofThisTurn) deaths.push(u.controller);
+      } else {
+        u.life=Math.max(0,u.life-n);
+        if (!u.life) {u.deathsDoor=true;u.deathProofThisTurn=true;}
+      }
     } else {
-      // chip: reduce enemy power (placeholder)
-      enemy.power = Math.max(0, (enemy.power ?? 0) - (myUnit.power ?? 0));
-      if ((enemy.power ?? 0) === 0) {
-        next.players[opp].units = next.players[opp].units.filter(u => u.id !== enemy.id);
+      u.remainingHealth = (u.remainingHealth ?? u.power ?? 0)-n;
+      if (u.remainingHealth<=0 || lethal) {
+        const owner=next.players[u.controller]; owner.units=owner.units.filter(token=>token.id!==u.id);
       }
     }
-  }
-  // NOTE: add avatar/site targeting later
+  };
+  if (site) { hit(enemy.avatar,power(actor),false,true); return; }
+  if (!target) return;
+  const strike=power(actor),counter=power(target);
+  hit(target,strike,!('life' in actor) && unitHasKeyword(actor,'lethal'));
+  hit(actor,counter,!('life' in target) && unitHasKeyword(target,'lethal'));
+  if (deaths.length) setGameOver(next,deaths.length===2 ? undefined : otherPlayer(next,deaths[0]),'Death Blow');
 }
 
 function passToNextPhaseOrPlayer(next: GameState) {
@@ -495,13 +374,12 @@ function passToNextPhaseOrPlayer(next: GameState) {
   }
   if (next.phase === 'main') {
     // End turn: untap, rotate active player, reset flags
-    for (const p of Object.values(next.players)) {
-      p.avatar.tapped = false;
-      for (const u of p.units) u.tapped = false;
-    }
+    for (const p of Object.values(next.players)) p.avatar.deathProofThisTurn=false;
     const ids = Object.keys(next.players);
     const idx = ids.indexOf(next.activePlayer);
-    next.activePlayer = ids[(idx + 1) % ids.length];
+    next.activePlayer = ids[(idx + 1) % ids.length]; next.turn++;
+    const incoming=next.players[next.activePlayer]; incoming.avatar.tapped=false;
+    for (const u of incoming.units) {u.tapped=false;u.summonedThisTurn=false;u.canTapForAbilities=true;}
     next.phase = 'start';
     if (!next.turnFlags) next.turnFlags = {};
     // clear drewThisTurn for the new active player
@@ -527,7 +405,6 @@ export function createSimpleRulesAdapter(): RulesAdapter {
   actions.push(...legalSitePlays(state, playerId));
   actions.push(...legalCastMinions(state, playerId));
   actions.push(...legalMovesAndAttacks(state, playerId));
-  actions.push(...legalAttacksVsAvatarOrSites(state, playerId));
   actions.push(...legalEndTurn(state, playerId));
   return actions;
 },
@@ -552,7 +429,7 @@ export function createSimpleRulesAdapter(): RulesAdapter {
         const keywords = info?.keywords ? [...info.keywords] : [];
 
         const newUnit: Unit = {
-          id: `u-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+          id: `unit-${cardId}`,
           controller: player,
           cardId,
           location: at,
@@ -560,13 +437,10 @@ export function createSimpleRulesAdapter(): RulesAdapter {
           canTapForAbilities: false,
           power: inferredPower,
           keywords,
+          summonedThisTurn: true,
         };
         p.units.push(newUnit);
       }
-
-        function damageAvatar(next: GameState, player: PlayerID, amount: number) {
-        next.players[player].avatar.life = Math.max(0, next.players[player].avatar.life - amount);
-        }
 
       switch (action.type) {
         case 'Draw': {
@@ -577,40 +451,31 @@ export function createSimpleRulesAdapter(): RulesAdapter {
             }
         case 'AvatarPlayOrDrawSite': {
             if (action.choice === 'play' && action.siteCardId && action.location) {
+                if (isUnknownCardSlot(action.siteCardId)) return next;
                 tapAvatar(next, me);
                 placeSite(next, me, action.siteCardId, action.location);
                 pushLog(next, `${me} played a site`);
+            } else if (action.choice === 'draw' && !next.players[me].avatar.tapped && next.players[me].library?.atlas.length) {
+                tapAvatar(next,me);
+                drawOneCard(next,me,'atlas');
             }
-            checkAvatarLethal(next);
             return next;
             }
         case 'CastSpell': {
+            if (isUnknownCardSlot(action.cardId)) return next;
             const loc = action.targets && action.targets[0] && action.targets[0].kind === 'location'
                 ? action.targets[0].location : undefined;
             if (loc) {
                 summonMinion(next, me, action.cardId, loc);
                 pushLog(next, `${me} cast a minion: ${action.cardId}`);
             }
-            checkAvatarLethal(next);
             return next;
             }
 
         case 'MoveAndAttack': {
-            moveUnit(next, me, action.unitId, action.path ?? []);
-            dealCombat(next, me, action.unitId, action.attack);
-            if (action.attack && action.attack.kind === 'avatar') {
-                const atk = next.players[me].units.find(u => u.id === action.unitId)?.power ?? 0;
-                damageAvatar(next, action.attack.playerId, atk);
-                pushLog(next, `${me} hit avatar ${action.attack.playerId} for ${atk}`);
-            } else if (action.attack && action.attack.kind === 'site') {
-                const opp = otherPlayer(next, me);
-                const atk = next.players[me].units.find(u => u.id === action.unitId)?.power ?? 0;
-                damageAvatar(next, opp, atk);
-                pushLog(next, `${me} damaged an enemy site (proxy ${atk})`);
-            }
-            checkAvatarLethal(next);
-            return next;
-            }
+          projectCombat(next,me,action);
+          return next;
+        }
 
         case 'ActivateAbility': {
           // TODO: hook into your real engine’s ability resolver

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   availableMana, beginCastFromHand, getArtifactCurrentPosition, grantUnitStealth, grantWard,
   jormungandLocations, mapRowToCard, pickUpArtifacts, resolvePendingPlayOnCell,
-  startGameForTest, unitArrayAtRegion, unitCannotBeModified, wardCount, withModalQueueForTest,
+  refreshJormungandOccupancy, startGameForTest, unitArrayAtRegion, unitCannotBeModified, wardCount, withModalQueueForTest,
   type Artifact, type Card, type Game, type Token,
 } from './App';
 import { runSpell } from './abilities/spells';
@@ -62,6 +62,27 @@ async function shapeshiftFromHand(game: Game, x: number, y: number) {
 }
 
 describe('Jormungand transformation is a footprint change, not an entry', () => {
+  it('retains the physical perimeter when Magellan Globe connects opposite edges', async () => {
+    const game = realm(), form = jormungand();
+    const serpent = skeleton(game, 2, 2);
+    game.decks[1].spellbook = [form];
+    await shapeshiftFromHand(game, serpent.x, serpent.y);
+    const perimeter = jormungandLocations(game);
+
+    const globe: Artifact = {
+      id: 'globe', kind: 'Artifact', name: 'Magellan Globe', owner: 1, player: 1,
+      x: 2, y: 2, region: 'surface', carriedBy: null,
+    };
+    game.artifacts.push(globe);
+    game.board[2][2].artifacts.push(globe);
+    refreshJormungandOccupancy(game);
+    expect(jormungandLocations(game)).toEqual(perimeter);
+    expect(serpent).toMatchObject({ _multiTileLocations: perimeter, damage: 0 });
+    expect(unitArrayAtRegion(game, 0, 0, 'underground')).toContain(serpent);
+    expect(unitArrayAtRegion(game, 2, 2, 'surface')).not.toContain(serpent);
+    expect(game.cemetery[1]).not.toContainEqual(expect.objectContaining({ name: form.name }));
+  });
+
   it.each(['interior', 'already in outer Hollows'] as const)('reconciles the board immediately from %s', async startingAt => {
     const game = realm(), form = jormungand();
     const x = startingAt === 'interior' ? 2 : 0, y = startingAt === 'interior' ? 2 : 0;

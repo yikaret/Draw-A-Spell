@@ -3716,33 +3716,7 @@ registerSpells([
   },
 },
 
-{
-  code: 'POISON_NOVA',
-  targeting: 'none',
-  resolve(ctx) {
-    const g: any = ctx.state;
-    const pid: any = ctx.pid;
-    const caster = findCaster(g, pid);
-    if (!caster) { pushLog(g, 'Poison Nova fizzles — no caster found.'); return; }
-    let affected = 0;
-    const applyDamage = () => {
-      for (let y = caster.y - 1; y <= caster.y + 1; y++) for (let x = caster.x - 1; x <= caster.x + 1; x++) {
-        if (!insideBoard(g, x, y)) continue;
-        const units = [...unitsAtTileInRegion(g, x, y, caster.region ?? 'surface')];
-        for (const unit of units) {
-          if (unit.kind !== 'Avatar' && !(unit.id === caster.id && unit.player === pid)) {
-            damage(g, unit, 1, { sourceElement: 'Poison', lethal: true });
-            affected++;
-          }
-        }
-      }
-    };
-    const batch = getSpellHostHelpers()?.withSimultaneousDamage;
-    if (batch) batch(g, applyDamage);
-    else applyDamage();
-    pushLog(g, `Poison Nova envenoms ${affected} nearby minion(s).`);
-  },
-},
+// POISON_NOVA is registered by the board host to use the actual caster and realm edges.
 
 // Incinerate is resolved by the board host against the chosen region.
 
@@ -4167,31 +4141,6 @@ registerSpells([
     const hand = g.handSpells?.[pid] ?? (g.handSpells[pid] = []);
     hand.push(pick);
     pushLog(g, `Rescue returns ${pick.name} to your hand.`);
-  },
-},
-
-{
-  code: 'MESMERISM',
-  targeting: 'click-unit',
-  async resolve(ctx, params) {
-    if (params.kind !== 'click') return;
-    const g: any = ctx.state;
-    const pid: any = ctx.pid;
-    const caster = findCaster(g, pid);
-    if (!caster) { pushLog(g, 'Mesmerism fizzles — no caster found.'); return; }
-    const region = g.viewRegion;
-    const unit = await chooseMagicUnit(ctx,'Mesmerism',unitsAtTileInRegion(g,params.x,params.y,region).filter((u:any)=>u.kind!=='Avatar'));
-    if (!unit) return false;
-    if (_chebyshev(caster.x, caster.y, unit.x, unit.y) > 1) { pushLog(g, 'Mesmerism: target must be nearby.'); return; }
-    ctx.chooseUnits?.([unit]);
-    if(!getSpellHostHelpers()?.updateUnitControlGrant?.(g,unit,pid,'permanent'))unit.player = pid;
-    _tapUnit(g, unit);
-    if (_canGainStealth(unit)) {
-      _grantStealth(g, unit);
-    } else {
-      pushLog(g, `${unit.name} cannot gain Stealth (suppressed).`);
-    }
-    pushLog(g, `${unit.name} is mesmerized into your service.`);
   },
 },
 

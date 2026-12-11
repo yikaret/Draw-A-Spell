@@ -2,12 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   ancientThawCard, applyAtlanteanFateEffect, artifactIsSilenced, availableMana, banishUnitInstance, beginTurnForTest, capturePermafrostDisables, damageUnit,
   disableUnitUntilNextTurn, hummingHummocksProtects, iceAgeDisablesAt, isMinionDisabledHere,
-  moveUnitTo, processReleasedAuraEnd, processReleasedAuraStart, resolveAncientThaw, resolveFrostBreath,
+  moveUnitTo, processReleasedAuraEnd, processReleasedAuraStart, resolveAncientThaw, resolveFrostBreath, restoreEnchantressAnimatedAuras,
   frostBreathPattern, runPlacedSiteGenesisForTest, startGameForTest, unitCanCastFrostBreath,
-  unitIsSilenced, neighborsFor, resolveImmediateSpell, siteAbilitiesSuppressedAt, withLiveGameProviderForTest,
+  unitIsSilenced, neighborsFor, resolveImmediateSpell, siteAbilitiesSuppressedAt, withLiveGameProviderForTest, withModalQueueForTest,
   type Artifact, type Card, type Game, type PlayerId, type Region, type Site, type Token,
 } from './App';
 import { getSpellAbility } from './abilities/spells';
+import { getAvatarAbility } from './abilities/avatars';
 import { trackAuraSourceCard } from './aura.helpers';
 
 type UnitCard = Extract<Card, { kind: 'Unit' }>;
@@ -31,6 +32,18 @@ function unit(g: Game, x: number, y: number, changes: Partial<Token> = {}, sourc
 function aura(g: Game, name: string, x = 1, y = 1, player: PlayerId = 1) {
   const entry: Game['auras'][number] = { id: `aura-${name}`, kind: 'Aura', name, player, cost: 6, threshold: {}, element: 'Water', shape: name === 'Rite of Eruption' ? 'single' : '2x2', anchor: { x, y } };
   g.auras.push(entry); return entry;
+}
+async function animateAura(g: Game, entry: Game['auras'][number]) {
+  g.avatars[1].name = 'Enchantress';
+  const magic: Extract<Card, { kind: 'Spell' }> = { id: 'animate-aura', kind: 'Spell', name: 'Zap!', element: 'Air', cost: 0, threshold: {} };
+  await withLiveGameProviderForTest(g, () => withModalQueueForTest(request => {
+    if (request.title !== 'Enchantress') throw new Error(request.title);
+    if (request.kind === 'confirm') request.resolve(true);
+    else if (request.kind === 'single') request.resolve(g.auras.indexOf(entry));
+    else throw new Error(request.kind);
+  }, () => getAvatarAbility('Enchantress')!.beforeCardResolve!({ state: g, pid: 1 }, magic)));
+  expect(g.auras).not.toContain(entry);
+  return g.board[entry.anchor.y][entry.anchor.x].units.find((u): u is Token => u.kind === 'Token' && u.name === entry.name)!;
 }
 function artifact(g: Game, x: number, y: number, name = 'Test artifact'): Artifact {
   const art: Artifact = { id: name, kind: 'Artifact', name, player: 1, owner: 1, x, y, region: 'surface' };
@@ -192,6 +205,13 @@ describe('Humming Hummocks', () => {
 });
 
 describe('Man-made Ice Age and Permafrost', () => {
+  async function animateIceAge(g: Game) {
+    const ice = aura(g, 'Man-made Ice Age', 1, 1, 2);
+    const animated = await animateAura(g, ice);
+    expect(g.auras).toHaveLength(0);
+    return { ice, animated };
+  }
+
   it('Ice Age continuously disables only minions and artifacts atop its 2x2 sites', () => {
     const g = setup(), ice = aura(g, 'Man-made Ice Age'); const frozen = unit(g, 1, 1), below = unit(g, 1, 1, { region: 'underwater' }), outside = unit(g, 3, 1);
     expect(isMinionDisabledHere(g, frozen)).toBe(true); expect(isMinionDisabledHere(g, below)).toBe(false); expect(isMinionDisabledHere(g, outside)).toBe(false);
@@ -199,6 +219,72 @@ describe('Man-made Ice Age and Permafrost', () => {
     const frozenArtifact = artifact(g, 2, 2); const submergedArtifact = artifact(g, 2, 2, 'Submerged relic'); submergedArtifact.region = 'underwater';
     expect(artifactIsSilenced(g, frozenArtifact)).toBe(true); expect(artifactIsSilenced(g, submergedArtifact)).toBe(false);
     g.auras = g.auras.filter(a => a !== ice); expect(isMinionDisabledHere(g, frozen)).toBe(false);
+  });
+  it('keeps freezing while animated and self-disabled, following its current footprint until restoration', async () => {
+    const g = setup();
+    const oldFootprint = unit(g, 1, 2), newFootprint = unit(g, 3, 2);
+    const underwater = unit(g, 3, 2, { region: 'underwater' });
+    const relic = artifact(g, 2, 2), outsideRelic = artifact(g, 3, 1, 'New footprint relic');
+    const { ice, animated } = await animateIceAge(g);
+
+    expect(animated.player).toBe(ice.player);
+    expect(isMinionDisabledHere(g, animated)).toBe(true);
+    expect(isMinionDisabledHere(g, oldFootprint)).toBe(true);
+    expect(artifactIsSilenced(g, relic)).toBe(true);
+    expect(isMinionDisabledHere(g, newFootprint)).toBe(false);
+
+    // A disabled minion cannot step itself, but can still be moved forcibly.
+    expect(moveUnitTo(g, animated, 2, 1, 'surface', { teleport: true })).toBe(true);
+    expect(isMinionDisabledHere(g, animated)).toBe(true);
+    expect(isMinionDisabledHere(g, oldFootprint)).toBe(false);
+    expect(isMinionDisabledHere(g, newFootprint)).toBe(true);
+    expect(isMinionDisabledHere(g, underwater)).toBe(false);
+    expect(artifactIsSilenced(g, outsideRelic)).toBe(true);
+
+    g.turnNumber += 2;
+    restoreEnchantressAnimatedAuras(g, 1);
+    expect(g.auras).toMatchObject([{ id: ice.id, anchor: { x: 2, y: 1 } }]);
+    expect(isMinionDisabledHere(g, newFootprint)).toBe(true);
+    expect(isMinionDisabledHere(g, oldFootprint)).toBe(false);
+  });
+  it('distinguishes an independent silence from its own disabling aura', async () => {
+    const g = setup(), frozen = unit(g, 1, 2);
+    const { animated } = await animateIceAge(g);
+    expect(isMinionDisabledHere(g, frozen)).toBe(true);
+
+    Object.assign(g, { _tempSilencedUnits: { [animated.id]: g.turnNumber } });
+    expect(unitIsSilenced(g, animated)).toBe(true);
+    expect(isMinionDisabledHere(g, animated)).toBe(false);
+    expect(isMinionDisabledHere(g, frozen)).toBe(false);
+
+    g.turnNumber++;
+    expect(isMinionDisabledHere(g, animated)).toBe(true);
+    expect(isMinionDisabledHere(g, frozen)).toBe(true);
+  });
+  it('Silence continues to silence itself and other affected minions when animated, until independently disabled', async () => {
+    const g = setup(), nearby = unit(g, 2, 2), outside = unit(g, 3, 2);
+    const silence = aura(g, 'Silence'); silence.effect = { silence: true };
+    const animated = await animateAura(g, silence);
+    expect(unitIsSilenced(g, animated)).toBe(true);
+    expect(unitIsSilenced(g, nearby)).toBe(true);
+    expect(unitIsSilenced(g, outside)).toBe(false);
+
+    expect(disableUnitUntilNextTurn(g, animated, 1, 'Frost Breath')).toBe(true);
+    expect(isMinionDisabledHere(g, animated)).toBe(true);
+    expect(unitIsSilenced(g, nearby)).toBe(false);
+  });
+  it.each(['Silence', 'Man-made Ice Age'])('uses the original aura order when %s and the other animated aura would remove each other', async older => {
+    const g = setup(), nearby = unit(g, 2, 2);
+    const newer = older === 'Silence' ? 'Man-made Ice Age' : 'Silence';
+    const first = aura(g, older), second = aura(g, newer);
+    (older === 'Silence' ? first : second).effect = { silence: true };
+
+    // Reverse the animation order to make sure gaining the minion type
+    // doesn't change the timestamp of the ability that was already in play.
+    await animateAura(g, second);
+    await animateAura(g, first);
+    expect(unitIsSilenced(g, nearby)).toBe(older === 'Silence');
+    expect(isMinionDisabledHere(g, nearby)).toBe(older === 'Man-made Ice Age');
   });
   it('replaces timed disable expiry until the minion leaves Permafrost', () => {
     const g = setup(); g.board[1][1].site = site('Permafrost'); const frozen = unit(g, 1, 1);

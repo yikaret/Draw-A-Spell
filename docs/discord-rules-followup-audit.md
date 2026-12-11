@@ -77,3 +77,16 @@ Release regressions:
 - **2×2 Polar travel:** `src/discordOversizedPolarAction.test.ts` expands the single-step fix to multi-step Move & Attack, Defend, Second Wind, Tactical Move, Whirling Blades, and Leap Attack. The side choice resolves before another step or combat. Irregular footprints and simultaneous exchanges do not use the 2×2 planner. [As If Connected](https://sorcerytcg.com/codex/78dc99c6-354e-4bb0-86d6-e2f62bcb1e5b)
 
 December release verification: **3,155 tests passed across 257 files**, including 26 new cases since the November 30 checkpoint. TypeScript and the production build passed.
+
+## December 8–10 follow-up
+
+Compared the [December discussions](https://discord.com/channels/769359301466652693/878464163612086282) with the published card text and Codex, then checked the game actions or focused regressions that apply.
+
+- **Animated Ice Age and Silence.** An animated aura retains its aura type. Disabling or silencing itself does not erase the effect already being applied. An independent source can still suppress it. [Effects Cannot Remove Themselves](https://sorcerytcg.com/codex/aa624e74-7c3e-4622-8471-03e05b576c52?sub=d7f8566cf01c) · `src/remainingAurasSites2026.test.ts`
+- **Mesmerism.** A legal control transfer leaves the target's owner, tap state, and existing marks alone. Doom of Dilmun's protection from modification does not prevent a change of controller. A hostile Ward can still stop a legal targeted effect. [Ownership and Control](https://sorcerytcg.com/codex/40fc4dfb-0290-4f9e-9f98-4ad5b28ccc8f) · `src/mesmerismRules.test.ts`
+- **Flaming Sword.** Ward prevents damage to the struck unit, not the strike's splash. Each other enemy at that location takes the modified splash amount, subject to its own defenses. [Flaming Sword](https://sorcerytcg.com/cards/flaming_sword) · `src/phase04FireWaterAudit.test.ts`
+- **Redmane Hyena and Gilman House.** The resolved permanent Demon and +2 power modifiers follow the same minion when its physical card is replaced. The alternate form uses its own printed base power; wounds and readiness are not reset. [Transform](https://sorcerytcg.com/codex/c27cbd3f-39d3-46b0-8133-37063e86df7e) · `src/bureauSiteInterrupts.test.ts`
+- **Poison Nova.** Use the actual caster's nearby locations, including when a buried Omphalos casts it instead of an Avatar. A connected realm seam does not connect different regions. `src/poisonNovaRules.test.ts`
+- **No change — Jormungand and Magellan Globe.** DrawASpell retains its physical-perimeter interpretation; the Globe adds connections, not a different Jormungand footprint. This remains an engine interpretation of the unresolved discussion, not a published interaction ruling. `src/jormungandTransform.test.ts`
+
+Other checked behaviors already match the discussion: entering Smokestacks loses to an older active Smokestacks; Sphere of Animosity stops Pathfinder's move without undoing the site play; Realm-Eater clears one digestion per activation; and Archimago pays Bureau access separately from the copy's casting cost. Common Sense puts a searched card into hand without drawing, so Garden of Eden does not block it.

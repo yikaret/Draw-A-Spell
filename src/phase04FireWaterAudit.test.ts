@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   applyFloodplainFlood, availableMana, beginCastFromHand, damageUnit, endTurnForTest, grantWard,
   handleUnitSummoned, isSiteWater, moveUnitTo, resolvePendingPlayOnCell, runPlacedSiteGenesisForTest,
-  startGameForTest, strikeDamagePlus, threshold, withModalQueueForTest,
+  startGameForTest, strikeDamagePlus, threshold, wardCount, withModalQueueForTest, withSimultaneousDamage,
   type Artifact, type Card, type Game, type Token,
 } from './App';
 import { runSpell } from './abilities/spells';
@@ -226,5 +226,46 @@ describe('Phase 4 fire, water, and Genesis rules', () => {
     damageUnit(g, primary, 2, { sourceUnit: bearer, isRangedStrike: false, isDamage: true });
     expect([ally.damage, primary.damage, other.damage]).toEqual([2, 2, 4]);
     expect(g.log.some(line => line.includes('strike damage to Enemy bystander'))).toBe(false);
+  });
+
+  it.each(['minion', 'Avatar'] as const)('Flaming Sword splashes the modified strike despite Ward on the struck %s', async kind => {
+    const g = setup(), bearer = add(g, 'Bearer', 1, 1, { power: 2 });
+    const primary = kind === 'Avatar' ? relocateAvatar(g, 2, 2, 1) : add(g, 'Enemy target', 2, 1, { player: 2 });
+    const other = add(g, 'Enemy bystander', 2, 1, { player: 2 });
+    const wardedOther = add(g, 'Warded bystander', 2, 1, { player: 2 });
+    const ally = add(g, 'Friendly bystander', 2, 1);
+    const below = add(g, 'Underground bystander', 2, 1, { player: 2, region: 'underground' });
+    sword(g, bearer, 'sword');
+    grantWard(primary, 1, g);
+    grantWard(wardedOther, 1, g);
+    expect(await runSpell(g, 1, magic('Critical Strike'), { kind: 'immediate' })).toBe(true);
+
+    damageUnit(g, primary, strikeDamagePlus(g, bearer), { sourceUnit: bearer, isRangedStrike: kind === 'Avatar' });
+
+    expect(wardCount(primary)).toBe(0);
+    expect(primary.kind === 'Avatar' ? primary.life : primary.damage).toBe(kind === 'Avatar' ? 20 : 0);
+    expect(other.damage).toBe(6);
+    expect(wardCount(wardedOther)).toBe(0);
+    expect([wardedOther.damage, ally.damage, below.damage]).toEqual([0, 0, 0]);
+    expect(g.log.some(line => line.includes('strike damage to Enemy bystander'))).toBe(false);
+  });
+
+  it('Flaming Sword still splashes a simultaneous strike absorbed by an already-broken Ward', () => {
+    const g = setup();
+    const bearer = add(g, 'Sword bearer', 1, 1, { power: 2 });
+    const coDefender = add(g, 'Other defender', 1, 1, { power: 2 });
+    const primary = add(g, 'Warded attacker', 2, 1, { player: 2 });
+    const other = add(g, 'Enemy bystander', 2, 1, { player: 2 });
+    sword(g, bearer, 'sword');
+    grantWard(primary, 1, g);
+    const simultaneousWardBreaks = new Set<string>();
+    withSimultaneousDamage(g, () => {
+      damageUnit(g, primary, 2, { sourceUnit: coDefender, isRangedStrike: false, simultaneousWardBreaks });
+      damageUnit(g, primary, strikeDamagePlus(g, bearer), { sourceUnit: bearer, isRangedStrike: false, simultaneousWardBreaks });
+    });
+    expect([wardCount(primary), primary.damage, other.damage]).toEqual([0, 0, 3]);
+
+    damageUnit(g, primary, 0, { sourceUnit: bearer, isRangedStrike: false });
+    expect(other.damage).toBe(3);
   });
 });

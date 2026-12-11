@@ -1,6 +1,7 @@
 import {describe,expect,it} from 'vitest';
 import {spendMana} from './App';
 import {activateElderRuins, activateGilmanHouse, availableMana, forcePlaceSite, handleUnitSummoned, replaceErsatzFromCollection, resolveAncientThaw, resolveMoveAndAttack, runPlacedSiteGenesisForTest, settleTriggeredWork, startGameForTest, withLiveGameProviderForTest, withModalQueueForTest,type Card,type Game,type Token} from './App';
+import { grantUnitStealth, strikeDamagePlus, unitHasSubtype, unitThresholdHPPlus } from './App';
 type Aura=Game['auras'][number];
 
 type U=Extract<Card,{kind:'Unit'}>;
@@ -75,6 +76,43 @@ describe('replacement / action declarations at the actual zone-choice boundary',
      r.resolve(mode==='cancel'?null:b.id);},async()=>{done=await activateGilmanHouse(g,1,1,1);});
    expect(done).toBe(mode==='paid'||mode==='late');expect(charged(g)).toBe(done?1:0);
    expect(g.decks[1].collection).toEqual(done?[a]:[a,b]);if(done){expect(old.name).toBe(b.name);expect(g.banished[2][0].name).toBe('Original');}
+ });
+ it.each(['current', 'older saved game'] as const)('keeps Redmane Hyena’s earned power and Demon type through Gilman House (%s)', async version => {
+   const g = world();
+   bureau(g, false);
+   g.board[1][1].site!.name = 'Gilman House';
+   const hyena = token(g, 'Redmane Hyena', 1, 1, { power: 4, atk: 4, def: 4, subTypes: ['Beast'] });
+   g.cemetery[2] = [{ ...corpse('Demon meal'), subTypes: ['Demon'] }];
+   g.decks[1].collection = [{ ...corpse('Horrible Hybrids'), power: 3, subTypes: ['Monster'] }];
+   Object.assign(g, { _cpuPlayerIds: [1] });
+   await settleTriggeredWork(g, () => summons(g, hyena));
+   expect([strikeDamagePlus(g, hyena), unitThresholdHPPlus(g, hyena)]).toEqual([6, 6]);
+   if (version === 'older saved game') {
+     delete hyena._redmanePowerBonus;
+     Object.assign(hyena, { power: 6, atk: 6, def: 6 });
+   }
+   expect(grantUnitStealth(g, hyena)).toBe(true);
+   Object.assign(hyena, { damage: 1, tapped: true, summonedThisTurn: false });
+
+   expect(await activateGilmanHouse(g, 1, 1, 1)).toBe(true);
+   expect(hyena).toMatchObject({ name: 'Horrible Hybrids', damage: 1, tapped: true, summonedThisTurn: false, power: 3 });
+   expect([strikeDamagePlus(g, hyena), unitThresholdHPPlus(g, hyena)]).toEqual([5, 5]);
+   expect(unitHasSubtype(g, hyena, 'Demon')).toBe(true);
+   expect(unitHasSubtype(g, hyena, 'Monster')).toBe(true);
+   expect(unitHasSubtype(g, hyena, 'Beast')).toBe(false);
+   expect(hyena.stealth).toBe(true);
+ });
+ it('does not charge for Gilman House when the only minion cannot be transformed', async () => {
+   const g = world();
+   g.board[1][1].site!.name = 'Gilman House';
+   const protectedMinion = token(g, 'The Doom of Dilmun');
+   Object.assign(protectedMinion, { _srcCard: { ...corpse(protectedMinion.name), text: "Can't be banished, destroyed, or modified." } });
+   const hybrid = corpse('Horrible Hybrids');
+   g.decks[1].collection = [hybrid];
+   const before = availableMana(g, 1);
+   expect(await activateGilmanHouse(g, 1, 1, 1)).toBe(false);
+   expect(availableMana(g, 1)).toBe(before);
+   expect(g.decks[1].collection).toEqual([hybrid]);
  });
  it.each(['paid','decline','skip summon','stale Lady','stale corpse','add','remove','empty'] as const)('Lady of the Lake declares its access before its optional summon: %s',async mode=>{
    const g=world(),t=token(g,'The Lady of the Lake'),a=corpse('Mortal');g.cemetery[1]=mode==='empty'?[]:[a];if(mode==='add')bureau(g,false);

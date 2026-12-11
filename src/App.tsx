@@ -8980,6 +8980,13 @@ function buildPendingTargetOverlay(g: Game): PendingTargetOverlay {
         const casters = sourceUnitId ? [directLightningCaster(g, pid, sourceUnitId)] :
           spellcasterCandidates(g, pid, { element: spell.element, threshold: spell.threshold }).unique;
         for (const caster of casters) for (const target of fireHarpoonTargets(g, pid, caster)) addLegal(target.x, target.y);
+      } else if (code === 'MESMERISM') {
+        const pid = pendingPlay.pid;
+        const casters = sourceUnitId ? [directLightningCaster(g, pid, sourceUnitId)] :
+          spellcasterCandidates(g, pid, { element: spell.element, threshold: spell.threshold }).unique;
+        for (const caster of casters) {
+          for (const target of phaseSixSpellTargets(g, pid, caster, region, code, true)) addLegal(target.x, target.y);
+        }
       } else if (code === 'BACKSTAB') {
         const pid = pendingPlay.pid;
         const casters = pendingPlay.forcedCasterId || pendingPlay.source === 'algor' || pendingPlay.source === 'morgana'
@@ -9232,6 +9239,7 @@ export type Avatar = {
 export type Token = {
   id: string; kind: 'Token'; name: string; element: Elem; player: PlayerId; x: number; y: number; region: Region; tapped: boolean
   power?: number; atk?: number; def?: number; damage?: number
+  _redmanePowerBonus?: number;
   rarity?: Rarity
   airborne?: boolean; burrowing?: boolean; submerge?: boolean; voidwalk?: boolean
   avatarQuestEnteredZone?: AvatarQuestMapId
@@ -21986,11 +21994,18 @@ function applyUnitDamage(g: Game, u: Unit, dmg: number, opts?: DamageOpts) {
 
   // Some effects deal several independently modified packets in one event.
   // A Ward broken by any packet prevents all other packets in that event.
-  if (opts?.simultaneousWardBreaks?.has(u.id)) return;
-  if (isWardedEffective(g, u) && breakWardOn(u)) {
-    opts?.simultaneousWardBreaks?.add(u.id);
-    const targetName = u.kind === 'Avatar' ? `Player ${u.player}'s Avatar` : ((u as Token).name ?? 'the unit');
-    g.log.unshift(`Ward protects ${targetName} and breaks.`);
+  const wardAlreadyBroke = opts?.simultaneousWardBreaks?.has(u.id);
+  if (wardAlreadyBroke || (isWardedEffective(g, u) && breakWardOn(u))) {
+    if (!wardAlreadyBroke) {
+      opts?.simultaneousWardBreaks?.add(u.id);
+      const targetName = u.kind === 'Avatar' ? `Player ${u.player}'s Avatar` : ((u as Token).name ?? 'the unit');
+      g.log.unshift(`Ward protects ${targetName} and breaks.`);
+    }
+    // Ward prevents this unit's damage, not the strike. The sword still
+    // splashes the modified strike packet; each bystander defends separately.
+    if (opts?.sourceUnit && !opts.redirected && !opts.flamingSwordSplash && optsIndicateStrike(opts)) {
+      applyFlamingSwordSplash(g, opts.sourceUnit, u, dmg);
+    }
     return;
   }
 
@@ -29967,13 +29982,13 @@ for(const code of ['PSIONIC_BLAST','OCCULT_RITUAL'] as const)registerSpell({code
   for(const u of victims)if(findUnitOnBoardById(g,u.id))disableUnitUntilNextTurn(g,u,pid,'Psionic Blast',{sourceUnit:caster,sourceMagic:true});
   g.log.unshift('Psionic Blast deals 1 to each minion here and disables the survivors.');return true;
 }});
-type PhaseSixTargetSpell = 'INTO_THE_ABYSS' | 'INFILTRATE' | 'POLLIMORPH' | 'SATANIC_PANIC' | 'TRIAL_BY_FIRE';
-const phaseTargetName=(code:PhaseSixTargetSpell)=>({INTO_THE_ABYSS:'Into the Abyss',INFILTRATE:'Infiltrate',POLLIMORPH:'Pollimorph',SATANIC_PANIC:'Satanic Panic',TRIAL_BY_FIRE:'Trial by Fire'})[code];
+type PhaseSixTargetSpell = 'INTO_THE_ABYSS' | 'INFILTRATE' | 'MESMERISM' | 'POLLIMORPH' | 'SATANIC_PANIC' | 'TRIAL_BY_FIRE';
+const phaseTargetName=(code:PhaseSixTargetSpell)=>({INTO_THE_ABYSS:'Into the Abyss',INFILTRATE:'Infiltrate',MESMERISM:'Mesmerism',POLLIMORPH:'Pollimorph',SATANIC_PANIC:'Satanic Panic',TRIAL_BY_FIRE:'Trial by Fire'})[code];
 function phaseSixSpellTargets(g:Game,pid:PlayerId,caster:Unit,region:Region,code:PhaseSixTargetSpell,declare=false){
   if(caster.region!==region)return [];
   const options:{x:number;y:number;region:Region;unit:Token}[]=[];
   for(let y=0;y<g.height;y++)for(let x=0;x<g.width;x++)for(const u of unitArrayAtRegion(g,x,y,region)){
-    if((code==='POLLIMORPH'||code==='TRIAL_BY_FIRE') && !(multiTileLocations(caster)??[caster]).some(loc=>loc.region===region&&cardEffectCoords(g,loc.x,loc.y,'nearby').some(([nx,ny])=>nx===x&&ny===y)))continue;
+    if((code==='POLLIMORPH'||code==='TRIAL_BY_FIRE'||code==='MESMERISM') && !(multiTileLocations(caster)??[caster]).some(loc=>loc.region===region&&cardEffectCoords(g,loc.x,loc.y,'nearby').some(([nx,ny])=>nx===x&&ny===y)))continue;
     if(u.kind==='Avatar'||(code==='SATANIC_PANIC'&&unitHasSubtype(g,u,'Demon'))||(code==='INFILTRATE'&&u.player===pid)||enemyTargetingBlocked(g,u,pid,{observer:caster,ignoreWard:true,spellName:phaseTargetName(code)}))continue;
     options.push({x,y,region,unit:u});
   }
@@ -29986,16 +30001,27 @@ async function phaseSixChooseTarget(g:Game,pid:PlayerId,caster:Unit,x:number,y:n
 }
 /** These spells target one physical minion before payment. Ward consumes the
  * hostile effect, not the cast; a lost target never transfers to its neighbor. */
-for(const code of ['INFILTRATE','INTO_THE_ABYSS','POLLIMORPH','TRIAL_BY_FIRE'] as const)registerSpell({code,targeting:'click-unit',async resolve(ctx,p){
+for(const code of ['INFILTRATE','INTO_THE_ABYSS','MESMERISM','POLLIMORPH','TRIAL_BY_FIRE'] as const)registerSpell({code,targeting:'click-unit',async resolve(ctx,p){
   if(p.kind!=='click')return false;
   const g=ctx.state as Game,pid=ctx.pid as PlayerId,caster=directLightningCaster(g,pid,p.casterId),region=p.targetRegion??regionFromView(g);
   const declared=p.declaredUnitTargets?.[0], id=declared??await phaseSixChooseTarget(g,pid,caster,p.x,p.y,region,code);
   if(!id)return false;
-  const locate=(s:Game)=>phaseSixSpellTargets(s,pid,caster,region,code).find(pos=>pos.unit.id===id)?.unit;
+  const locate=(s:Game)=>{
+    const currentCaster = code==='MESMERISM' ? directLightningCaster(s,pid,caster.id) : caster;
+    return currentCaster.id===caster.id ? phaseSixSpellTargets(s,pid,currentCaster,region,code).find(pos=>pos.unit.id===id)?.unit : undefined;
+  };
   const live=matchingTurnAfterChoice(g,g.turn,g.turnNumber),target=live&&locate(live);
   if(!live||!target)return !!declared;
   ctx.chooseUnits?.([target],live);
   if(target.player!==pid && isWardedEffective(live,target)&&breakWardOn(target)){live.log.unshift(`Ward protects ${target.name}.`);return true;}
+  if(code==='MESMERISM'){
+    // Control changes in its own layer: do not change ownership, alter the
+    // unit's abilities/marks, or tap it (including when it can't be modified).
+    updateUnitControlGrant(live,target,pid,'permanent');
+    live.log.unshift(target.player===pid ? `${target.name} is mesmerized into your service.` :
+      `Mesmerism affects ${target.name}, but Player ${target.player} still controls it.`);
+    return true;
+  }
   if(code==='TRIAL_BY_FIRE'){damageUnit(live,target,3,{isDamage:true,sourceElement:'Fire'});live.log.unshift('Trial by Fire scorches '+target.name+'.');return true;}
   if(code==='POLLIMORPH'){
     if(unitCannotBeModified(live,target)||hummingHummocksProtects(live,target))return true;
@@ -30786,6 +30812,37 @@ registerSpell({
     if (!dir || !caster) return false;
     const hits = dealCardinalFireGrid(g, caster, dir, FIREBREATHING_GRID);
     g.log.unshift(`Firebreathing hits ${hits} occupied location(s) toward ${dir}.`);
+    requestGameSync?.();
+    return true;
+  },
+});
+
+registerSpell({
+  code: 'POISON_NOVA',
+  targeting: 'none',
+  resolve(ctx, params) {
+    if (params.kind !== 'immediate') return false;
+    const g = ctx.state as Game, pid = ctx.pid as PlayerId;
+    const casterId = params.casterId ?? (g as any)._currentSpellCasting?.casterId ??
+      (g as any)._lastCasterId ?? g.avatars[pid].id;
+    // An Omphalos is the caster, even underground or carried; it doesn't
+    // borrow its controller's Avatar as the origin of its spell.
+    const omphalos = casterId.startsWith('ALG_') ? findAlgorArtifactById(g, casterId.slice(4)) : null;
+    const origin = omphalos ? getArtifactCurrentPosition(g, omphalos) : novaRayOrigin(g, pid, casterId);
+    if (!origin) { g.log.unshift('Poison Nova fizzles — no caster found.'); return false; }
+    const victims = new Map<string, Token>();
+    for (const [x, y] of cardEffectCoords(g, origin.x, origin.y, 'nearby')) {
+      for (const unit of unitArrayAtRegion(g, x, y, origin.region)) {
+        if (unit.kind !== 'Avatar' && unit.id !== casterId &&
+          (!omphalos || infusionAutomatonSourceArtifact(g, unit)?.id !== omphalos.id)) {
+          victims.set(unit.id, unit);
+        }
+      }
+    }
+    withSimultaneousDamage(g, () => {
+      for (const unit of victims.values()) damageUnit(g, unit, 1, { sourceElement: 'Poison', sourceMagic: true, isDamage: true, lethal: true });
+    });
+    g.log.unshift(`Poison Nova envenoms ${victims.size} nearby minion(s).`);
     requestGameSync?.();
     return true;
   },
@@ -39055,9 +39112,69 @@ export function hummingHummocksProtects(g: Game, card: Unit | Site | Artifact | 
   });
 }
 
+type AuraSuppression = 'silence' | 'disable';
+
+function auraSuppression(aura: Aura): AuraSuppression | null {
+  if (aura.name === 'Man-made Ice Age') return 'disable';
+  if (aura.name === 'Silence' && aura.effect?.silence) return 'silence';
+  return null;
+}
+
+const probingAnimatedAuraSuppression = new WeakSet<Game>();
+function animatedAuraSuppressesAt(g: Game, kind: AuraSuppression, x: number, y: number): boolean {
+  if (probingAnimatedAuraSuppression.has(g)) return false;
+  const candidates: Array<{ token: Token; aura: Aura; mode: AuraSuppression; area: Aura }> = [];
+  for (const row of g.board) for (const cell of row) for (const token of cell.units) {
+    if (token.kind !== 'Token' || (token.name !== 'Man-made Ice Age' && token.name !== 'Silence')) continue;
+    const aura = (token as Token & { _enchantressAura?: { aura: Aura } })._enchantressAura?.aura;
+    const mode = aura && auraSuppression(aura);
+    if (!aura || !mode || aura.name !== token.name || (token.region !== 'surface' && token.region !== 'void') ||
+        candidates.some(source => source.token.id === token.id)) continue;
+    candidates.push({ token, aura, mode, area: { ...aura, anchor: { x: token.x, y: token.y } } });
+  }
+  if (!candidates.some(source => source.mode === kind)) return false;
+
+  // The two self-suppressing auras are still auras after animation. Evaluate
+  // independent effects first, without letting a source silence or disable
+  // the very ability now being applied (Codex: Effects Cannot Remove Themselves).
+  probingAnimatedAuraSuppression.add(g);
+  try {
+    const covers = (source: typeof candidates[number], tx: number, ty: number) =>
+      inside(g, tx, ty) && !!cellOf(g, tx, ty).site && auraCoversTile(g, source.area, tx, ty);
+    if (!candidates.some(source => source.mode === kind && covers(source, x, y))) return false;
+    const ready = candidates.filter(({ token, mode }) => !unitIsSilenced(g, token) &&
+      // Ice Age can acquire a Permafrost lock from its own freeze. Don't
+      // mistake that for a pre-existing disable of the aura's ability.
+      (mode === 'disable'
+        ? (onslaughtBonus(g, token) || !minionDisabledWithoutPermafrost(g, token))
+        : !isMinionDisabledHere(g, token)))
+      .sort((a, b) => animationTimestamp(a.aura) - animationTimestamp(b.aura));
+    const suppresses = (source: typeof candidates[number], other: typeof candidates[number]) =>
+      source !== other && other.token.region === 'surface' && !onslaughtBonus(g, other.token) &&
+      !hummingHummocksProtects(g, other.token) &&
+      (source.mode === 'silence'
+        ? !printedCardCannotBeModified(other.token) && (other.token as any)._onslaughtTurn !== g.turnNumber
+        : !unitCannotBeDisabled(g, other.token)) &&
+      covers(source, other.token.x, other.token.y);
+    while (ready.length) {
+      // Apply one-way dependencies first; if two can remove each other,
+      // preserve the older aura's original entry timestamp, not its animation order.
+      const next = ready.find(source => !ready.some(other => suppresses(other, source) && !suppresses(source, other))) ?? ready[0];
+      if (next.mode === kind && covers(next, x, y)) return true;
+      for (let i = ready.length - 1; i >= 0; i--) {
+        if (ready[i] === next || suppresses(next, ready[i])) ready.splice(i, 1);
+      }
+    }
+    return false;
+  } finally {
+    probingAnimatedAuraSuppression.delete(g);
+  }
+}
+
 export function iceAgeDisablesAt(g: Game, x: number, y: number, region: Region): boolean {
-  return region === 'surface' && inside(g, x, y) && !!cellOf(g, x, y).site &&
-    g.auras.some(aura => /^Man-made Ice Age$/i.test(aura.name) && auraCoversTile(g, aura, x, y));
+  if (region !== 'surface' || !inside(g, x, y) || !cellOf(g, x, y).site) return false;
+  return g.auras.some(aura => /^Man-made Ice Age$/i.test(aura.name) && auraCoversTile(g, aura, x, y)) ||
+    animatedAuraSuppressesAt(g, 'disable', x, y);
 }
 
 type PermafrostBinding = { siteId: string; x: number; y: number };
@@ -40867,6 +40984,12 @@ function applyUnitCardProfileToToken(
   card: Extract<Card, { kind: 'Unit' }>
 ): void {
   const existingStealthMark = !!token.stealth;
+  // Older saves baked the Hyena's bonus into the printed stats. Preserve it
+  // before replacing those stats, using the permanent Demon grant as evidence.
+  if (token.name === 'Redmane Hyena' && token._redmanePowerBonus == null &&
+      ((token as Token & { _permanentSubTypes?: string[] })._permanentSubTypes ?? []).some(type => /^demon$/i.test(type))) {
+    token._redmanePowerBonus = 2;
+  }
   token.name = card.name;
   Object.assign(token, {rarity:card.rarity,text:card.text,threshold:card.threshold,cost:card.cost,elements:(card as any).elements});
   token.element = card.element;
@@ -43942,10 +44065,9 @@ function resolveUnitEntry(g:Game,pid:PlayerId,token:Token,card:Extract<Card,{kin
           removedByPid[2].some(c => cardHasSubtypeForPlayer(g, 2, c, 'Demon'));
         const liveHyena=findTokenOnBoard(state,token.id)?.token;
         if (demonHit && liveHyena?.kind==='Token' && !unitCannotBeModified(state,liveHyena)) {
-          const bonus = 2;
-          const basePower = liveHyena.power ?? liveHyena.atk ?? 0;
-          liveHyena.power=basePower+bonus;if(typeof liveHyena.atk==='number')liveHyena.atk+=bonus;
-          if(typeof liveHyena.def==='number')liveHyena.def+=bonus;
+          // A resolved permanent bonus belongs to this minion, not to the
+          // printing currently representing it.
+          liveHyena._redmanePowerBonus = (liveHyena._redmanePowerBonus ?? 0) + 2;
           const perm=((liveHyena as any)._permanentSubTypes??=[]) as string[];
           if (!perm.some((s: string) => s.toLowerCase() === 'demon')) perm.push('Demon');
           const extras=((liveHyena as any)._extraSubTypes??=[]) as string[];
@@ -46984,24 +47106,22 @@ export async function activateGilmanHouse(g:Game,pid:PlayerId,x:number,y:number)
     cellOf(s,x,y).site?.controller===pid && !siteAbilitiesSuppressedAt(s,x,y) && (threshold(s,pid).Water??0)>=4;
   if(!legal(g))return false;
   const hybrids=(s:Game)=>(s.decks[pid].collection??[]).filter((c):c is Extract<Card,{kind:'Unit'}>=>c.kind==='Unit' && c.name==='Horrible Hybrids');
+  const targets=(s:Game)=>cellOf(s,x,y).units.filter((u):u is Token=>u.kind==='Token'&&!unitCannotBeModified(s,u));
   const select=async(s:Game,list:{id:string;name:string}[],message:string)=>{
     if(!list.length)return null;
     if(list.length===1||isCpuPlayer(s,pid))return list[0].id;
     return uiSelectOneForPid(pid,{title:'Gilman House',message,options:list.map(c=>({label:c.name,value:c.id})),allowCancel:true});
   };
-  const targetId=await select(g,cellOf(g,x,y).units.filter(u=>u.kind!=='Avatar'),'Transform which minion?');
+  const targetId=await select(g,targets(g),'Transform which minion?');
   if(!targetId)return false;
   const chosenId=await select(latestStateOr(g),hybrids(latestStateOr(g)),'Use which Horrible Hybrids from your collection?');
-  const live=latestStateOr(g),target=cellOf(live,x,y).units.find((u):u is Token=>u.kind!=='Avatar'&&u.id===targetId);
+  const live=latestStateOr(g),target=targets(live).find(u=>u.id===targetId);
   const chosen=hybrids(live).find(c=>c.id===chosenId);
   if(!legal(live)||!target||!chosen||!payBureauAccessCost(live,pid,'your collection'))return false;
   const collection=live.decks[pid].collection!;
   collection.splice(collection.indexOf(chosen),1);
-  const old=physicalCardOfMinion(target),name=target.name;
-  if(old && !(old as any)._tokenCard)recordBanishedCards(live,(target as any)._ownerPid??target.player,[old]);
-  delete (target as any)._physicalFormCard;
-  (target as any)._ownerPid=(chosen as any)._ownerPid??pid;
-  applyUnitCardProfileToToken(live,target,chosen);
+  const name=target.name;
+  transformIntoPhysicalForm(live,target,chosen,pid);
   live.log.unshift(`Gilman House transforms ${name} into ${chosen.name}.`);
   requestGameSync?.();return true;
 }
@@ -52423,6 +52543,8 @@ export async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
     const findBoilSite = (unit: Unit) => boilTargets(g, unit).find(target => target.x === x && target.y === y)?.site;
     const validLightningBoltCaster = (unit: Unit) => code !== 'LIGHTNING_BOLT' || (unit.region === targetRegion &&
       lightningBoltLocations(g, pid, unit.region).some(target => target.x === x && target.y === y));
+    const validMesmerismCaster = (unit: Unit) => code !== 'MESMERISM' ||
+      phaseSixSpellTargets(g, pid, unit, targetRegion, 'MESMERISM', true).some(target => target.x === x && target.y === y);
 
     let caster: Unit | null = null;
     if (!forcedCaster && source === 'morgana') {
@@ -52450,7 +52572,7 @@ export async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
       caster = /^Frost Breath$/i.test(spell.name) ? await pickFrostBreathCaster(g, pid) : anyAllyCaster
         ? await pickAnyAllyCaster(g, pid, spell, { target: { x, y, region: targetRegion } })
         : await pickSpellcaster(g, pid, { element: spell.element, threshold: spell.threshold,
-            eligible: caster => magicCasterCanMeetThreshold(g, pid, spell, caster) && validTwoStepCaster(caster) && validBuryCaster(caster) && validFreezeCaster(caster) && validSwapCaster(caster) && validLightningBoltCaster(caster) &&
+            eligible: caster => magicCasterCanMeetThreshold(g, pid, spell, caster) && validTwoStepCaster(caster) && validBuryCaster(caster) && validFreezeCaster(caster) && validSwapCaster(caster) && validLightningBoltCaster(caster) && validMesmerismCaster(caster) &&
               (code !== 'APPLY_ALKAHEST' || !!findAlkahestSite(caster)) &&
               (code !== 'BOIL' || !!findBoilSite(caster)) &&
               (code !== 'DISINTEGRATE' || disintegrateTargets(g, pid, caster, targetRegion).some(target => target.x === x && target.y === y)) &&
@@ -52465,6 +52587,10 @@ export async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
     }
     if (!validLightningBoltCaster(caster)) {
       cancelPendingPlay('Lightning Bolt needs a legal location in the caster’s region.');
+      return;
+    }
+    if (!validMesmerismCaster(caster)) {
+      cancelPendingPlay('Mesmerism needs a legal nearby minion in the caster’s region.');
       return;
     }
     if (!validFreezeCaster(caster)) {
@@ -52570,7 +52696,7 @@ export async function resolvePendingPlayOnCell(g: Game, x: number, y: number) {
     if(code==='TELEKINESIS'&&!teleTarget){cancelPendingPlay('Telekinesis needs a nearby artifact this caster can carry.');return;}
     const declaredJoust=code==='JOUST'?await chooseJoustPair(g,pid,x,y,targetRegion):undefined;
     if(code==='JOUST'&&!declaredJoust){cancelPendingPlay('Joust! returns to hand.');return;}
-    const phaseSixSpell=code==='INTO_THE_ABYSS'||code==='INFILTRATE'||code==='POLLIMORPH'||code==='SATANIC_PANIC'||code==='TRIAL_BY_FIRE'?code:undefined;
+    const phaseSixSpell=code==='INTO_THE_ABYSS'||code==='INFILTRATE'||code==='MESMERISM'||code==='POLLIMORPH'||code==='SATANIC_PANIC'||code==='TRIAL_BY_FIRE'?code:undefined;
     const declaredPhaseSix=phaseSixSpell?await phaseSixChooseTarget(g,pid,caster,x,y,targetRegion,phaseSixSpell):undefined;
     if(phaseSixSpell&&!declaredPhaseSix){cancelPendingPlay('Choose a legal minion in the caster’s region.');return;}
     const declaredInsult=code==='GRIEVOUS_INSULT'?await chooseInsult(g,pid,caster,x,y,targetRegion):undefined;
@@ -54675,7 +54801,7 @@ function tokenPowerPlus(g: Game, token: Token, mode: 'strike' | 'threshold'): nu
     if (owner != null && playerLostLifeThisTurn(g, owner)) effectiveBase += 2;
   }
 
-  let total = effectiveBase + temp + thulEdgeBonus(g,token);
+  let total = effectiveBase + temp + thulEdgeBonus(g,token) + (token._redmanePowerBonus ?? 0);
   if (/^Wolpertinger$/i.test(token.name ?? '')) {
     total += wolpertingerDeadBeastBonus(g, token.player as PlayerId);
   }
@@ -56744,6 +56870,13 @@ registerAbility('Enchantress', {
       && auraRegion(a) === gState.avatars[pid].region);
     if (auraIndex < 0) return;
     const aura = gState.auras[auraIndex];
+    if (auraSuppression(aura)) {
+      // Older saves lack these timestamps. Their aura list preserves entry
+      // order before the first animation removes a member from that list.
+      for (const entry of gState.auras) {
+        if (auraSuppression(entry) && !animationTimestamp(entry)) recordAnimationTimestamp(gState, entry);
+      }
+    }
     gState.auras.splice(auraIndex, 1);
 
     const anchor = { x: aura.anchor.x, y: aura.anchor.y };
@@ -85951,13 +86084,13 @@ function artifactMinionFormOf(unit: Unit | null | undefined): ArtifactMinionForm
   return (unit as (Unit & { _artifactMinionForm?: ArtifactMinionForm }) | null | undefined)?._artifactMinionForm;
 }
 
-function recordAnimationTimestamp(g: Game, piece: Artifact | Site | Unit): void {
+function recordAnimationTimestamp(g: Game, piece: Artifact | Site | Unit | Aura): void {
   const state = g as Game & { _animationTimestamp?: number };
   (piece as typeof piece & { _animationTimestamp?: number })._animationTimestamp =
     state._animationTimestamp = (state._animationTimestamp ?? 0) + 1;
 }
 
-function animationTimestamp(piece: Artifact | Site | Unit): number {
+function animationTimestamp(piece: Artifact | Site | Unit | Aura): number {
   return (piece as typeof piece & { _animationTimestamp?: number })._animationTimestamp ?? 0;
 }
 
@@ -88841,6 +88974,7 @@ function siteUnderDrought(g: Game, x: number, y: number): boolean {
 }
 
 function addAuraToRealm(g: Game, aura: Aura): void {
+  if (auraSuppression(aura) && !animationTimestamp(aura)) recordAnimationTimestamp(g, aura);
   if (!aura.effect?.flood && !aura.effect?.drought) {
     g.auras.push(aura);
     return;
@@ -89025,7 +89159,7 @@ export function unitIsSilenced(g: Game, u: Unit): boolean {
     const tiles = tilesOfAura2x2(g, aura.anchor);
     if (tiles.some(t => t.x === ux && t.y === uy)) return true;
   }
-  return false;
+  return animatedAuraSuppressesAt(g, 'silence', ux!, uy!);
 }
 function processDevilsEggAtEndOfTurn(g: Game) {
   for (const artifact of g.artifacts) {

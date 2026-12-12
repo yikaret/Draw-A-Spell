@@ -87988,7 +87988,9 @@ export async function resolveMoveAndAttack(
   };
   const attemptSiegeIfPossible = async () => {
     if (cannotAttack || bladeFollowup || freeCityAttack || whiteHartBlocksAttacksAt(g,to.x,to.y,to.region)) return;
-    if (!unitIsAlive(g, unit)) return;
+    // An Avatar at Death's Door still occupies the realm and can strike sites.
+    // Site strikes resolve as life loss, not a Death Blow to the controller.
+    if (!combatantStillInRealm(g, unit)) return;
     const tileCell = cellOf(g, to.x, to.y);
     const currentSite = tileCell.site;
     if (!currentSite || currentSite.controller == null || currentSite.controller === pid) return;

@@ -1,6 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import {
-  activateArcticFoxFromCemetery,activateRemainingMinionAbility,availableMana,bearserkerTransformOptions,
+  activateArcticFoxFromCemetery,activateRemainingMinionAbility,availableMana,bearserkerTransformOptions,beginCastFromMorganaHand,
   cpuLineTargetsInDirection,cpuTryRemainingMinionTactics,damageUnit,disableUnitUntilNextTurn,fight,fightAsAttack,
   gainMana,handleUnitSummoned,hibernalFreezeActive,isMinionDisabledHere,jormungandLocations,
   KING_KRAKALAK_DAMAGE_GRID,killUnitDirect,mapRowToCard,moveUnitTo,refreshJormungandOccupancy,
@@ -68,9 +68,24 @@ describe('Bearserker alternate casting',()=>{
     expect(transformBearserkerFromHand(g,1,bear.id,enemy.id)).toBe(true);expect(enemy.player).toBe(2);expect((enemy as any)._ownerPid).toBe(1);
     const immutable=add(g,'Jormungand',0,0),second={...bear,id:'second'};g.handSpells[1]=[second];expect(transformBearserkerFromHand(g,1,second.id,immutable.id)).toBe(false);
   });
-  it('supports private hands while enforcing the original caster and real card source',()=>{
+  it('keeps Runeling’s Bearserker out of the alternate hand action but allows a normal five-mana summon',async()=>{
     const g=setup();water(g,0,0);water(g,1,0);const rune=add(g,'Runeling',1,1,{spellcaster:true});const mortal=add(g,'Mortal');const bear=card('Bearserker');(rune as any)._morganaHand=[bear];
-    expect(transformBearserkerFromHand(g,1,bear.id,mortal.id,{source:'morgana',morganaId:rune.id})).toBe(true);expect((rune as any)._morganaHand).toHaveLength(0);expect(g.handSpells[1]).toHaveLength(0);
+    const mana=availableMana(g,1);
+    expect(bearserkerTransformOptions(g,1,bear)).toEqual([]);
+    expect(transformBearserkerFromHand(g,1,bear.id,mortal.id,{source:'morgana',morganaId:rune.id})).toBe(false);
+    expect(await cpuTryRemainingMinionTactics(g,1)).toBe(false);
+    expect(availableMana(g,1)).toBe(mana);
+    expect((rune as any)._morganaHand).toEqual([bear]);
+    await run(g,async()=>{
+      await beginCastFromMorganaHand(g,1,rune,bear.id);
+      await playUnitFromHand(g,1,1,1,'surface');
+    });
+    expect(g.board[1][1].units.some(u=>u.name==='Bearserker')).toBe(true);
+    expect(mortal.name).toBe('Mortal');
+    expect(rune.name).toBe('Runeling');
+    expect(availableMana(g,1)).toBe(mana-5);
+    expect((rune as any)._morganaHand).toHaveLength(0);
+    expect(g.handSpells[1]).toHaveLength(0);
   });
 });
 

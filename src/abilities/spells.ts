@@ -94,6 +94,7 @@ export type SpellHostHelpers = {
   updateUnitControlGrant?: (g:any,unit:any,pid:1|2|null,tag:string)=>boolean;
   freezeNearby?: (g:any, source:any, enemiesOnly:boolean, title:string)=>number;
   cannotModifyUnit?: (g:any, unit:any)=>boolean;
+  shapeshiftCanChangeUnit?: (g:any, pid:1|2, unit:any)=>boolean;
   applyGeyserFlood?: (g:any,pid:any,site:any,x:number,y:number)=>void;
   razeScorchedSites?: (g:any,pid:any,sites:Array<{id:string;x:number;y:number}>)=>void;
   openMagicChoices?: (g: AbilityCtx['state'], pid: AbilityCtx['pid'], cardName: string, params: SpellParams) => AbilityCtx['chooseUnits'];

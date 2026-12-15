@@ -18401,7 +18401,26 @@ function allyDiedOnOpponentsLastTurn(g: Game, pid: PlayerId): boolean {
   return g.turn === pid && death > 0 && death === g.turnNumber - 1;
 }
 
+// Imposter keeps its printed identity and a single banished mask record.
+// Tabula suppresses the granted abilities, not the remaining duration: removing
+// it restores the mask only if the Avatar has not taken damage in the meantime.
+function syncImposterMask(g: Game, av: Avatar): boolean {
+  const mask = av as Avatar & {
+    _imposterMaskName?: string; _imposterMaskCard?: Card;
+    _imposterBaseName?: string; _imposterBaseImage?: string;
+  };
+  if (!mask._imposterMaskName || !mask._imposterBaseName) return false;
+  const suppressed = unitCannotBeModified(g, av);
+  const name = suppressed ? mask._imposterBaseName : mask._imposterMaskName;
+  const image = suppressed ? mask._imposterBaseImage : mask._imposterMaskCard?.image ?? mask._imposterBaseImage;
+  if (av.name === name && av.image === image) return false;
+  av.name = name;
+  av.image = image;
+  return true;
+}
+
 export function refreshUnitArtifactPassives(g: Game, unit: Unit): void {
+  if (unit.kind === 'Avatar') syncImposterMask(g, unit);
   const token = unit as Token;
   const base = ensureUnitArtifactBase(token);
   const printedAbilitiesActive = !unitIsSilenced(g, unit);
@@ -19210,12 +19229,9 @@ function artifactBoardWraps(g: Game): boolean {
 }
 
 function artifactCanOccupyStep(g: Game, x: number, y: number, region: Region): boolean {
-  const site = cellOf(g, x, y).site;
-  const isVoid = !site || (site as any)._voidSite;
-  if (region === 'void') return isVoid;
-  if (isVoid) return false;
-  if (region === 'surface') return true;
-  return isSiteWater(g, site, x, y) === (region === 'underwater');
+  // The Void's printed ability adds void to each of its two locations.
+  // It does not replace the site or merge the surface and subsurface.
+  return projectileRegionExistsAt(g, x, y, region);
 }
 
 function releaseCarriedArtifactAt(g: Game, art: Artifact, bearer: Unit, x: number, y: number, region: Region): void {
@@ -19344,10 +19360,7 @@ function draconianBonekiteTargets(g: Game, source: Unit, range:'nearby'|'adjacen
   const cells = new Map<string, MultiTileLocation>();
   for (const pos of multiTileLocations(source) ?? [source]) {
     for (const [x, y] of cardEffectCoords(g,pos.x,pos.y,range)) {
-      const site = cellOf(g, x, y).site;
-      const isVoid = !site || !!(site as any)._voidSite;
-      if (isVoid ? pos.region !== 'void' : pos.region === 'void' ||
-        (pos.region !== 'surface' && (pos.region === 'underwater') !== isSiteWater(g, site, x, y))) continue;
+      if (!projectileRegionExistsAt(g, x, y, pos.region)) continue;
       cells.set(`${x},${y},${pos.region}`, { x, y, region: pos.region });
     }
   }
@@ -20418,7 +20431,7 @@ export async function processVatnDraconisAtEndOfTurn(g:Game,pid:PlayerId):Promis
     const state=latestStateOr(g),source=findUnitOnBoardById(state,dragon.id);
     if(!source || !hasDragonText(state,source,'Vatn Draconis') || source.player!==pid)continue;
     const targets=vatnOccupants(state,source);
-    for(const unit of targets.units)forceSubmergeUnitByEffect(state,unit,{sourcePlayer:pid,sourceUnit:source});
+    submergeGroup(state, targets.units, { sourcePlayer: pid, sourceUnit: source }, 'Vatn Draconis');
     for(const art of targets.artifacts)submergeArtifactByEffect(state,art);
     state.log.unshift(`Vatn Draconis submerges the minions and artifacts at ${tileLabel(state,source.x,source.y)}.`);requestGameSync?.();
   }
@@ -23753,6 +23766,7 @@ function applyHuntingPartyAura(g: Game): void {
 }
 
 export function applyHoundsAuraForAll(g: Game): void {
+  for (const av of Object.values(g.avatars)) syncImposterMask(g, av);
   enforcePaleWormMarks(g);
   settleRegainedEdgeOfWorld(g);
   settleOversizedRealmSeams(g);
@@ -24711,6 +24725,7 @@ export async function resolveAvatarQuestInterrogatorPayment(g: Game): Promise<vo
 }
 
 function applyAvatarDamage(g: Game, av: Avatar, dmg: number, opts?: DamageOpts) {
+  syncImposterMask(g, av);
   if (opts?.sourceElement==='Fire' && hasDragonText(g,av,'Ignis Rex')) {g.log.unshift(`${av.name} is immune to fire damage (Ignis Rex).`);return;}
   if (dmg >= 0 && opts?.sourceUnit && optsIndicateStrike(opts) && !opts.sourceSite && !opts.redirected && !opts._criticalStrikeApplied) {
     dmg *= consumeCriticalStrikeMultiplier(g, opts.sourceUnit, av) * 2**nearbyMaskCount(g,av);
@@ -24790,7 +24805,7 @@ function applyAvatarDamage(g: Game, av: Avatar, dmg: number, opts?: DamageOpts) 
       const baseImage = (av as any)._imposterBaseImage as string | undefined;
       const maskCard = (av as any)._imposterMaskCard as Card | undefined;
       if (baseName) av.name = baseName;
-      if (baseImage) av.image = baseImage;
+      av.image = baseImage;
       if (maskCard) {
         const pid = av.player as PlayerId;
         const alreadyBanished = (g.banished?.[pid] ?? []).some(c => c.id === maskCard.id);
@@ -27891,6 +27906,7 @@ provideSpellHostHelpers({
   unitTargetLabels: (g, units) => unitTargetChoices(g as Game, units).map(({ label }) => label),
   updateUnitControlGrant,
   freezeNearby, cannotModifyUnit: (g,u)=>unitCannotBeModified(g,u) || hummingHummocksProtects(g,u),
+  shapeshiftCanChangeUnit,
   razeScorchedSites,
   applyGeyserFlood: (g,pid,site,x,y)=>{
     if (siteCannotBeChanged(g,site) || hummingHummocksProtects(g,site,{x,y})) return;
@@ -28056,7 +28072,7 @@ registerSpell({code:'WRATH_OF_THE_SEA',targeting:'none',resolve(ctx){
   const waters=sites.filter(p=>isSiteWater(g,p.site,p.x,p.y));settleGeometryTerrain(g,waters);
   const units=new Map(waters.flatMap(p=>unitArrayAtRegion(g,p.x,p.y,'surface')).map(u=>[u.id,u]));
   const arts=[...g.artifacts];
-  for(const u of units.values())if(u.kind==='Token')forceSubmergeUnitByEffect(g,u,{sourceMagic:true,sourcePlayer:pid});
+  submergeGroup(g, units.values(), { sourceMagic: true, sourcePlayer: pid }, 'Wrath of the Sea');
   for(const a of arts)if(g.artifacts.some(l=>l.id===a.id))submergeArtifactByEffect(g,a);
   g.log.unshift('Wrath of the Sea floods adjacent sites and submerges minions and artifacts on water.');return true;
 }});
@@ -30606,15 +30622,7 @@ export function resolveCallOfTheSea(g: Game, pid: PlayerId, x: number, y: number
     if (!regionAllowedForUnit(g, unit, region, cellOf(g, x, y), x, y)) continue;
     moveUnitTo(g, unit, x, y, region, { sourcePlayer: pid });
   }
-  for (const unit of [...unitArrayAtRegion(g, x, y, 'surface')]) {
-    if (unit.kind === 'Avatar') continue;
-    moveUnitTo(g, unit, x, y, 'underwater', { sourcePlayer: pid });
-  }
-  for (const unit of [...unitArrayAtRegion(g, x, y, 'underwater')]) {
-    if (unit.kind === 'Avatar' || unitOccupiesRegionsSafely(g,unit) || unitAbilityValueNow(g, unit, 'submerge') > 0) continue;
-    g.log.unshift(`Call of the Sea — ${unit.name} drowns without Submerge.`);
-    enforceUnitRegionSurvival(g,unit,'Call of the Sea');
-  }
+  submergeGroup(g, unitArrayAtRegion(g, x, y, 'surface'), { sourcePlayer: pid, sourceMagic: true }, 'Call of the Sea');
   g.log.unshift('Call of the Sea draws adjacent minions into the depths and submerges them.');
   return true;
 }
@@ -33046,8 +33054,9 @@ registerSpell({
     // A saved submerged minion stays there; void has no underwater region.
     // Carried objects follow a submerged bearer. A separately submerged
     // artifact ceases to be carried if its bearer stays on the surface.
-    for (const unit of minions(g)) if (!saved.has(unit.id) && !avatarQuestBlocksDepth(g,unit,'underwater') && !hummingHummocksProtects(g,unit))
-      forceSubmergeUnitByEffect(g,unit,{sourcePlayer:pid,sourceMagic:true});
+    const sinking = minions(g).filter(unit => !saved.has(unit.id) &&
+      !avatarQuestBlocksDepth(g,unit,'underwater') && !hummingHummocksProtects(g,unit));
+    submergeGroup(g, sinking, { sourcePlayer: pid, sourceMagic: true }, 'The Flood');
     for (const art of [...g.artifacts]) {
       const binding = (art as any)._infusionBinding ?? (art as any)._grosseBinding ?? (art as any)._hemogolemBinding;
       if (binding && saved.has(binding.tokenId)) continue;
@@ -34403,13 +34412,14 @@ export function enforceUnitRegionSurvival(g: Game, unit: Unit, source: string): 
     // Apply the game's regional survival rule using normal minion destruction.
     if ((unit as Token & { _artifactMinionForm?: ArtifactMinionForm })._artifactMinionForm === 'factory') {
       g.log.unshift(`${unit.name} cannot survive ${underwater ? 'underwater without Submerge' : 'underground without Burrowing'}.`);
+    } else if (underwater) {
+      // Log the survival ruling only after checking reversion and The Void.
+      g.log.unshift(`${source} — ${unit.name} cannot survive underwater without Submerge.`);
     }
     killUnitDirect(g, unit, { sourceUnit: unit, sourceMagic: false, drowned: underwater });
   }
 }
 
-/** Forced submerging first moves the unit, and only then evaluates survival.
- * In particular a rejected movement must not tap, damage, or kill it. */
 /** Being burrowed is movement, not a grant of Burrowing. Check the land,
  * apply movement prohibitions, and only then resolve regional survival. */
 function forceBurrowByEffect(g:Game,unit:Unit,opts:Parameters<typeof moveUnitTo>[5]):boolean{
@@ -34419,19 +34429,45 @@ function forceBurrowByEffect(g:Game,unit:Unit,opts:Parameters<typeof moveUnitTo>
   if(!moveUnitTo(g,unit,unit.x,unit.y,'underground',{...opts,...(footprint.length>1?{exchangeFootprint:footprint.map(p=>({...p,region:'underground' as const}))}:{})}))return false;
   enforceUnitRegionSurvival(g,unit,'forced burrowing');return true;
 }
-function forceSubmergeUnitByEffect(g: Game, unit: Unit, opts: Parameters<typeof moveUnitTo>[5]): boolean {
+/** Move first. Callers evaluate survival only for successful moves, either
+ * immediately for one minion or after a whole group has moved. */
+function moveUnderwaterByEffect(g: Game, unit: Unit, opts: Parameters<typeof moveUnitTo>[5]): boolean {
   if (unit.kind === 'Avatar' || unit.region !== 'surface') return false;
   const footprint = multiTileLocations(unit) ?? [unit];
   if (footprint.some(pos => {
     const site = inside(g, pos.x, pos.y) ? cellOf(g, pos.x, pos.y).site : null;
-    return pos.region !== 'surface' || !site || !!(site as any)._voidSite || !isSiteWater(g, site, pos.x, pos.y);
+    return pos.region !== 'surface' || !site || !isSiteWater(g, site, pos.x, pos.y);
   })) return false;
-  if (!moveUnitTo(g, unit, unit.x, unit.y, 'underwater', {
+  return moveUnitTo(g, unit, unit.x, unit.y, 'underwater', {
     ...opts,
     ...(footprint.length > 1 ? { exchangeFootprint: footprint.map(pos => ({ x: pos.x, y: pos.y, region: 'underwater' as const })) } : {}),
-  })) return false;
+  });
+}
+
+function forceSubmergeUnitByEffect(g: Game, unit: Unit, opts: Parameters<typeof moveUnitTo>[5]): boolean {
+  if (!moveUnderwaterByEffect(g, unit, opts)) return false;
   enforceUnitRegionSurvival(g, unit, 'forced submersion');
   return true;
+}
+
+/** "Submerge all" has one survival check, after all legal moves. Queue
+ * destruction (not damage) until every minion has been checked. Otherwise
+ * removing Sister Stefánia first can restore Submerge mid-resolution. */
+function submergeGroup(g: Game, units: Iterable<Unit>, opts: Parameters<typeof moveUnitTo>[5], source: string): Token[] {
+  const submerged: Token[] = [];
+  const unique = new Map(Array.from(units, unit => [unit.id, unit] as const));
+  for (const unit of unique.values()) {
+    if (unit.kind === 'Token' && findUnitOnBoardById(g, unit.id) && moveUnderwaterByEffect(g, unit, opts)) {
+      submerged.push(unit);
+    }
+  }
+  if (!submerged.length) return submerged;
+  withSimultaneousDamage(g, () => {
+    for (const unit of submerged) {
+      if (unit.region === 'underwater') enforceUnitRegionSurvival(g, unit, source);
+    }
+  });
+  return submerged;
 }
 
 /** An independently submerged carried card is automatically dropped when
@@ -34459,7 +34495,8 @@ export function resolveGreatDrowning(g:Game,pid:PlayerId,aura:Aura):void{
   }
   settleGeometryTerrain(g,drowned);
   const units=new Map(drowned.flatMap(p=>unitArrayAtRegion(g,p.x,p.y,'surface')).map(u=>[u.id,u]));
-  for(const u of units.values())if(!hummingHummocksProtects(g,u))forceSubmergeUnitByEffect(g,u,{sourceAura:aura,sourcePlayer:pid});
+  submergeGroup(g, [...units.values()].filter(u => !hummingHummocksProtects(g, u)),
+    { sourceAura: aura, sourcePlayer: pid }, 'The Great Drowning of Men');
   for(const art of [...g.artifacts]){
     const pos=getArtifactCurrentPosition(g,art);if(drowned.some(p=>p.x===pos.x&&p.y===pos.y))submergeArtifactByEffect(g,art);
   }
@@ -38009,23 +38046,8 @@ function processThinIceAtEndOfTurn(g: Game, pid: PlayerId): void {
       return sum + Math.floor((attack + defense) / 2);
     }, 0);
     if (totalPower < 5) continue;
-    const submerged: Token[] = [];
-    for (const unit of occupants) {
-      if (unitIgnoresSiteAbilities(g, unit) || !findUnitOnBoardById(g, unit.id)) continue;
-      const footprint = multiTileLocations(unit) ?? [{ x: unit.x, y: unit.y }];
-      if (!footprint.every(loc => inside(g, loc.x, loc.y) &&
-          isSiteWater(g, cellOf(g, loc.x, loc.y).site, loc.x, loc.y))) continue;
-      // Force the move without granting Submerge. A blocked movement is not
-      // converted into damage, e.g. for a minion near Iceberg.
-      if (moveUnitTo(g, unit, unit.x, unit.y, 'underwater', { sourcePlayer: pid, sourceSite: site })) submerged.push(unit);
-    }
-    for (const unit of submerged) {
-      if (!findUnitOnBoardById(g, unit.id) || unit.region !== 'underwater' ||
-          unitOccupiesRegionsSafely(g, unit) || unitAbilityValueNow(g, unit, 'submerge') > 0) continue;
-      // Underwater survival is a realm rule, not damage from the site.
-      g.log.unshift(`Thin Ice — ${unit.name} drowns without Submerge.`);
-      enforceUnitRegionSurvival(g,unit,'Thin Ice');
-    }
+    const submerged = submergeGroup(g, occupants.filter(unit => !unitIgnoresSiteAbilities(g, unit)),
+      { sourcePlayer: pid, sourceSite: site }, 'Thin Ice');
     g.log.unshift(
       submerged.length > 0
         ? `Thin Ice cracks at (${x + 1}, ${y + 1}) — ${submerged.length} minion(s) plunge underwater.`
@@ -40959,7 +40981,10 @@ export async function activateAssimilatorSnail(g:Game,pid:PlayerId,id:string):Pr
   return true;
 }
 function shapeshiftCanChangeUnit(g: Game, pid: PlayerId, unit: Unit): boolean {
-  return unit.kind === 'Token' && unit.player === pid && !unitCannotBeModified(g, unit) && !hummingHummocksProtects(g, unit);
+  // Shapeshift asks the ally itself to act. A disabled unit cannot do so,
+  // unlike a unit forcibly transformed by the caster of Pollimorph.
+  return unit?.kind === 'Token' && unit.player === pid && !isMinionDisabledHere(g, unit) &&
+    !unitCannotBeModified(g, unit) && !hummingHummocksProtects(g, unit);
 }
 
 // Transform swaps the physical card but preserves the live object, its controller,
@@ -42936,6 +42961,9 @@ export async function activateArcticFoxFromCemetery(g:Game,pid:PlayerId,cardId:s
 }
 
 export function bearserkerTransformOptions(g:Game,pid:PlayerId,card:Card):Array<{unit:Token;cost:number}>{
+  // "From hand" is the player's hand. A Runeling, Morgana or Omphalos
+  // may cast its private spell normally, but that zone is not your hand.
+  if (!g.handSpells[pid].some(held => held.id === card.id)) return [];
   if(card.kind!=='Unit'||!/^Bearserker$/i.test(card.name)||g.turn!==pid||g.phase!=='Main'||!hasThreshold(threshold(g,pid),{Water:2}))return[];
   return [...new Map(g.board.flat().flatMap(cell=>cell.units).filter(unit=>unit.kind!=='Avatar').map(unit=>[unit.id,unit as Token])).values()]
     .filter(unit=>!unitCannotBeModified(g,unit)&&(unitHasSubtype(g,unit,'Mortal')||/\bBears?\b/i.test(unit.name??'')))
@@ -42943,14 +42971,15 @@ export function bearserkerTransformOptions(g:Game,pid:PlayerId,card:Card):Array<
     .filter(option=>canCoverSpellCostWithManaOrLife(g,pid,option.cost));
 }
 export function transformBearserkerFromHand(g:Game,pid:PlayerId,cardId:string,targetId:string,source?:PrivateHandCastSource):boolean{
-  const artifact=source?.source==='algor'?findAlgorArtifactById(g,source.algorId):null;
-  const zone=source?.source==='morgana'?findMorganaHandData(g,source.morganaId)?.hand:source?.source==='algor'?(artifact?getAlgorHand(artifact):undefined):g.handSpells[pid];
-  const card=zone?.find(card=>card.id===cardId);if(!card||card.kind!=='Unit'||(source&&!privateHandCasterForCard(g,pid,source,card)))return false;
+  if (source) return false;
+  const zone = g.handSpells[pid];
+  const card = zone.find(entry => entry.id === cardId);
+  if (!card || card.kind !== 'Unit') return false;
   const option=bearserkerTransformOptions(g,pid,card).find(option=>option.unit.id===targetId);if(!option)return false;
   const target=option.unit;const oldCard=(target as any)._srcCard as Card|undefined;
   const damage=target.damage,sick=target.summonedThisTurn,controller=target.player,owner=(target as any)._ownerPid??controller;
   resolveSpellCostPayment(g,pid,option.cost,card.name);consumeSpellDiscount(g,pid);
-  zone!.splice(zone!.findIndex(entry=>entry.id===cardId),1);
+  zone.splice(zone.indexOf(card), 1);
   if(oldCard)recordBanishedCards(g,owner,[structuredClone(oldCard)]);
   const oldName=target.name;applyUnitCardProfileToToken(g,target,card);target.damage=damage;target.summonedThisTurn=sick;untapMinionOrAvatar(g,target);target.player=controller;(target as any)._ownerPid=pid;
   if((target.damage??0)>=unitThresholdHPPlus(g,target))killUnitDirect(g,target);
@@ -42996,10 +43025,9 @@ export async function cpuTryRemainingMinionTactics(g:Game,pid:PlayerId):Promise<
     const score=isMinionDisabledHere(g,unit)?8:((unit.damage??0)>0?3:0);
     if(score>0)candidates.push({score,run:()=>activateArcticFoxFromCemetery(g,pid,fox.id,unit.id)});
   }
-  const bearCards:Array<{card:Card;source?:PrivateHandCastSource}>=[...g.handSpells[pid].map(card=>({card})),...collectUnitSideHands(g,pid).filter(hand=>hand.source!=='bound').flatMap(hand=>hand.cards.map(card=>({card,source:hand.source==='algor'?{source:'algor' as const,algorId:hand.unitId}:{source:'morgana' as const,morganaId:hand.unitId}})))];
-  for(const {card,source} of bearCards)for(const option of bearserkerTransformOptions(g,pid,card)){
+  for(const card of g.handSpells[pid])for(const option of bearserkerTransformOptions(g,pid,card)){
     const power=strikeDamagePlus(g,option.unit);const score=option.unit.player===pid?(4-power)+(option.unit.tapped?3:0)-option.cost*0.5:(power-4)+2-option.cost*0.5;
-    if(score>0)candidates.push({score,run:()=>transformBearserkerFromHand(g,pid,card.id,option.unit.id,source)});
+    if(score>0)candidates.push({score,run:()=>transformBearserkerFromHand(g,pid,card.id,option.unit.id)});
   }
   for(const candidate of candidates.sort((a,b)=>b.score-a.score))if(await candidate.run())return true;
   return false;
@@ -52041,9 +52069,6 @@ export async function beginCastFromMorganaHand(g: Game, pid: PlayerId, morgana: 
     return;
   }
   morgana = activeCaster as Token;
-  if(card.kind==='Unit'&&/^Bearserker$/i.test(card.name)&&bearserkerTransformOptions(g,pid,card).length){
-    const mode=await chooseBearserkerCast(g,pid,card,undefined,{source:'morgana',morganaId:morgana.id});if(mode!=='normal')return;
-  }
   if (card.kind === 'Spell') {
     if (!canCastSpell(g, pid, card)) {
       g.log.unshift(`Cannot cast ${card.name} right now.`);
@@ -52158,9 +52183,6 @@ export async function beginCastFromAlgorHand(g: Game, pid: PlayerId, artifact: A
     g.log.unshift(`${label} cannot cast ${card.name}'s element.`);
     requestGameSync?.();
     return;
-  }
-  if(card.kind==='Unit'&&/^Bearserker$/i.test(card.name)&&bearserkerTransformOptions(g,pid,card).length){
-    const mode=await chooseBearserkerCast(g,pid,card,undefined,{source:'algor',algorId:artifact.id});if(mode!=='normal')return;
   }
   if (card.kind === 'Spell') {
     const code = card.spellCode ?? toSpellCode(card.name);
@@ -57164,6 +57186,11 @@ export const useImposterMask = async (ctx: AbilityCtx) => {
   const g = ctx.state, pid = ctx.pid;
   const av = g.avatars[pid];
   if (!av) return;
+  if (unitCannotBeModified(g, av)) {
+    g.log.unshift('Imposter cannot gain mask abilities while it cannot be modified.');
+    requestGameSync?.();
+    return;
+  }
   const adventureActive = Boolean((g as any)?._adventure?.enabled);
   if (g.turn !== pid || (!adventureActive && g.phase !== 'Main')) {
     g.log.unshift('Imposter: only during your main phase.');
@@ -57223,17 +57250,18 @@ export const useImposterMask = async (ctx: AbilityCtx) => {
          confirmLabel:`Pay (${cost+fee})`,cancelLabel:'Cancel'}))return;
     const live=latestStateOr(gState),liveAv=live.avatars[pid],pile=live.decks[pid]?.collection??[];
     const i=pile.findIndex(c=>c.id===pick.card.id && c.kind==='Avatar');
-    if(!liveAv || i<0 || live.turn!==pid || !canFundGraveDeclaration(live,pid,cost,fee) ||
+    if(!liveAv || i<0 || live.turn!==pid || unitCannotBeModified(live, liveAv) || !canFundGraveDeclaration(live,pid,cost,fee) ||
        !payBureauAccessCost(live,pid,'your collection',fee))return;
     const [banished] = pile.splice(i, 1);
     if (banished) recordBanishedCards(live, pid, [banished]);
     spendMana(live,pid,cost);
-    if (!(liveAv as any)._imposterBaseName) (liveAv as any)._imposterBaseName = liveAv.name;
-    if (!(liveAv as any)._imposterBaseImage) (liveAv as any)._imposterBaseImage = liveAv.image;
-    liveAv.name = pick.card.name;
-    if (pick.card.image) liveAv.image = pick.card.image;
+    if (!(liveAv as any)._imposterBaseName) {
+      (liveAv as any)._imposterBaseName = liveAv.name;
+      (liveAv as any)._imposterBaseImage = liveAv.image;
+    }
     (liveAv as any)._imposterMaskName = pick.card.name;
     (liveAv as any)._imposterMaskCard = structuredClone(banished ?? pick.card);
+    syncImposterMask(live, liveAv);
     live.log.unshift(`Imposter masks as ${pick.card.name}.`);
     requestGameSync?.();
   }
@@ -64158,6 +64186,7 @@ export default function App() {
     if (syncInfusionFactoryAutomata(working)) changed = true;
     if (syncHemogolemAutomata(working)) changed = true;
     if (syncMismanagedMortuaryCemetery(working)) changed = true;
+    for (const av of Object.values(working.avatars)) if (syncImposterMask(working, av)) changed = true;
 
     if (changed) {
       gameRef.current = working;
@@ -65265,7 +65294,8 @@ const buildAvatarActions = (pidFor: PlayerId) => {
   const avatarTemplate = getCardTemplateByName(av.name);
   const avatarSpecialText = (avatarTemplate?.text ?? '').trim();
   const specialConsumed = /^Druid$/i.test(av.name ?? '') && !!(av as any)._flipped;
-  const hasSpecial = typeof ability?.tapSecondary === 'function' && !specialConsumed;
+  const hasSpecial = typeof ability?.tapSecondary === 'function' && !specialConsumed &&
+    !(av.name === 'Imposter' && unitCannotBeModified(game!, av));
   const acts: RadialAction[] = [];
   if(isMyTurn&&canTapToPay(game!,av)&&salmonAtSite(game!,av).length)acts.push({label:'Salmon of Knowledge — Study',onClick:async()=>{await studySalmon(latestStateOr(game!),pidFor,av.id);setGame(structuredClone(latestStateOr(game!)));}});
 
@@ -65570,7 +65600,7 @@ const buildAvatarActions = (pidFor: PlayerId) => {
     });
   }
 
-  if ((av as any)._imposterBaseName === 'Imposter' && (av as any)._imposterMaskName) {
+  if ((av as any)._imposterBaseName === 'Imposter' && (av as any)._imposterMaskName && !unitCannotBeModified(game!, av)) {
     acts.push({
       label: 'Imposter — Mask (3)',
       title: 'Banish an Avatar from your collection to mask yourself until damaged.',

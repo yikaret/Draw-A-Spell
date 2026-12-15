@@ -2257,7 +2257,8 @@ registerSpells([
       const pid: any = ctx.pid;
       const region = g.viewRegion ?? 'surface';
       const helpers = getSpellHostHelpers();
-      const canTransform = (unit: any) => unit?.kind === 'Token' && unit.player === pid && !helpers?.cannotModifyUnit?.(g, unit);
+      // Reuse the board's eligibility check both before and after the reveal.
+      const canTransform = (unit: any) => helpers?.shapeshiftCanChangeUnit?.(g, pid, unit) ?? false;
       const target = await chooseMagicUnit(ctx,'Shapeshift',unitsAtTileInRegion(g,params.x,params.y,region).filter(canTransform));
       if (!target) return false;
       const deck: any[] = g.decks?.[pid]?.spellbook ?? [];

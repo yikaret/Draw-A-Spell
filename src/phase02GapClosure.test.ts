@@ -116,10 +116,12 @@ it('Blightstone disables the bearer’s current site, removes its resources, and
   expect(availableMana(g, 1)).toBe(manaBefore - 1);
   expect(threshold(g, 1).Earth).toBe(earthBefore - 1);
   (g as any)._hummingHummocksEffects = [{ sourceSiteId: old.id, x: 1, y: 1, pid: 1, appliedTurn: g.turnNumber }];
-  expect(siteIsDisabled(g, live)).toBe(false);
-  expect(availableMana(g, 1)).toBe(manaBefore);
+  // Protection for nearby allies covers the bearer, not its site.
+  expect(siteIsDisabled(g, live)).toBe(true);
+  expect(availableMana(g, 1)).toBe(manaBefore - 1);
   g.artifacts = [];
   expect(siteIsDisabled(g, live)).toBe(false);
+  expect(availableMana(g, 1)).toBe(manaBefore);
 });
 
 it('Blink forcefully teleports a disabled ally and offers an Atlas-or-Spellbook draw', async () => {

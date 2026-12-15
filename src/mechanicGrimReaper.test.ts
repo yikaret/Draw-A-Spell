@@ -13,6 +13,29 @@ function man(g:Game,id:string,name:string,pid:1|2,extra:Partial<Token>={},x=1,y=
  g.board[y][x].units.push(unit);return unit;
 }
 const spin=async()=>{for(let i=0;i<10;i++)await Promise.resolve();};
+it.each([true,false])('Haystack restricts the Reaper’s preview and selection, not hand or cemetery (hand match: %s)',async handMatch=>{
+  const g=table(), reaper=man(g,'r','Grim Reaper',1,{lethal:true}), victim=man(g,'v','Muddy Pigs',2);
+  Object.assign(g.board[0][0].site!, {name:'Haystack',controller:2});
+  g.decks[2].spellbook=[card('1','One'),card('2','Two'),card('3','Three'),card('4'),card('5','Hidden fifth')];
+  g.cemetery[2]=[card('cem')];
+  if(handMatch)g.handSpells[2]=[card('hand')];
+  let prompts=0;
+  await withModalQueueForTest(req=>{
+    prompts++;
+    expect(req.pid).toBe(1);
+    expect(String(req.message).split('Spellbook: ')[1]).toBe('One, Two, Three');
+    if(req.kind==='multi'){
+      expect(req.options.map(item=>item.value)).toEqual(['hand']);
+      req.resolve(['hand','4']); // An invalid response cannot take a hidden copy.
+    }else if(req.kind==='confirm'&&!handMatch) req.resolve(true);
+    else throw new Error(req.title);
+  },async()=>{damageUnit(g,victim,2,{sourceUnit:reaper,isDamage:true});await spin();});
+  expect(prompts).toBe(1);
+  expect(g.handSpells[2]).toEqual([]);
+  expect(g.cemetery[2]).toEqual([]);
+  expect(g.decks[2].spellbook.map(c=>c.id).sort()).toEqual(['1','2','3','4','5']);
+  expect(g.log.join(' ')).not.toContain('Hidden fifth');
+});
 it.each([true,false])('Grim Reaper replaces death before Deathrite; Bureau payment %s only governs the physical owner’s cemetery',async pay=>{
  const g=table(),reaper=man(g,'r','Grim Reaper',1,{lethal:true}),victim=man(g,'victim','Muddy Pigs',1);
  victim._ownerPid=2;g.avatars[1].life=10;

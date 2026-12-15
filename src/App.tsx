@@ -9328,7 +9328,7 @@ export type AvatarCode =
   | 'ARCHIMAGO' | 'BATTLEMAGE' | 'DEATHSPEAKER' | 'DRAGONLORD' | 'DRUID'
   | 'ELEMENTALIST' | 'ENCHANTRESS' | 'PATHFINDER' | 'SEER' | 'SORCERER'
   | 'SPELLSLINGER' | 'TEMPLAR' | 'WITCH' | 'MAGICIAN'
-  | 'NECROMANCER' | 'LAVAMANCER' | 'FROST_MAGE'
+  | 'NECROMANCER' | 'LAVAMANCER' | 'FROST_MAGE' | 'PERSECUTOR'
 
 type Rarity = 'Ordinary' | 'Elite' | 'Exceptional' | 'Unique' | 'Mythic' | 'Legendary' | 'Relic' | string
 
@@ -14692,6 +14692,7 @@ const NAME_TO_CODE: Record<string, AvatarCode> = {
   'Elementalist':'ELEMENTALIST','Enchantress':'ENCHANTRESS','Pathfinder':'PATHFINDER','Seer':'SEER','Sorcerer':'SORCERER',
   'Spellslinger':'SPELLSLINGER','Templar':'TEMPLAR','Witch':'WITCH','Magician':'MAGICIAN',
   'Necromancer':'NECROMANCER',
+  'Persecutor':'PERSECUTOR',
   'Lavamancer':'LAVAMANCER',
   'Frost Mage':'FROST_MAGE',
 }
@@ -20596,8 +20597,11 @@ async function searchGrimReaperZones(g:Game,actor:PlayerId,owner:PlayerId,key:st
     await offerBureauAccess(g,actor,'the cemetery','Grim Reaper'));
   let state=current();if(!state)return;
   if(access && !cemeteryAccessBlocked(state,owner,actor))recordBanishedCards(state,owner,collectCardsByName(state.cemetery[owner],key));
+  // Haystack follows the player searching, not the owner of the deck. Limit
+  // the actual preview as well as selectable copies; hands are not decks.
   const privateCards=(s:Game)=>[...s.handSpells[owner].map(card=>({card,zone:'Hand'})),
-    ...s.handAtlas[owner].map(card=>({card,zone:'Hand'})),...s.decks[owner].spellbook.map(card=>({card,zone:'Spellbook'}))];
+    ...s.handAtlas[owner].map(card=>({card,zone:'Hand'})),
+    ...haystackSearchPool(s,actor,s.decks[owner].spellbook).pool.map(card=>({card,zone:'Spellbook'}))];
   const contents=privateCards(state),matches=contents.filter(({card})=>card.name.toLowerCase()===key);
   // Codex Search permits failing to find in private zones, but not in a
   // public cemetery. Reveal search contents only to this effect's chooser.
@@ -20611,7 +20615,8 @@ async function searchGrimReaperZones(g:Game,actor:PlayerId,owner:PlayerId,key:st
     } else await uiConfirmForPid(actor,{title:'Grim Reaper',message:`No copies of ${name} found.\n${info}`,confirmLabel:'Finish search',cancelLabel:'Done'});
   }
   state=current();if(!state)return;
-  const found=new Set(chosen);
+  const offered=new Set(matches.map(({card})=>card.id));
+  const found=new Set(privateCards(state).filter(({card})=>offered.has(card.id)&&chosen.includes(card.id)).map(({card})=>card.id));
   for(const zone of [state.handSpells[owner],state.handAtlas[owner],state.decks[owner].spellbook]) {
     for(let i=zone.length-1;i>=0;i--)if(found.has(zone[i].id) && zone[i].name.toLowerCase()===key)recordBanishedCards(state,owner,zone.splice(i,1));
   }
@@ -25259,17 +25264,20 @@ export async function strikeSiteDirectly(g: Game, striker: Unit, location = { x:
   return true;
 }
 
-export async function resolveGroundSlam(g: Game, pid: PlayerId, allyId: string): Promise<boolean> {
+export async function resolveGroundSlam(g: Game, pid: PlayerId, allyId: string, selectedSite?: { x: number; y: number }): Promise<boolean> {
   const ally = findUnitOnBoardById(g, allyId);
-  if (!ally || ally.player !== pid || ally.region !== 'surface' || !cellOf(g, ally.x, ally.y).site) return false;
-  const origin = { x: ally.x, y: ally.y };
-  if (!await strikeSiteDirectly(g, ally)) return false;
+  if (!ally || ally.player !== pid) return false;
+  // "Its site" means one occupied site, not necessarily the anchor of a
+  // multi-location unit. Keep that selection through the strike and splash.
+  const { x, y } = selectedSite ?? ally;
+  if (!inside(g, x, y) || !cellOf(g, x, y).site ||
+      !unitArrayAtRegion(g, x, y, 'surface').some(unit => unit.id === allyId)) return false;
+  if (!await strikeSiteDirectly(g, ally, { x, y })) return false;
   g = getLatestGameState?.() ?? g;
   const targets = new Map<string, Unit>();
-  for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-    const x = origin.x + dx, y = origin.y + dy;
-    if (!inside(g, x, y) || !cellOf(g, x, y).site) continue;
-    for (const unit of unitArrayAtRegion(g, x, y, 'surface')) {
+  for (const [nx, ny] of cardEffectCoords(g, x, y, 'nearby')) {
+    if (!cellOf(g, nx, ny).site) continue;
+    for (const unit of unitArrayAtRegion(g, nx, ny, 'surface')) {
       if (unit.id !== allyId) targets.set(unit.id, unit);
     }
   }
@@ -25333,7 +25341,7 @@ function polarWrapFromBearerOrExplorerHere(g: Game, mover: Unit, at: BasicMoveme
 export function neighborsFor(
   u: Unit,
   g: Game,
-  options?: { maxSteps?: number; allowFreeSteps?: boolean; resolvePolarSeams?: boolean; shortestStepsToward?: BasicMovementLocation },
+  options?: { maxSteps?: number; allowFreeSteps?: boolean; resolvePolarSeams?: boolean; shortestStepsToward?: BasicMovementLocation | BasicMovementLocation[] },
 ): { x: number; y: number; region: Region }[] {
   const shortestStepsToward = options?.shortestStepsToward;
   if (u.name==='Jormungand'||u.name==='Yog-Sothoth') {
@@ -25626,11 +25634,14 @@ export function neighborsFor(
     // A lure orders one step, not Move & Attack. Count each legal step equally
     // and retain all tied first steps; movement allowance and free-step costs
     // don't determine what is "toward". The rest of the path is never executed.
-    const goal = movementLocationKey(shortestStepsToward);
+    // Persecutor compares *reachable* Evils in a single breadth-first search.
+    // A tied first step is offered once even if it leads to several targets.
+    const goals = new Set((Array.isArray(shortestStepsToward) ? shortestStepsToward : [shortestStepsToward]).map(movementLocationKey));
+    if (!goals.size) return [];
     const starts = megaTiles?.length ? megaTiles : [start];
     const isGoal = (loc: BasicMovementLocation) =>
       (u.kind === 'Token' && u.size2x2 ? squareFootprint(g, loc.x, loc.y, loc.region) : [loc])
-        .some(occupied => movementLocationKey(occupied) === goal);
+        .some(occupied => goals.has(movementLocationKey(occupied)));
     if (immobileUnit || isMinionDisabledHere(g, u)) return [];
     const queue = [...starts];
     const paths = new Map<string, { distance: number; first: Map<string, BasicMovementLocation> }>();
@@ -28338,7 +28349,7 @@ registerSpell({
       ally = [...allies].sort((a, b) => (site.controller === pid ? 1 : -1) * (strikeDamagePlus(g, a) - strikeDamagePlus(g, b)))[0];
     }
     ctx.chooseUnits?.([ally]);
-    return resolveGroundSlam(getLatestGameState?.() ?? g, pid, ally.id);
+    return resolveGroundSlam(getLatestGameState?.() ?? g, pid, ally.id, { x: params.x, y: params.y });
   },
 });
 
@@ -31213,7 +31224,9 @@ registerSpell({
       g.log.unshift('Black Mass finds no cards in the spellbook.');
       return true;
     }
-    const inspected = deck.slice(0, 7);
+    // Black Mass explicitly searches. Cards beyond Haystack's limit must
+    // neither appear in the picker nor be moved to the bottom afterward.
+    const inspected = haystackSearchPool(g, pid, deck.slice(0, 7)).pool;
     const uniqueEvil = new Map<string, Extract<Card, { kind: 'Unit' }>>();
     for (const card of inspected) {
       if (card.kind === 'Unit' && cardHasSubtypeForPlayer(g, pid, card, 'Evil')) {
@@ -31231,7 +31244,8 @@ registerSpell({
     const selected = [...new Set(picked)].filter(id => options.some(option => option.value === id)).slice(0, 3);
     const live = cpu ? g : latestStateOr(g);
     const liveDeck = live.decks[pid].spellbook;
-    if (!inspected.every((card, i) => liveDeck[i]?.id === card.id)) return false;
+    const livePool = haystackSearchPool(live, pid, liveDeck).pool;
+    if (!inspected.every((card, i) => livePool[i]?.id === card.id)) return false;
 
     // Route cards through normal draws (counting restrictions and draw
     // triggers), and leave any card whose draw was prevented in the rest.
@@ -39081,21 +39095,21 @@ function protectionNearby(g:Game,from:{x:number;y:number},to:{x:number;y:number}
   finally{evaluatingWrappedProtection.delete(g);}
 }
 export function hummingHummocksProtects(g: Game, card: Unit | Site | Artifact | Aura, position?: { x: number; y: number; region?: Region }): boolean {
-  if ('kind' in card && card.kind === 'Aura') {
-    const positions = card.shape === '2x2'
-      ? tilesOfAura2x2(g,card.anchor)
-      : [card.anchor];
-    return positions.some(pos => inside(g, pos.x, pos.y) && hummingHummocksProtects(g,
-      { id: card.id, kind: 'Artifact', name: card.name, player: card.player, owner: card.player, ...pos, region: cellOf(g, pos.x, pos.y).site ? 'surface' : 'void' },
-      { ...pos, region: cellOf(g, pos.x, pos.y).site ? 'surface' : 'void' }));
-  }
-  const pid = 'controller' in card ? card.controller : card.player;
-  if (pid == null) return false;
-  const pos = position ?? ('type' in card
-    ? (card as any)._pos ?? (() => { for (let y = 0; y < g.height; y++) for (let x = 0; x < g.width; x++) if (g.board[y][x].site?.id === card.id) return { x, y }; return null; })()
-    : card.kind === 'Artifact' ? getArtifactCurrentPosition(g, card) : card);
-  if (!pos) return false;
   const effects = ((g as any)._hummingHummocksEffects ?? []) as HummocksEffect[];
+  // Codex: an unqualified "ally" is a controlled unit. An animated aura
+  // or awakened site already has a Token in place of its old record. An
+  // animated artifact keeps both records, so follow only its own unit link,
+  // never a normal bearer (carrying something doesn't protect the gear).
+  if (!effects.length || !('kind' in card) || card.kind === 'Aura') return false;
+  if (card.kind === 'Artifact') {
+    const links = card as Artifact & ArtifactAnimationLinks;
+    const binding = links._infusionBinding ?? links._grosseBinding ?? links._hemogolemBinding;
+    if (!binding || binding.artifactId !== card.id) return false;
+    const body = findUnitOnBoardById(g, binding.tokenId) ?? findCarriedMinionById(g, binding.tokenId)?.token;
+    return !!body && hummingHummocksProtects(g, body);
+  }
+  const pid = card.player;
+  const positions = multiTileLocations(card) ?? [position ?? card];
   return effects.some(effect => {
     if (effect.pid !== pid) return false;
     let sourcePos = { x: effect.x, y: effect.y }, source: Site | null = null;
@@ -39105,10 +39119,9 @@ export function hummingHummocksProtects(g: Game, card: Unit | Site | Artifact | 
         effect.subsurface = source && isSiteWater(g, source, x, y) ? 'underwater' : 'underground';
       }
     }
-    if (!protectionNearby(g,sourcePos,pos)) return false;
-    const region = pos.region;
     // A site occupies both surface and its corresponding subsurface region.
-    return !region || region === 'surface' || region === (effect.subsurface ?? 'underground');
+    return positions.some(pos => protectionNearby(g,sourcePos,pos) &&
+      (!pos.region || pos.region === 'surface' || pos.region === (effect.subsurface ?? 'underground')));
   });
 }
 
@@ -45965,8 +45978,8 @@ const evaluatingBlightstone = new WeakSet<Game>();
 function blightstoneDisablesSite(g: Game, site: Site): boolean {
   // Blightstone is an artifact, not a Site named Blightstone. Its effect
   // follows its current position, including when it is being carried.
-  // Humming Hummocks protection can ask about its own terrain while checking
-  // this artifact. Use terrain independent of this in-progress effect then.
+  // A protected animated artifact can ask about terrain while checking
+  // its own silence. Use terrain independent of this in-progress effect.
   if (evaluatingBlightstone.has(g)) return false;
   evaluatingBlightstone.add(g);
   try {
@@ -45974,7 +45987,6 @@ function blightstoneDisablesSite(g: Game, site: Site): boolean {
       if (!/^Blightstone$/i.test(artifact.name)) return false;
       const { x, y, region } = getArtifactCurrentPosition(g, artifact);
       return region !== 'void' && inside(g, x, y) && cellOf(g, x, y).site?.id === site.id &&
-        (artifact.isAutomaton || !!(artifact as any)._infusionBinding || !hummingHummocksProtects(g, site, { x, y })) &&
         !artifactIsSilenced(g, artifact);
     });
   } finally {
@@ -57473,146 +57485,83 @@ registerAbility('Pathfinder', {
   tapPrimary: ({ state, pid }) => activatePathfinderSite(state, pid),
 });
 
+// "Closest" counts actual legal steps, including detours and region changes.
+// Search all occupied locations together; never choose an unreachable Evil
+// merely because its printed square is closer on the board.
+function persecutorSteps(g: Game, pid: PlayerId): BasicMovementLocation[] {
+  refreshJormungandOccupancy(g);
+  const goals = g.board.flat().flatMap(cell => cell.units)
+    .filter(unit => unitHasSubtype(g, unit, 'Evil', pid))
+    .flatMap(unit => multiTileLocations(unit) ?? [unit]);
+  return neighborsFor(g.avatars[pid], g, { shortestStepsToward: goals });
+}
+
+async function choosePersecutorAction(g: Game, pid: PlayerId) {
+  const turn = g.turnNumber;
+  const current = () => {
+    const live = matchingTurnAfterChoice(g, pid, turn);
+    if (!live || live.winner || (live.phase !== 'Main' && !(live as any)._adventure?.enabled) ||
+        (live.avatars[pid] as any)._persecutorTurn === turn) return null;
+    return live;
+  };
+  const cpu = isCpuPlayer(g, pid);
+  const choice = cpu ? 'step' : await uiSelectOneForPid<'step' | 'brand'>(pid, {
+    title: 'Persecutor', message: 'Choose a step toward the closest Evil or brand an enemy this turn.',
+    options: [{ label: 'Step toward closest Evil', value: 'step' }, { label: 'Brand an enemy as Evil', value: 'brand' }],
+    allowCancel: true,
+  });
+  let live = current();
+  if (!live || !choice) return;
+  if (choice === 'brand') {
+    const enemies = live.board.flat().flatMap(cell => cell.units)
+      .filter(unit => unit.player !== pid && !enemyTargetingBlocked(live!, unit, pid));
+    if (!enemies.length) {
+      live.log.unshift('Persecutor finds no enemy to brand.');
+      return;
+    }
+    const selected = enemies.length === 1 ? enemies[0].id : await uiSelectOneForPid<string>(pid, {
+      title: 'Persecutor', message: 'Brand which enemy as Evil this turn?',
+      options: unitTargetChoices(live, enemies), allowCancel: true,
+    });
+    live = current();
+    if (!live || !selected) return;
+    const target = findUnitOnBoardById(live, selected);
+    if (!target || target.player === pid || enemyTargetingBlocked(live, target, pid)) return;
+    Object.assign(target, { _brandedEvilTurn: turn, _brandedEvilByPid: pid });
+    live.log.unshift(`Persecutor brands ${target.name} as Evil this turn.`);
+  } else {
+    const steps = persecutorSteps(live, pid);
+    if (!steps.length) {
+      live.log.unshift('Persecutor has no legal step toward a reachable Evil.');
+      return;
+    }
+    const chosen = cpu || steps.length === 1 ? steps[0] : await uiSelectOneForPid<BasicMovementLocation>(pid, {
+      title: 'Persecutor — Step Toward Evil', message: 'Choose a first step on a shortest legal route.',
+      options: steps.map(step => ({ label: `${tileLabel(live!, step.x, step.y)} · ${step.region}`, value: step })),
+      allowCancel: true,
+    });
+    live = current();
+    if (!live || !chosen || !persecutorSteps(live, pid).some(step => movementLocationKey(step) === movementLocationKey(chosen))) return;
+    const av = live.avatars[pid];
+    if (!moveUnitTo(live, av, chosen.x, chosen.y, chosen.region, { sourceUnit: av, sourcePlayer: pid })) return;
+    live.log.unshift(`Persecutor steps to ${tileLabel(live, chosen.x, chosen.y)} toward the closest Evil.`);
+  }
+  (live.avatars[pid] as any)._persecutorTurn = turn;
+}
+
 registerAbility('Persecutor', {
   name: 'Persecutor',
   tapPrimary: SharedTapPrimary,
-  tapSecondary: (ctx) => {
-    const g = ctx.state, pid = ctx.pid;
-    const av = g.avatars[pid];
-    if (!av) return;
-    const adventureActive = Boolean((g as any)?._adventure?.enabled);
-    if (g.turn !== pid || (!adventureActive && g.phase !== 'Main')) {
+  tapSecondary: ({ state: g, pid }) => {
+    if (g.turn !== pid || (g.phase !== 'Main' && !(g as any)._adventure?.enabled)) {
       g.log.unshift('Persecutor: only during your main phase.');
-      requestGameSync?.();
-      return;
-    }
-    if ((av as any)._persecutorTurn === g.turnNumber) {
+    } else if ((g.avatars[pid] as any)._persecutorTurn === g.turnNumber) {
       g.log.unshift('Persecutor: already used this turn.');
-      requestGameSync?.();
+    } else {
+      trackRuleWork(g, choosePersecutorAction(g, pid).finally(() => requestGameSync?.()));
       return;
     }
-
-      const resolveChoice = (action: 'step' | 'brand') => {
-        if (action === 'brand') {
-        const enemies = g.board.flat().flatMap(c => c.units)
-          .filter(u => u.player !== pid && !enemyTargetingBlocked(g, u, pid));
-        if (enemies.length === 0) {
-          g.log.unshift('Persecutor finds no enemy to brand.');
-          requestGameSync?.();
-          return;
-        }
-        let target = enemies[0];
-        if (enemies.length > 1 && !isCpuPlayer(g, pid)) {
-          void (async () => {
-            const idx = await uiSelectOne<number>({
-              title: 'Persecutor',
-              message: formatTileText(g, 'Brand which enemy as Evil this turn?'),
-              options: enemies.map((u, i) => ({
-                label: formatTileText(g, `${u.name} (P${u.player}) @ (${(u as any).x + 1}, ${(u as any).y + 1})`),
-                value: i,
-              })),
-              allowCancel: true,
-              cancelLabel: 'Cancel',
-            });
-            if (idx == null || idx < 0 || idx >= enemies.length) {
-              g.log.unshift('Persecutor declines to brand an enemy.');
-              requestGameSync?.();
-              return;
-            }
-            target = enemies[idx];
-            (target as any)._brandedEvilTurn = g.turnNumber;
-            (target as any)._brandedEvilByPid = pid;
-            (av as any)._persecutorTurn = g.turnNumber;
-            g.log.unshift(`Persecutor brands ${target.name} as Evil this turn.`);
-            requestGameSync?.();
-          })();
-        } else {
-          target = isCpuPlayer(g, pid)
-            ? enemies[Math.max(0, Math.min(enemies.length - 1, pickRandomIndex(g, enemies.length, {
-              context: 'Persecutor brand',
-              controllerPid: pid,
-              labels: enemies.map(u => u.name ?? 'Enemy'),
-            })))]
-            : enemies[0];
-          (target as any)._brandedEvilTurn = g.turnNumber;
-          (target as any)._brandedEvilByPid = pid;
-          (av as any)._persecutorTurn = g.turnNumber;
-          g.log.unshift(`Persecutor brands ${target.name} as Evil this turn.`);
-          requestGameSync?.();
-        }
-        return;
-      }
-
-      const evilUnits = g.board.flat().flatMap(c => c.units)
-        .filter(u => unitHasSubtype(g, u, 'Evil',pid));
-      if (evilUnits.length === 0) {
-        g.log.unshift('Persecutor senses no Evil to pursue.');
-        requestGameSync?.();
-        return;
-      }
-      const ax = av.x, ay = av.y;
-      const distances = evilUnits.map(u => ({
-        unit: u,
-        dist: Math.max(Math.abs(((u as any).x ?? ax) - ax), Math.abs(((u as any).y ?? ay) - ay)),
-      }));
-      const minDist = Math.min(...distances.map(d => d.dist));
-      const nearest = distances.filter(d => d.dist === minDist).map(d => d.unit);
-      const target = isCpuPlayer(g, pid) && nearest.length > 1
-        ? nearest[Math.max(0, Math.min(nearest.length - 1, pickRandomIndex(g, nearest.length, {
-          context: 'Persecutor step',
-          controllerPid: pid,
-          labels: nearest.map(u => u.name ?? 'Evil'),
-        })))]
-        : nearest[0];
-
-      const options = neighborsFor(av, g, { maxSteps: 1, allowFreeSteps: false });
-      const targetX = (target as any).x as number;
-      const targetY = (target as any).y as number;
-      const closer = options
-        .map(opt => ({
-          opt,
-          dist: Math.max(Math.abs(opt.x - targetX), Math.abs(opt.y - targetY)),
-        }))
-        .filter(entry => entry.dist < minDist);
-      if (closer.length === 0) {
-        g.log.unshift('Persecutor cannot step closer to Evil.');
-        requestGameSync?.();
-        return;
-      }
-      const stepChoice = closer.sort((a, b) => a.dist - b.dist)[0].opt;
-      const moved = moveUnitTo(g, av, stepChoice.x, stepChoice.y, stepChoice.region, { sourcePlayer: pid });
-      if (moved) {
-        (av as any)._persecutorTurn = g.turnNumber;
-        g.log.unshift(`Persecutor steps toward ${target.name}.`);
-      } else {
-        g.log.unshift('Persecutor cannot step closer.');
-      }
-      requestGameSync?.();
-    };
-
-    if (isCpuPlayer(g, pid)) {
-      resolveChoice('step');
-      return;
-    }
-
-    void (async () => {
-      const choice = await uiSelectOne<'step' | 'brand'>({
-        title: 'Persecutor',
-        message: formatTileText(g, 'Choose one: step toward the closest Evil, or brand an enemy as Evil this turn.'),
-        options: [
-          { label: 'Step toward closest Evil', value: 'step' },
-          { label: 'Brand an enemy as Evil', value: 'brand' },
-        ],
-        allowCancel: true,
-        cancelLabel: 'Cancel',
-      });
-      if (!choice) {
-        g.log.unshift('Persecutor holds position.');
-        requestGameSync?.();
-        return;
-      }
-      resolveChoice(choice);
-    })();
+    requestGameSync?.();
   },
 });
 
@@ -57702,6 +57651,64 @@ registerAbility('Sorcerer', {
   },
 })
 
+// Nearby includes the source location. Only Sparkmage itself is excluded
+// from the random draw, not the other units sharing its location.
+function sparkmageLocations(g: Game, pid: PlayerId): BasicMovementLocation[] {
+  const av = g.avatars[pid];
+  const locations = new Map<string, BasicMovementLocation>();
+  for (const origin of multiTileLocations(av) ?? [av]) {
+    const region = origin.region;
+    for (const [x, y] of cardEffectCoords(g, origin.x, origin.y, 'nearby')) {
+      if (!projectileRegionExistsAt(g, x, y, region)) continue;
+      const location = { x, y, region };
+      locations.set(movementLocationKey(location), location);
+    }
+  }
+  return [...locations.values()];
+}
+
+async function dischargeSparkmage(g: Game, pid: PlayerId, total: number) {
+  const turn = g.turnNumber, id = g.avatars[pid].id;
+  const candidates = (state: Game, p: BasicMovementLocation) =>
+    unitArrayAtRegion(state, p.x, p.y, p.region).filter(unit => unit.id !== id);
+  const locations = sparkmageLocations(g, pid);
+  if (!locations.length) return;
+  const chosen = isCpuPlayer(g, pid)
+    ? locations.find(p => {
+        const units = candidates(g, p);
+        return units.length && units.every(unit => unit.player !== pid);
+      })
+    : await uiSelectOneForPid<BasicMovementLocation>(pid, {
+        title: 'Sparkmage', message: 'Choose a nearby location.',
+        options: locations.map(p => ({
+          label: `${tileLabel(g, p.x, p.y)} · ${p.region}`, value: p,
+        })),
+        allowCancel: true, cancelLabel: 'Cancel',
+      });
+  const live = matchingTurnAfterChoice(g, pid, turn);
+  if (!chosen || !live || live.winner || live.phase !== 'Main' || live.avatars[pid].tapped ||
+      live.avatars[pid].id !== id || !sparkmageLocations(live, pid).some(p => movementLocationKey(p) === movementLocationKey(chosen))) return;
+  live.avatars[pid].tapped = true;
+  const list = candidates(live, chosen);
+  if (!list.length) { live.log.unshift('Sparkmage: no eligible unit at that location.'); return; }
+  const index = await chooseRandomOutcome(live, list.length, {
+    context: 'Sparkmage discharge',
+    labels: list.map(unit => `${unit.name} (P${unit.player})`),
+    controllerPid: pid,
+  });
+  const state = matchingTurnAfterChoice(live, pid, turn);
+  if (!state || state.winner || state.avatars[pid].id !== id) return;
+  const victim = candidates(state, chosen).find(unit => unit.id === list[index]?.id);
+  if (!victim) return;
+
+  // This is ability damage, not a strike. The unit's Lethal still applies.
+  const source = state.avatars[pid];
+  state.log.unshift(`Sparkmage discharges at ${victim.name} on ${tileLabel(state, chosen.x, chosen.y)}.`);
+  damageUnit(state, victim, total, {
+    sourceUnit: source, sourceElement: 'Air', isDamage: true, lethal: unitHasLethalAgainst(state, source, victim),
+  });
+}
+
 registerAbility('Sparkmage', {
   name: 'Sparkmage',
   tapPrimary: SharedTapPrimary,
@@ -57726,52 +57733,13 @@ registerAbility('Sparkmage', {
     if (g.turn !== pid || g.phase !== 'Main') { g.log.unshift('Sparkmage: not your main phase.'); return; }
     if (av.tapped) { g.log.unshift('Sparkmage: avatar already tapped.'); return; }
 
-    av.tapped = true;
-
-    const total = Math.max(0, (((g as any)._sparkmageAirSum ?? {})[pid] ?? 0));
-    if (total <= 0) { g.log.unshift('Sparkmage: no Air threshold accumulated on spells cast this turn.'); return; }
-
-    const adj: Array<{ x:number; y:number }> = [
-      {x: av.x+1, y: av.y  }, {x: av.x-1, y: av.y  }, {x: av.x,   y: av.y+1}, {x: av.x,   y: av.y-1},
-      {x: av.x+1, y: av.y+1}, {x: av.x+1, y: av.y-1}, {x: av.x-1, y: av.y+1}, {x: av.x-1, y: av.y-1},
-    ].filter(p => inside(g, p.x, p.y));
-
-    if (adj.length === 0) { g.log.unshift('Sparkmage: no nearby locations in bounds.'); return; }
-
-    void (async () => {
-      const idx = await uiSelectOne<number>({
-        title: 'Sparkmage',
-        message: 'Choose a nearby location.',
-        options: adj.map((p, i) => ({
-          label: `(${p.x + 1}, ${p.y + 1})`,
-          value: i,
-        })),
-        allowCancel: true,
-        cancelLabel: 'Cancel',
-      });
-      if (idx == null || idx < 0 || idx >= adj.length) { g.log.unshift('Sparkmage: cancelled.'); return; }
-
-      const targetTile = adj[idx];
-
-      const list = unitArrayAtRegion(g, targetTile.x, targetTile.y, 'surface')
-        .filter(u => u.id !== av.id);
-
-      if (list.length === 0) { g.log.unshift('Sparkmage: no eligible unit at that location.'); return; }
-
-      const rawIdx = await chooseRandomOutcome(g, list.length, {
-        context: 'Sparkmage discharge',
-        labels: list.map(unit => `${unit.name} (P${unit.player})`),
-        controllerPid: pid,
-      });
-      const state = latestStateOr(g);
-      const chosen = list[rawIdx];
-      const victim = chosen && unitArrayAtRegion(state, targetTile.x, targetTile.y, 'surface')
-        .find(unit => unit.id === chosen.id);
-      if (!victim || state.avatars[pid].id !== av.id || state.turn !== pid || state.winner != null) return;
-      damageUnit(state, victim, total, { sourceUnit: state.avatars[pid] });
-      state.log.unshift(`Sparkmage zaps ${victim.name} for ${total} at (${targetTile.x + 1}, ${targetTile.y + 1}).`);
-      requestGameSync?.();
-    })();
+    const total = Math.max(0, (g as any)._sparkmageAirSum?.[pid] ?? 0);
+    if (!total) {
+      av.tapped = true;
+      g.log.unshift('Sparkmage: no Air threshold accumulated on spells cast this turn.');
+      return;
+    }
+    trackRuleWork(g, dischargeSparkmage(g, pid, total).finally(() => requestGameSync?.()));
   },
 });
 
@@ -84758,7 +84726,8 @@ async function maybeOfferValor(g: Game, pid: PlayerId, defender: Unit): Promise<
 }
 
 export async function maybeOfferDodgeRoll(g: Game, defenderPid: PlayerId, target: Unit): Promise<boolean> {
-  if (target.player !== defenderPid || !unitIsAlive(g, target) || !dodgeRollDestinations(g, target).length) return false;
+  // Death's Door does not remove the attacked Avatar from combat.
+  if (target.player !== defenderPid || !combatantStillInRealm(g, target) || !dodgeRollDestinations(g, target).length) return false;
   const sources=combatMagicSources(g,defenderPid,'Dodge Roll');if(!sources.length)return false;
   const ok = await uiConfirmForPid(defenderPid, {
     title: 'Dodge Roll',
@@ -87797,14 +87766,14 @@ export async function resolveMoveAndAttack(
       movement = unit.name==='Skirmishers of Mu'?await moveAlongSkirmisherPath(g,unit,to,pid):moveAlongBasicMovementPath(g,unit,to,pid);
     }
     const treasureDraw=pendingTreasureDraws.get(g);
-    if(treasureDraw) { await treasureDraw; if(g.winner || !unitIsAlive(g,unit)) return; }
+    if(treasureDraw) { await treasureDraw; if(g.winner || !combatantStillInRealm(g,unit)) return; }
     if (movement.questContact) {
       requestGameSync();
       return;
     }
     if (movement.stopEffect) {
       await movement.stopEffect;
-      if (g.winner || !unitIsAlive(g, unit)) return;
+      if (g.winner || !combatantStillInRealm(g, unit)) return;
     }
     if (movement.reached) {
       didMove = true

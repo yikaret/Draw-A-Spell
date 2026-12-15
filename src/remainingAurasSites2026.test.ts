@@ -5,9 +5,9 @@ import {
   moveUnitTo, processReleasedAuraEnd, processReleasedAuraStart, resolveAncientThaw, resolveFrostBreath, restoreEnchantressAnimatedAuras,
   frostBreathPattern, runPlacedSiteGenesisForTest, startGameForTest, unitCanCastFrostBreath,
   unitIsSilenced, neighborsFor, resolveImmediateSpell, siteAbilitiesSuppressedAt, withLiveGameProviderForTest, withModalQueueForTest,
-  type Artifact, type Card, type Game, type PlayerId, type Region, type Site, type Token,
+  syncInfusionFactoryAutomata, type Artifact, type Card, type Game, type PlayerId, type Region, type Site, type Token,
 } from './App';
-import { getSpellAbility } from './abilities/spells';
+import { getSpellAbility, runSpell } from './abilities/spells';
 import { getAvatarAbility } from './abilities/avatars';
 import { trackAuraSourceCard } from './aura.helpers';
 
@@ -152,6 +152,22 @@ describe('Ancient Thaw', () => {
   });
 });
 
+it('Ground Slam uses the clicked site of an animated 2x2 ally for both the strike and the splash', async () => {
+  const g = setup();
+  const drought = aura(g, 'Drought');
+  drought.cost = 4;
+  const giant = await animateAura(g, drought);
+  expect(giant.power).toBe(4);
+  g.board[2][2].site!.controller = 2;
+  const hit = unit(g, 3, 2), miss = unit(g, 0, 1);
+  const before = g.avatars[2].life;
+  expect(await runSpell(g, 1, { name: 'Ground Slam', spellCode: 'GROUND_SLAM' }, { kind: 'click', x: 2, y: 2 })).toBe(true);
+  expect(g.avatars[2].life).toBe(before - 4);
+  expect(hit.damage).toBe(2);
+  expect(miss.damage).toBe(0);
+  expect(giant.damage ?? 0).toBe(0);
+});
+
 describe('Humming Hummocks', () => {
   function activate(g: Game) {
     const source = site('Humming Hummocks'); source.elements = ['Earth']; source.isWater = false; g.board[1][1].site = source;
@@ -165,10 +181,12 @@ describe('Humming Hummocks', () => {
     damageUnit(g, late, 3, { sourceMagic: true }); expect(late.damage).toBe(0);
     damageUnit(g, late, 3, { sourceUnit: enemy, isRangedStrike: false }); expect(late.damage).toBe(3);
   });
-  it('covers controlled artifacts/sites, moves with its source and expires only on its controller’s next turn', () => {
+  it('covers units only, moves with its source and expires only on its controller’s next turn', () => {
     const g = setup(), source = activate(g), ally = unit(g, 2, 2, { player: 1 });
-    expect(hummingHummocksProtects(g, artifact(g, 2, 1))).toBe(true); expect(hummingHummocksProtects(g, g.board[1][2].site!, { x: 2, y: 1 })).toBe(true);
-    expect(hummingHummocksProtects(g, aura(g, 'Nearby allied aura', 2, 1))).toBe(true);
+    expect(hummingHummocksProtects(g, ally)).toBe(true);
+    expect(hummingHummocksProtects(g, artifact(g, 2, 1))).toBe(false);
+    expect(hummingHummocksProtects(g, g.board[1][2].site!, { x: 2, y: 1 })).toBe(false);
+    expect(hummingHummocksProtects(g, aura(g, 'Nearby allied aura', 2, 1))).toBe(false);
     expect(hummingHummocksProtects(g, aura(g, 'Nearby enemy aura', 2, 1, 2))).toBe(false);
     g.board[1][1].site = site('replacement'); g.board[3][4].site = source;
     expect(hummingHummocksProtects(g, ally)).toBe(false);
@@ -195,11 +213,27 @@ describe('Humming Hummocks', () => {
     const sister = unit(g, 2, 1, { player: 2 }, card('Sisters of Silence', { subTypes: ['Mortal'] }));
     expect(unitIsSilenced(g, ally)).toBe(true); expect(sister).toBeDefined();
   });
-  it('protects allied sites/artifacts from non-unit silence and Fate conversion, not a unit’s Sinterfee effect', () => {
+  it('covers an artifact while it is an Automaton, but not another item carried by an ally', () => {
+    const g = setup(); activate(g);
+    const ally = unit(g, 1, 1, { player: 1 });
+    const equipment = artifact(g, 1, 1, 'Poisonous Dagger');
+    equipment.carriedBy = ally.id; ally.carrying = [equipment.id];
+    const relic = artifact(g, 2, 1, 'Wiccan Tools');
+    g.board[1][3].site!.name = 'Infusion Factory';
+    syncInfusionFactoryAutomata(g);
+    expect(hummingHummocksProtects(g, equipment)).toBe(false);
+    expect(hummingHummocksProtects(g, relic)).toBe(true);
+    g.board[1][3].site!.name = 'Steppe';
+    syncInfusionFactoryAutomata(g);
+    expect(hummingHummocksProtects(g, relic)).toBe(false);
+  });
+  it('allows Acid Rain and Atlantean Fate to affect ordinary sites and artifacts', () => {
     const g = setup(); activate(g); const target = g.board[1][2].site!; target.elements = ['Fire']; target.isWater = false;
+    target.rarity = 'Exceptional';
     const relic = artifact(g, 2, 1); aura(g, 'Acid Rain').effect = { silenceSitesArtifacts: true };
-    expect(artifactIsSilenced(g, relic)).toBe(false); expect(siteAbilitiesSuppressedAt(g, 2, 1, target)).toBe(false);
-    aura(g, 'Atlantean Fate'); applyAtlanteanFateEffect(g); expect(target.elements).toEqual(['Fire']); expect(target.isWater).toBe(false);
+    expect(artifactIsSilenced(g, relic)).toBe(true); expect(siteAbilitiesSuppressedAt(g, 2, 1, target)).toBe(true);
+    g.auras = [];
+    aura(g, 'Atlantean Fate'); applyAtlanteanFateEffect(g); expect(target.elements).toEqual(['Water']); expect(target.isWater).toBe(true);
     (target as any)._sinterfeeSilenced = true; expect(siteAbilitiesSuppressedAt(g, 2, 1, target)).toBe(true);
   });
 });

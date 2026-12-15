@@ -222,12 +222,14 @@ describe('Polar Shift site rotation', () => {
     expect(game.board.map(row => row.map(cell => cell.site?.id))).toEqual(before);
     expect(game.handSpells[1].map(card => card.id)).toContain('cantrip');
   });
-  it('pins sites protected from Magic by Hummocks without preventing other columns from shifting', () => {
+  it('shifts Hummocks and its neighboring sites because protection only applies to units', () => {
     const game = setup(); hummocks(game, 2, 2);
-    const protectedSite = game.board[2][2].site!;
+    const hummocksSite = game.board[2][2].site!;
+    const neighbor = game.board[3][2].site!;
     const movingSite = game.board[0][0].site!;
     resolvePolarShift(game, 1, 'N');
-    expect(game.board[2][2].site).toBe(protectedSite);
+    expect(game.board[1][2].site).toBe(hummocksSite);
+    expect(game.board[2][2].site).toBe(neighbor);
     expect(game.board[3][0].site).toBe(movingSite);
   });
   it('does not carry void cards with a site, but terrain appearing under them surfaces them without entry triggers', () => {
@@ -299,14 +301,15 @@ describe('Terraform atomic replacement', () => {
     expect(game.board[3][1].units).not.toContain(burrower);
     expect(game.cemetery[2].some(card => card.id === (burrower as any)._srcCard.id)).toBe(true);
   });
-  it('skips protected sites without consuming their controller Atlas top', () => {
+  it('replaces the back-row site first even when it is near Hummocks', () => {
     const game = setup(); hummocks(game, 1, 2);
     const originals = game.board.map(row => row[1].site);
-    game.decks[1].atlas = [siteCard('unspent')];
+    game.decks[1].atlas = [siteCard('top')];
     resolveTerraform(game, 1, 1);
-    expect(game.board[3][1].site).toBe(originals[3]);
+    expect(game.board[3][1].site).toMatchObject({ _srcCard: { id: 'top' } });
+    expect(game.decks[1].atlas).toHaveLength(0);
     expect(game.board[2][1].site).toBe(originals[2]);
     expect(game.board[1][1].site).toBe(originals[1]);
-    expect((game.board[0][1].site as any)._srcCard.id).toBe('unspent');
+    expect(game.board[0][1].site).toBe(originals[0]);
   });
 });

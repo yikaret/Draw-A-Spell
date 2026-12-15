@@ -89,6 +89,22 @@ describe('Phase 2 B-card effects', () => {
     expect(g.cemetery[1]).toContainEqual(expect.objectContaining({ name: 'Black Cat' }));
   });
 
+  it('Black Mass with an opposing Haystack only searches and bottoms cards from the top three', async () => {
+    const g = setup();
+    Object.assign(addSite(g, 0, 0), { name: 'Haystack', controller: 2 });
+    g.decks[1].spellbook = ['a','b','c','d','e','f','g','h'].map(id =>
+      unitCard(id, id, ['a','d'].includes(id) ? ['Demon'] : ['Mortal']));
+    await withModalQueueForTest(req => {
+      if (req.kind === 'multi') {
+        expect(req.options.map(o => o.value)).toEqual(['a']);
+        req.resolve(['a']);
+      } else if (req.kind === 'single') req.resolve(req.options[0].value);
+      else throw new Error(req.title);
+    }, () => runSpell(g, 1, { name: 'Black Mass', spellCode: 'BLACK_MASS' }, { kind: 'immediate' }));
+    expect(g.handSpells[1].map(c => c.id)).toEqual(['a']);
+    expect(g.decks[1].spellbook.map(c => c.id)).toEqual(['d','e','f','g','h','b','c']);
+  });
+
   it('allows Black Mass to choose different Evil names and privately order the rest at the bottom', async () => {
     const g = setup();
     const make = (id: string, name = id, evil = false) => unitCard(id, name, evil ? ['Demon'] : ['Mortal']);
